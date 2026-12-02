@@ -5,6 +5,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.25.24] - 2026-12-02
+
+### Security
+
+- The frontend image installs libxml2 2.13.9-r5 and libexpat 2.11.0-r0 over the builds shipped in the nginx base image (2.13.9-r3 and 2.10.0-r0), closing the High and Medium findings of the image scan.
+
 ## [0.25.23] - 2026-12-02
 
 ### Added
