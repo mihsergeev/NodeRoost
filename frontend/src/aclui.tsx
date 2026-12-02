@@ -155,11 +155,23 @@ export function groupGrants(rules: AclRule[], lens: 'who' | 'server'): Grant[] {
 // выбранная нода, либо ручной адрес, совпавший с адресом ноды (так же считает
 // панель). Только обычный сервер: к устройству и админ-устройству подключаться
 // нельзя, правило на них движок всё равно отбросит, и кнопка бы обманывала.
-export function dnsGrantTarget(rec: DnsRecord, nodes: Node[]): Node | undefined {
-  const target = rec.node_id
+export function dnsTargetNode(rec: DnsRecord, nodes: Node[]): Node | undefined {
+  return rec.node_id
     ? nodes.find((n) => n.id === rec.node_id)
     : rec.ip
       ? nodes.find((n) => n.ip_addresses.includes(rec.ip))
       : undefined
+}
+
+export function dnsGrantTarget(rec: DnsRecord, nodes: Node[]): Node | undefined {
+  const target = dnsTargetNode(rec, nodes)
   return target && target.kind === 'server' && !target.admin ? target : undefined
+}
+
+// Имя ведет на устройство: устройство не бывает назначением правила (это
+// инвариант политики, см. backend/app/aclgen.py), и совет «выдайте доступ»
+// здесь не поможет.
+export function dnsTargetIsDevice(rec: DnsRecord, nodes: Node[]): boolean {
+  const target = dnsTargetNode(rec, nodes)
+  return !!target && target.kind !== 'server'
 }

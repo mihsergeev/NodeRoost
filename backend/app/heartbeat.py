@@ -76,6 +76,8 @@ async def heartbeat_loop(session_factory, settings: Settings) -> None:
                 f"tg_api={_one_line(cfg.get('telegram_api'))}",
                 f"webhook={_one_line(cfg.get('webhook'))}",
                 f"alerts_ok={1 if ok else 0}",
+                # сторож хоста тоже ждет столько минут, прежде чем звать на помощь
+                f"down_delay={int(cfg.get('down_delay_minutes') or 0)}",
             ]
             _write_heartbeat(path, lines)
         except Exception:  # noqa: BLE001 — heartbeat не критичен

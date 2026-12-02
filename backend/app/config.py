@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     # Версия панели. Двигается вместе с pyproject.toml, frontend/package.json
     # и NODEROOST_VERSION в .env.example (последний задаёт теги образов) —
     # иначе панель показывает не ту версию, что установлена.
-    version: str = "0.25.22"
+    version: str = "0.25.23"
     debug: bool = False
 
     db_url: str = "sqlite+aiosqlite:///./data/panel.db"
@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     alert_webhook: str = ""
     # Сколько подряд пропущенных наблюдений считать нодой «упавшей» (антидребезг)
     node_down_misses: int = 2
+    # Сколько минут сервер (или сама панель для хостового сторожа) должен лежать,
+    # прежде чем уйдет алерт. Короткие провалы связи (ночные работы на сети)
+    # так не будят. 0 = сразу, как раньше. Значение из панели важнее этого.
+    alert_down_delay_minutes: int = 0
 
     # Сбор метрик: интервал опроса headscale (сек, 0 = выключить), хранение (дни)
     metrics_interval: int = 60

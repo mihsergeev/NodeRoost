@@ -9,6 +9,9 @@
 #   • alerts_ok=0 — self-тест канала алертов панели не прошёл.
 # Креды (токен/чат/зеркало) берёт из самого пульса — достучится даже когда панель
 # и БД уже не отвечают. Алертит только на переходе (без спама).
+# Задержку тревоги (down_delay, минуты) тоже берет из пульса: это та же настройка
+# «Не будить, если лежит меньше N минут», что и у алертов о серверах в панели.
+# Короткие провалы связи на ночных работах тогда не будят и сторож.
 #
 # ops/install.sh ставит сторож сам (cron каждые 5 минут). Вручную — от root:
 #   ops/install-alert-helper.sh
@@ -51,6 +54,7 @@ send(){
 
 problem=""
 kind=down
+ts=0
 if [ ! -f "$HB" ]; then
   problem="файл пульса отсутствует — панель не пишет heartbeat (не запущена?)"
 else
@@ -69,19 +73,29 @@ else
 fi
 
 panel=$(val panel); [ -z "$panel" ] && panel="$(hostname)"
+# Минуты до тревоги. Только цифры и не длиннее суток: значение идет в $(( )).
+delay=$(val down_delay)
+case "$delay" in ''|*[!0-9]*) delay="${NODEROOST_WD_DELAY_MIN:-0}";; esac
+case "$delay" in ''|*[!0-9]*) delay=0;; esac
+[ "${#delay}" -le 4 ] && [ "$delay" -le 1440 ] || delay=1440
+delay=$((10#$delay))  # «0030» иначе прочиталось бы как восьмеричное
 tag="🚑 NodeRoost watchdog [$panel]"
 
-# Состояние хранит открытую тревогу и число последовательных проблем.
-# Старое значение problem остается совместимым с уже работающим watchdog.
+# Состояние хранит открытую тревогу, число последовательных проблем и время
+# первой из них (для задержки). Состояние прежних версий из двух строк читается
+# как раньше, а время начала тогда отсчитывается от текущего запуска.
 alerted=$(sed -n 1p "$STATE" 2>/dev/null)
 case "$alerted" in problem|channel) ;; *) alerted=ok;; esac
 strikes=$(sed -n 2p "$STATE" 2>/dev/null)
 case "$strikes" in ''|*[!0-9]*) strikes=0;; esac
+since=$(sed -n 3p "$STATE" 2>/dev/null)
+case "$since" in ''|*[!0-9]*) since=0;; esac
+[ "${#since}" -le 12 ] || since=0
 
 save_state(){
   local pending
   pending=$(mktemp "$STATE.XXXXXX") || return 1
-  if ! printf '%s\n%s\n' "$alerted" "$strikes" > "$pending" || ! mv -fT -- "$pending" "$STATE"; then
+  if ! printf '%s\n%s\n%s\n' "$alerted" "$strikes" "$since" > "$pending" || ! mv -fT -- "$pending" "$STATE"; then
     rm -f -- "$pending"
     return 1
   fi
@@ -89,7 +103,13 @@ save_state(){
 
 if [ -n "$problem" ]; then
   strikes=$((strikes + 1))
-  if [ "$strikes" -ge "$STRIKES" ]; then
+  { [ "$since" -gt 0 ] && [ "$since" -le "$NOW" ]; } || since=$NOW
+  held=$(( NOW - since ))
+  # Панель молчит с последнего пульса, а не с момента, когда это заметил сторож.
+  if [ "$kind" = down ] && [ "$ts" -gt 0 ] && [ $(( NOW - ts )) -gt "$held" ]; then
+    held=$(( NOW - ts ))
+  fi
+  if [ "$strikes" -ge "$STRIKES" ] && [ "$held" -ge $(( delay * 60 )) ]; then
     if [ "$kind" = channel ] && [ "$alerted" = ok ]; then
       # Запрос мог дойти, даже если ответ потерян. Одной попытки за сбой
       # канала достаточно. Сохраняем ее до обращения к отправителю.
@@ -104,6 +124,7 @@ if [ -n "$problem" ]; then
   fi
 else
   strikes=0
+  since=0
   if [ "$alerted" = channel ]; then
     alerted=ok
     save_state || exit 1

@@ -326,3 +326,152 @@ async def test_single_node_alert_links_to_that_node(session, monkeypatch):
     sent.clear()
     await alerts.reconcile_nodes(session, st, {"11": False, "12": False}, pair, kinds2)
     assert sent[-1][1] == "https://panel.example/"
+
+
+async def _age_status(session, nid: str, minutes: int) -> None:
+    """Сдвигает время смены статуса назад: «сервер лежит уже N минут»."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import NodeStatus
+
+    row = await session.get(NodeStatus, nid)
+    row.changed_at = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    await session.commit()
+
+
+def _capture(monkeypatch, cfg: dict) -> list[tuple[str, str | None]]:
+    from app import settings_store
+
+    async def fake_cfg(*a, **k):
+        return dict(cfg)
+
+    sent: list[tuple[str, str | None]] = []
+
+    async def fake_send(c, text, link=None):
+        sent.append((text, link))
+        return []
+
+    monkeypatch.setattr(settings_store, "get_alert_config", fake_cfg)
+    monkeypatch.setattr(alerts, "send_alert", fake_send)
+    return sent
+
+
+async def test_down_delay_skips_short_outage(session, monkeypatch):
+    """Ночные работы на сети: сервер лежал пару минут - ни «офлайн», ни
+    «снова онлайн». Статус в панели при этом меняется как обычно."""
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example", "down_delay_minutes": 30})
+    alerts._down_streak.clear()
+    st = Settings(node_down_misses=1)
+    names, kinds = {"1": "srv-1"}, {"1": "server"}
+
+    await alerts.reconcile_nodes(session, st, {"1": True}, names, kinds)
+    assert await alerts.reconcile_nodes(session, st, {"1": False}, names, kinds) == [("1", False)]
+    await _age_status(session, "1", 29)
+    await alerts.reconcile_nodes(session, st, {"1": False}, names, kinds)
+    assert await alerts.reconcile_nodes(session, st, {"1": True}, names, kinds) == [("1", True)]
+    assert sent == []
+
+
+async def test_down_delay_alerts_long_outage_once_and_recovery(session, monkeypatch):
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example", "down_delay_minutes": 30})
+    alerts._down_streak.clear()
+    st = Settings(node_down_misses=1)
+    names, kinds = {"1": "srv-1", "2": "laptop"}, {"1": "server", "2": "device"}
+
+    await alerts.reconcile_nodes(session, st, {"1": True, "2": True}, names, kinds)
+    await alerts.reconcile_nodes(session, st, {"1": False, "2": False}, names, kinds)
+    assert sent == []
+    await _age_status(session, "1", 31)
+    await _age_status(session, "2", 31)
+    await alerts.reconcile_nodes(session, st, {"1": False, "2": False}, names, kinds)
+    assert len(sent) == 1
+    assert sent[0][0] == "🔥 NodeRoost: сервер «srv-1» офлайн уже 31 мин"
+    # следующие циклы не повторяют алерт
+    await alerts.reconcile_nodes(session, st, {"1": False, "2": False}, names, kinds)
+    assert len(sent) == 1
+    await _age_status(session, "1", 75)
+    await alerts.reconcile_nodes(session, st, {"1": True, "2": True}, names, kinds)
+    assert len(sent) == 2
+    assert sent[1][0] == "✅ NodeRoost: сервер «srv-1» снова онлайн (был офлайн 1 ч 15 мин)"
+
+
+async def test_down_delay_groups_servers(session, monkeypatch):
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example", "down_delay_minutes": 30})
+    alerts._down_streak.clear()
+    st = Settings(node_down_misses=1)
+    names = {"1": "a", "2": "b"}
+
+    await alerts.reconcile_nodes(session, st, {"1": True, "2": True}, names)
+    await alerts.reconcile_nodes(session, st, {"1": False, "2": False}, names)
+    await _age_status(session, "1", 40)
+    await _age_status(session, "2", 35)
+    await alerts.reconcile_nodes(session, st, {"1": False, "2": False}, names)
+    assert [t for t, _ in sent] == ["🔥 NodeRoost: 2 сервера офлайн дольше 30 мин: a, b"]
+
+
+async def test_upgrade_keeps_recovery_for_servers_already_down(session, monkeypatch):
+    """После обновления сервер, о падении которого уже сообщили, не должен
+    прийти повторным «офлайн», а его «снова онлайн» не должно потеряться."""
+    from app import settings_store
+    from app.models import AppSetting
+
+    alerts._down_streak.clear()
+    st = Settings(node_down_misses=1)
+    names = {"1": "srv-1"}
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example"})
+    await alerts.reconcile_nodes(session, st, {"1": True}, names)
+    await alerts.reconcile_nodes(session, st, {"1": False}, names)
+    assert len(sent) == 1
+    # прежняя версия не знала про отметки об отправленных алертах
+    await session.delete(await session.get(AppSetting, settings_store.ALERTS_DOWN_KEY))
+    await session.commit()
+    await _age_status(session, "1", 120)
+
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example", "down_delay_minutes": 30})
+    await alerts.reconcile_nodes(session, st, {"1": False}, names)
+    assert sent == []
+    await alerts.reconcile_nodes(session, st, {"1": True}, names)
+    assert [t for t, _ in sent] == ["✅ NodeRoost: сервер «srv-1» снова онлайн (был офлайн 2 ч)"]
+
+
+async def test_muted_long_outage_stays_quiet(session, monkeypatch):
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example", "down_delay_minutes": 5})
+    alerts._down_streak.clear()
+    st = Settings(node_down_misses=1)
+    names = {"1": "srv-1"}
+    await alerts.reconcile_nodes(session, st, {"1": True}, names, None, {"1"})
+    await alerts.reconcile_nodes(session, st, {"1": False}, names, None, {"1"})
+    await _age_status(session, "1", 60)
+    await alerts.reconcile_nodes(session, st, {"1": False}, names, None, {"1"})
+    # «не беспокоить» сняли, пока сервер лежал: решение о падении уже принято
+    await alerts.reconcile_nodes(session, st, {"1": False}, names, None, set())
+    await alerts.reconcile_nodes(session, st, {"1": True}, names, None, set())
+    assert sent == []
+
+
+async def test_alerts_down_delay_setting(client):
+    token = await _login(client)
+    h = {"Authorization": f"Bearer {token}"}
+    body = {"telegram_token": "", "telegram_chat": "", "telegram_api": "", "webhook": ""}
+    r = await client.put("/api/alerts", headers=h, json={**body, "down_delay_minutes": 30})
+    assert r.status_code == 200 and r.json()["down_delay_minutes"] == 30
+    # старая форма без поля задержку не сбрасывает
+    r = await client.put("/api/alerts", headers=h, json=body)
+    assert r.status_code == 200 and r.json()["down_delay_minutes"] == 30
+    assert (await client.get("/api/alerts", headers=h)).json()["down_delay_minutes"] == 30
+    r = await client.put("/api/alerts", headers=h, json={**body, "down_delay_minutes": 0})
+    assert r.json()["down_delay_minutes"] == 0
+    for bad in (-1, 1441, "30; rm"):
+        r = await client.put("/api/alerts", headers=h, json={**body, "down_delay_minutes": bad})
+        assert r.status_code == 422, bad
+
+
+def test_alert_delay_value_is_always_a_small_integer():
+    """Задержка уходит в файл пульса, который читает сторож от root."""
+    from app import settings_store
+
+    assert settings_store._delay_minutes("30") == 30
+    assert settings_store._delay_minutes("30\nwebhook=x") == 0
+    assert settings_store._delay_minutes(None) == 0
+    assert settings_store._delay_minutes(-5) == 0
+    assert settings_store._delay_minutes(10**9) == 1440

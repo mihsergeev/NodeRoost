@@ -43,9 +43,10 @@ class TestPanelWatchdog(unittest.TestCase):
             TEST_DELIVERIES=str(self.deliveries),
         )
 
-    def tick(self, alerts_ok, *, send_result=1, age=0):
+    def tick(self, alerts_ok, *, send_result=1, age=0, delay=None):
+        extra = "" if delay is None else f"down_delay={delay}\n"
         self.heartbeat.write_text(
-            f"ts={int(time.time()) - age}\npanel=example.invalid\nalerts_ok={alerts_ok}\n",
+            f"ts={int(time.time()) - age}\npanel=example.invalid\nalerts_ok={alerts_ok}\n{extra}",
             encoding="utf-8",
         )
         subprocess.run(
@@ -104,4 +105,47 @@ class TestPanelWatchdog(unittest.TestCase):
             self.tick(0)
         self.assertEqual(self.messages(), [])
         self.tick(0)
+        self.assertEqual(len(self.messages()), 1)
+
+    def backdate_problem(self, seconds):
+        lines = self.state.read_text(encoding="utf-8").splitlines()
+        lines[2] = str(int(time.time()) - seconds)
+        self.state.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_delay_hides_short_channel_failure_and_its_recovery(self):
+        for _ in range(6):
+            self.tick(0, delay=30, send_result=0)
+        self.assertEqual(self.messages(), [])
+        self.tick(1, delay=30, send_result=0)
+        self.assertEqual(self.messages(), [])
+        self.assertEqual(self.state.read_text(encoding="utf-8").splitlines()[2], "0")
+
+    def test_delay_alerts_when_problem_lasts_longer(self):
+        self.tick(0, delay=30, send_result=0)
+        self.tick(0, delay=30, send_result=0)
+        self.assertEqual(self.messages(), [])
+        self.backdate_problem(31 * 60)
+        self.tick(0, delay=30, send_result=0)
+        self.assertEqual(len(self.messages()), 1)
+        self.assertIn("проверка канала алертов не прошла", self.messages()[0])
+        self.tick(1, delay=30, send_result=0)
+        self.assertIn("канал алертов снова работает", self.messages()[-1])
+
+    def test_delay_counts_panel_silence_from_last_heartbeat(self):
+        self.tick(1, age=700, delay=30, send_result=0)
+        self.tick(1, age=700, delay=30, send_result=0)
+        self.assertEqual(self.messages(), [])
+        self.tick(1, age=31 * 60, delay=30, send_result=0)
+        self.assertEqual(len(self.messages()), 1)
+        self.assertIn("панель молчит", self.messages()[0])
+
+    def test_delay_from_heartbeat_is_digits_only(self):
+        marker = Path(self.state).with_name("pwned")
+        for delay in (f"$(touch {marker})", "x[$(touch " + str(marker) + ")]", "0030"):
+            self.tick(0, delay=delay, send_result=0)
+        self.assertFalse(marker.exists())
+
+    def test_legacy_two_line_state_is_accepted(self):
+        self.state.write_text("ok\n1\n", encoding="utf-8")
+        self.tick(0, send_result=0)
         self.assertEqual(len(self.messages()), 1)

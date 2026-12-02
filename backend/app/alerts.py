@@ -153,15 +153,38 @@ def _plural_ru(n: int, one: str, few: str, many: str) -> str:
     return many
 
 
-def _fmt_group(node_names: list[str], online: bool) -> str:
+def _fmt_minutes(minutes: int) -> str:
+    """45 → «45 мин», 130 → «2 ч 10 мин»."""
+    minutes = max(0, int(minutes))
+    if minutes < 60:
+        return f"{minutes} мин"
+    h, m = divmod(minutes, 60)
+    return f"{h} ч {m} мин" if m else f"{h} ч"
+
+
+def _fmt_group(
+    node_names: list[str], online: bool, *, delay: int = 0,
+    minutes: int | None = None,
+) -> str:
     """Одно сгруппированное сообщение о падении/восстановлении серверов.
-    Слово «NodeRoost» станет ссылкой в send_alert (см. link)."""
+    Слово «NodeRoost» станет ссылкой в send_alert (см. link).
+
+    delay > 0 - алерт ушел не сразу, поэтому в тексте сказано, сколько сервер
+    уже лежит (или лежал, для «снова онлайн»): иначе по сообщению кажется, что
+    сервер упал только что. minutes - точная длительность для одного сервера."""
     icon = "✅" if online else "🔥"
     verb = "снова онлайн" if online else "офлайн"
     if len(node_names) == 1:
-        return f"{icon} NodeRoost: сервер «{node_names[0]}» {verb}"
+        text = f"{icon} NodeRoost: сервер «{node_names[0]}» {verb}"
+        if delay > 0 and minutes is not None:
+            text += (f" (был офлайн {_fmt_minutes(minutes)})" if online
+                     else f" уже {_fmt_minutes(minutes)}")
+        return text
     word = _plural_ru(len(node_names), "сервер", "сервера", "серверов")
-    return f"{icon} NodeRoost: {len(node_names)} {word} {verb}: " + ", ".join(node_names)
+    head = f"{icon} NodeRoost: {len(node_names)} {word} {verb}"
+    if delay > 0 and not online:
+        head += f" дольше {_fmt_minutes(delay)}"
+    return head + ": " + ", ".join(node_names)
 
 
 async def reconcile_selfcheck(
@@ -298,32 +321,53 @@ async def reconcile_nodes(
     kinds: dict[str, str] | None = None,
     muted: set[str] | None = None,
 ) -> list[tuple[str, bool]]:
-    """Сверяет текущий online/offline с сохранённым, шлёт алерты на переходах.
+    """Сверяет текущий online/offline с сохранённым, шлёт алерты.
 
     Первое наблюдение ноды статус фиксирует, но не алертит. Падение объявляется
     только после N подряд офлайн-наблюдений (антидребезг); восстановление —
     сразу. Алертим ТОЛЬКО серверы (kind=='server'): пользовательские устройства
-    гасят на ночь — это шум. Переходы одного цикла группируем в одно сообщение
+    гасят на ночь — это шум. Алерты одного цикла группируем в одно сообщение
     на падение и одно на восстановление, с ссылкой на панель. Возвращает список
-    переходов (node_id, online_now) — по всем нодам, для истории/тестов.
+    переходов статуса (node_id, online_now) — по всем нодам, для истории/тестов.
+
+    Задержка (down_delay_minutes в настройках алертов): статус в панели меняется
+    как раньше, а алерт «офлайн» уходит, только когда сервер пролежал дольше
+    задержки. «Снова онлайн» приходит, только если до этого ушел «офлайн»: ночные
+    работы на сети с провалами на пару минут больше не будят. При задержке 0
+    алерт уходит на том же цикле, что и смена статуса, — как до появления
+    настройки.
     """
     now = datetime.now(timezone.utc)
     misses = max(1, settings.node_down_misses)
     known = {s.node_id: s for s in await session.scalars(select(NodeStatus))}
+    handled = await settings_store.get_alerted_down(session)
+    seeded = handled is None
+    if handled is None:
+        # Первый запуск с задержкой: серверы, которые уже лежат, считаем
+        # отчитанными, иначе после обновления пришла бы пачка старых падений.
+        # "sent" - чтобы их «снова онлайн» пришло, как пришло бы до обновления.
+        handled = {nid: "sent" for nid, st in known.items() if not st.online}
+    before = dict(handled)
     transitions: list[tuple[str, bool]] = []
+    statuses: dict[str, NodeStatus] = {}
+    down_minutes: dict[str, int] = {}  # сколько лежал сервер, вернувшийся сейчас
     for nid, online in online_map.items():
         prev = known.get(nid)
         name = names.get(nid, nid)
         if prev is None:
-            session.add(
-                NodeStatus(node_id=nid, name=name, online=online, changed_at=now)
-            )
+            fresh = NodeStatus(node_id=nid, name=name, online=online, changed_at=now)
+            session.add(fresh)
+            statuses[nid] = fresh
             _down_streak.pop(nid, None)
+            if not online:  # впервые увидели уже лежащим — не будим
+                handled[nid] = "quiet"
             continue
+        statuses[nid] = prev
         prev.name = name  # держим имя актуальным
         if online:
             _down_streak.pop(nid, None)
             if not prev.online:
+                down_minutes[nid] = _minutes_since(prev.changed_at, now)
                 prev.online = True
                 prev.changed_at = now
                 transitions.append((nid, True))
@@ -339,29 +383,46 @@ async def reconcile_nodes(
         if nid not in online_map:
             await session.delete(known[nid])
             _down_streak.pop(nid, None)
-    await session.commit()
+    for nid in list(handled):
+        if nid not in online_map:
+            handled.pop(nid)
 
-    if not transitions:
-        return transitions
     cfg = await settings_store.get_alert_config(session, settings)
-    if not alerts_enabled(cfg):
-        return transitions
+    enabled = alerts_enabled(cfg)
+    delay = int(cfg.get("down_delay_minutes") or 0)
     # только серверы; kind неизвестен (None) → считаем сервером (алертим, безопасно)
     km = kinds or {}
     mt = muted or set()
-    # Заглушённая нода ОСТАЁТСЯ под наблюдением: статус в панели меняется, история
-    # пишется — молчит только уведомление. Иначе на плановых работах пришлось бы
-    # выбирать между шумом и слепотой.
-    down = [
-        names.get(nid, nid)
-        for nid, on in transitions
-        if not on and km.get(nid, "server") == "server" and nid not in mt
-    ]
-    up = [
-        names.get(nid, nid)
-        for nid, on in transitions
-        if on and km.get(nid, "server") == "server" and nid not in mt
-    ]
+    down_ids: list[str] = []
+    up_ids: list[str] = []
+    for nid, online in online_map.items():
+        is_server = km.get(nid, "server") == "server"
+        if online:
+            # «снова онлайн» — только тем, о чьем падении сообщили
+            if handled.pop(nid, None) == "sent" and nid in down_minutes:
+                if is_server and nid not in mt and enabled:
+                    up_ids.append(nid)
+            continue
+        if nid in handled or not is_server:
+            continue
+        st = statuses[nid]
+        if st.online:
+            continue  # падение еще не подтверждено антидребезгом
+        if _minutes_since(st.changed_at, now) < delay:
+            continue
+        # Заглушённая нода ОСТАЁТСЯ под наблюдением: статус в панели меняется,
+        # история пишется — молчит только уведомление. Иначе на плановых работах
+        # пришлось бы выбирать между шумом и слепотой.
+        if nid in mt or not enabled:
+            handled[nid] = "quiet"
+        else:
+            handled[nid] = "sent"
+            down_ids.append(nid)
+    if seeded or handled != before:  # отметку пишем и в первый раз: без нее
+        # следующий цикл снова счел бы все лежащие серверы старыми падениями
+        await settings_store.set_alerted_down(session, handled)
+    await session.commit()
+
     base = settings.panel_url or None
 
     def _link(ids: list[str]) -> str | None:
@@ -371,12 +432,30 @@ async def reconcile_nodes(
             return f"{base.rstrip('/')}/#node-{ids[0]}"
         return base
 
-    down_ids = [nid for nid, on in transitions
-                if not on and km.get(nid, "server") == "server" and nid not in mt]
-    up_ids = [nid for nid, on in transitions
-              if on and km.get(nid, "server") == "server" and nid not in mt]
-    if down:
-        await send_alert(cfg, _fmt_group(down, False), _link(down_ids))
-    if up:
-        await send_alert(cfg, _fmt_group(up, True), _link(up_ids))
+    if down_ids:
+        await send_alert(
+            cfg,
+            _fmt_group(
+                [names.get(nid, nid) for nid in down_ids], False, delay=delay,
+                minutes=_minutes_since(statuses[down_ids[0]].changed_at, now),
+            ),
+            _link(down_ids),
+        )
+    if up_ids:
+        await send_alert(
+            cfg,
+            _fmt_group(
+                [names.get(nid, nid) for nid in up_ids], True, delay=delay,
+                minutes=down_minutes.get(up_ids[0]),
+            ),
+            _link(up_ids),
+        )
     return transitions
+
+
+def _minutes_since(ts: datetime | None, now: datetime) -> int:
+    if ts is None:
+        return 0
+    if ts.tzinfo is None:  # SQLite в тестах отдает время без пояса
+        ts = ts.replace(tzinfo=timezone.utc)
+    return max(0, int((now - ts).total_seconds() // 60))

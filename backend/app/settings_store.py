@@ -725,7 +725,25 @@ async def get_alert_config(session: AsyncSession, settings: Settings) -> dict:
         # Можно указать зеркало/прокси для регионов, где телега заблокирована.
         "telegram_api": pick("telegram_api"),
         "webhook": pick("webhook", settings.alert_webhook),
+        "down_delay_minutes": _delay_minutes(
+            data.get("down_delay_minutes", settings.alert_down_delay_minutes)
+        ),
     }
+
+
+MAX_DOWN_DELAY_MINUTES = 24 * 60
+
+
+def _delay_minutes(raw: object) -> int:
+    """Задержка алерта о падении в минутах: целое 0..сутки, мусор = 0.
+
+    Значение попадает и в файл пульса, который читает хостовый сторож от root,
+    поэтому наружу отсюда выходит только целое число."""
+    try:
+        value = int(raw)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
+    return min(max(value, 0), MAX_DOWN_DELAY_MINUTES)
 
 
 async def set_alert_config(
@@ -734,19 +752,50 @@ async def set_alert_config(
     telegram_chat: str,
     webhook: str,
     telegram_api: str = "",
+    down_delay_minutes: int | None = None,
 ) -> None:
-    await _set_raw(
-        session,
-        ALERTS_KEY,
-        json.dumps(
-            {
-                "telegram_token": telegram_token.strip(),
-                "telegram_chat": telegram_chat.strip(),
-                "telegram_api": telegram_api.strip().rstrip("/"),
-                "webhook": webhook.strip(),
-            }
-        ),
-    )
+    """down_delay_minutes=None оставляет сохраненную задержку как есть: старая
+    форма настроек про это поле не знает и не должна его сбрасывать."""
+    data = {
+        "telegram_token": telegram_token.strip(),
+        "telegram_chat": telegram_chat.strip(),
+        "telegram_api": telegram_api.strip().rstrip("/"),
+        "webhook": webhook.strip(),
+    }
+    if down_delay_minutes is None:
+        raw = await _get_raw(session, ALERTS_KEY)
+        prev = json.loads(raw) if raw else {}
+        if "down_delay_minutes" in prev:
+            data["down_delay_minutes"] = _delay_minutes(prev["down_delay_minutes"])
+    else:
+        data["down_delay_minutes"] = _delay_minutes(down_delay_minutes)
+    await _set_raw(session, ALERTS_KEY, json.dumps(data))
+
+
+# Серверы, по которым уже решено, что делать с падением: {node_id: "sent"|"quiet"}.
+# "sent" - алерт «офлайн» ушел, при возврате придет «снова онлайн»; "quiet" -
+# падение отмолчали (нода заглушена, каналы выключены, нода впервые увидена уже
+# лежащей). Хранится в БД, а не в памяти: задержка до алерта длиннее рестарта
+# панели, и после обновления «снова онлайн» не должно теряться.
+ALERTS_DOWN_KEY = "alerts_down"
+
+
+async def get_alerted_down(session: AsyncSession) -> dict[str, str] | None:
+    """None = ключа еще нет (первый запуск после обновления)."""
+    raw = await _get_raw(session, ALERTS_DOWN_KEY)
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): ("sent" if v == "sent" else "quiet") for k, v in data.items()}
+
+
+async def set_alerted_down(session: AsyncSession, data: dict[str, str]) -> None:
+    await _set_raw(session, ALERTS_DOWN_KEY, json.dumps(data, sort_keys=True))
 
 
 async def get_backup_config(session: AsyncSession, settings: Settings) -> dict:

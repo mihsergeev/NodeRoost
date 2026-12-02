@@ -5,6 +5,16 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.25.23] - 2026-12-02
+
+### Added
+
+- Alert settings get a delay for down alerts: "Report a server or the panel going down if it is down for more than N minutes". Outages shorter than that (night network maintenance, for example) pass without notifications, and "back online" comes only after a "down" message. A delayed message says how long the server has been down, and its recovery says how long it was down. The host watchdog reads the same setting from the panel heartbeat and waits as long before reporting that the panel is silent or that the alert channel fails. The status in the panel still changes right away. The default is 0: alert at once, as before.
+
+### Fixed
+
+- The warning about an internal name that leads to a device no longer suggests granting access: access rules cannot grant access to devices. It now suggests making the target a server or turning mesh DNS off for those nodes.
+
 ## [0.25.22] - 2026-11-24
 
 ### Added

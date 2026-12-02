@@ -3,6 +3,9 @@ import { ApiError, getAlerts, getToken, putAlerts, testAlerts, type AlertConfig 
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 
+// Сколько ждать, прежде чем сообщить о падении сервера или самой панели.
+const DELAY_OPTIONS = [0, 5, 10, 15, 30, 45, 60, 120]
+
 type Props = {
   onClose: () => void
   onUnauthorized: () => void
@@ -15,6 +18,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
   const [chat, setChat] = useState('')
   const [apiUrl, setApiUrl] = useState('')
   const [webhook, setWebhook] = useState('')
+  const [delay, setDelay] = useState(0)
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -26,6 +30,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
     setChat(c.telegram_chat)
     setApiUrl(c.telegram_api)
     setWebhook(c.webhook)
+    setDelay(c.down_delay_minutes ?? 0)
   }
 
   function handleError(err: unknown) {
@@ -55,7 +60,13 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
     setError(null)
     setMsg(null)
     try {
-      applyConfig(await putAlerts({ telegram_token: token, telegram_chat: chat, telegram_api: apiUrl, webhook }))
+      applyConfig(await putAlerts({
+        telegram_token: token,
+        telegram_chat: chat,
+        telegram_api: apiUrl,
+        webhook,
+        down_delay_minutes: delay,
+      }))
       setMsg(t('Сохранено.'))
     } catch (err) {
       handleError(err)
@@ -71,7 +82,13 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
     setMsg(null)
     try {
       // сначала сохраняем — тест идёт по текущим полям
-      const config = await putAlerts({ telegram_token: token, telegram_chat: chat, telegram_api: apiUrl, webhook })
+      const config = await putAlerts({
+        telegram_token: token,
+        telegram_chat: chat,
+        telegram_api: apiUrl,
+        webhook,
+        down_delay_minutes: delay,
+      })
       if (getToken() !== auth) return
       applyConfig(config)
       const r = await testAlerts()
@@ -85,6 +102,11 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
   }
 
   const canTest = Boolean((token && chat) || webhook)
+  const delayOptions = DELAY_OPTIONS.includes(delay)
+    ? DELAY_OPTIONS
+    : [...DELAY_OPTIONS, delay].sort((a, b) => a - b)
+  const delayLabel = (m: number) =>
+    m === 0 ? t('сразу') : m % 60 === 0 ? `${m / 60} ${t('ч')}` : `${m} ${t('мин')}`
   const busy = saving || testing
 
   return (
@@ -151,6 +173,30 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
                 <input disabled={busy} value={webhook} onChange={(e) => setWebhook(e.target.value)} placeholder="https://…" />
                 <span className="muted small">
                   {t('Сохранённый адрес показывается хвостом. Оставьте как есть - останется прежний, очистите - вебхук выключится.')}
+                </span>
+              </label>
+            </div>
+
+            <div className="settings-group">
+              <h4>{t('Короткие сбои')}</h4>
+              <label className="field">
+                <span>{t('Сообщать о падении сервера или панели')}</span>
+                <select
+                  className="select"
+                  disabled={busy}
+                  value={delay}
+                  onChange={(e) => setDelay(Number(e.target.value))}
+                >
+                  {delayOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {m === 0 ? delayLabel(m) : t('если лежит дольше {time}', { time: delayLabel(m) })}
+                    </option>
+                  ))}
+                </select>
+                <span className="muted small">
+                  {t(
+                    'Провалы связи короче этого времени (например, ночные работы на сети) пройдут без уведомлений. «Снова онлайн» придёт, только если перед ним было сообщение о падении. Статус в панели меняется сразу.',
+                  )}
                 </span>
               </label>
             </div>

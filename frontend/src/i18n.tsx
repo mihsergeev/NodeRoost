@@ -324,6 +324,17 @@ const EN: Record<string, string> = {
     'A saved token is shown by its tail only. Leave it as is to keep it, clear it to turn the channel off.',
   'Сохранённый адрес показывается хвостом. Оставьте как есть - останется прежний, очистите - вебхук выключится.':
     'A saved address is shown by its tail only. Leave it as is to keep it, clear it to turn the webhook off.',
+  'Короткие сбои': 'Short outages',
+  'Не дойдут до цели, если берут DNS из меша: {nodes}. Имя ведет на устройство, а доступ к устройствам правилами не выдается. Переведите цель в серверы или выключите этим нодам DNS из меша.':
+    'They will not reach the target if they use mesh DNS: {nodes}. The name leads to a device, and access rules cannot grant access to devices. Make the target a server or turn mesh DNS off for these nodes.',
+  'Имена {names} ведут на устройства, а доступ к устройствам правилами не выдается. Переведите цель в серверы или выключите этой ноде DNS из меша.':
+    'The names {names} lead to devices, and access rules cannot grant access to devices. Make the target a server or turn mesh DNS off for this node.',
+  'Сообщать о падении сервера или панели': 'Report a server or the panel going down',
+  'сразу': 'right away',
+  'если лежит дольше {time}': 'if it is down for more than {time}',
+  'мин': 'min',
+  'Провалы связи короче этого времени (например, ночные работы на сети) пройдут без уведомлений. «Снова онлайн» придёт, только если перед ним было сообщение о падении. Статус в панели меняется сразу.':
+    'Outages shorter than this (night network maintenance, for example) pass without notifications. "Back online" comes only after a "down" message. The status in the panel changes right away.',
 
   'Убрать направление {name}?': 'Remove the direction {name}?',
   'Все ноды в разделе «Скрытые» ниже': 'Every node is in the "Hidden" section below',

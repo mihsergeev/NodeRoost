@@ -10,7 +10,7 @@ import {
   type DnsRecord,
   type Node,
 } from './api'
-import { dnsGrantTarget, groupGrants, portLabel, selLabel, toggleRule } from './aclui'
+import { dnsGrantTarget, dnsTargetIsDevice, groupGrants, portLabel, selLabel, toggleRule } from './aclui'
 import { GrantModal } from './GrantModal'
 import { Menu } from './Menu'
 import { NodeEditModal } from './NodeEditModal'
@@ -498,6 +498,19 @@ export function NodeDetail({
                       { names: dnsLost.map((d) => `${d.name} → ${d.node_name || d.ip}`).join(', ') },
                     )}
                   </p>
+                  {dnsLost.some((d) => dnsTargetIsDevice(d, nodes)) && (
+                    <p className="small">
+                      {t(
+                        'Имена {names} ведут на устройства, а доступ к устройствам правилами не выдается. Переведите цель в серверы или выключите этой ноде DNS из меша.',
+                        {
+                          names: dnsLost
+                            .filter((d) => dnsTargetIsDevice(d, nodes))
+                            .map((d) => d.name)
+                            .join(', '),
+                        },
+                      )}
+                    </p>
+                  )}
                   {dnsLost.map((d) => {
                     const target = dnsGrantTarget(d, nodes)
                     return (

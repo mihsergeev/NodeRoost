@@ -642,6 +642,7 @@ export type AlertConfig = {
   telegram_chat: string
   telegram_api: string
   webhook: string
+  down_delay_minutes: number
   enabled: boolean
 }
 
@@ -654,6 +655,7 @@ export function putAlerts(cfg: {
   telegram_chat: string
   telegram_api: string
   webhook: string
+  down_delay_minutes?: number
 }): Promise<AlertConfig> {
   return api<AlertConfig>('/api/alerts', {
     method: 'PUT',

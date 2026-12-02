@@ -886,6 +886,9 @@ class AlertConfigIn(RequestModel):
     telegram_chat: str = Field("", max_length=200)
     telegram_api: str = Field("", max_length=400)
     webhook: str = Field("", max_length=400)
+    # Сколько минут сервер или сама панель должны пролежать до алерта. None -
+    # не менять сохраненное значение (старые клиенты про поле не знают).
+    down_delay_minutes: int | None = Field(None, ge=0, le=24 * 60)
 
     @field_validator("telegram_token", "telegram_chat", "telegram_api", "webhook")
     @classmethod
@@ -900,6 +903,7 @@ class AlertConfigOut(BaseModel):
     telegram_chat: str = ""
     telegram_api: str = ""
     webhook: str = ""
+    down_delay_minutes: int = 0
     enabled: bool = False
 
 

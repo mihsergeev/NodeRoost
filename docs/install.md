@@ -255,7 +255,8 @@ press "already done" there.
 - **Check access.** Nothing is allowed right after install: until you write a
   rule, nodes cannot see each other.
 - **Set up alerts** (⚙ → Alerts): Telegram or a webhook. They fire when a server
-  goes down and when a key is about to expire.
+  goes down and when a key is about to expire. If the network drops briefly at
+  night, set a delay there: an outage shorter than that sends no alert.
 - **Treat a backup as a private key.** The archive carries the second-factor
   secret, the admin's password hash, the agent tokens and headscale's own private
   keys — see [SECURITY.md](../SECURITY.md).
@@ -265,7 +266,8 @@ press "already done" there.
   script issues the panel a fresh key to the headscale database it just restored.
 - **A watchdog** is already in place: `/lib65/noderoost/panel-watchdog.sh` checks
   the panel's pulse every five minutes and, if it goes quiet, raises the alarm
-  itself — outside the panel. Nobody else would be left to report its death.
+  itself — outside the panel. Nobody else would be left to report its death. It
+  honours the delay from ⚙ → Alerts the same way the panel does.
 
 ---
 

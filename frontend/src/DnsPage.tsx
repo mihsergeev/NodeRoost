@@ -12,7 +12,7 @@ import {
   type HsInfo,
   type Node,
 } from './api'
-import { dnsGrantTarget } from './aclui'
+import { dnsGrantTarget, dnsTargetIsDevice } from './aclui'
 import { GrantModal } from './GrantModal'
 import { useI18n } from './i18n'
 import { useAclRules } from './useAclRules'
@@ -171,6 +171,11 @@ export function DnsPage({ onUnauthorized }: Props) {
   function reachLine(name: string): string {
     const rec = recs?.records.find((x) => x.name === name)
     if (!rec || !rec.enabled || !rec.unreachable?.length) return ''
+    if (dnsTargetIsDevice(rec, nodes))
+      return t(
+        'Не дойдут до цели, если берут DNS из меша: {nodes}. Имя ведет на устройство, а доступ к устройствам правилами не выдается. Переведите цель в серверы или выключите этим нодам DNS из меша.',
+        { nodes: rec.unreachable.map((n) => n.name).join(', ') },
+      )
     return t(
       'Не дойдут до цели, если берут DNS из меша (нет правила доступа): {nodes}. Выдайте им доступ в «Доступах» или выключите им DNS из меша — иначе имя заменит им внешний адрес на недоступный.',
       { nodes: rec.unreachable.map((n) => n.name).join(', ') },

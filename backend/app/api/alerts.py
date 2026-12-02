@@ -27,6 +27,7 @@ def _out(cfg: dict) -> AlertConfigOut:
         telegram_chat=cfg["telegram_chat"],
         telegram_api=cfg["telegram_api"],
         webhook=mask_secret(cfg["webhook"]),
+        down_delay_minutes=cfg["down_delay_minutes"],
         enabled=alerts.alerts_enabled(cfg),
     )
 
@@ -69,6 +70,7 @@ async def put_alerts(
         body.telegram_chat,
         webhook,
         telegram_api=body.telegram_api,
+        down_delay_minutes=body.down_delay_minutes,
     )
     cfg = await settings_store.get_alert_config(session, get_settings())
     channels = []
@@ -76,10 +78,10 @@ async def put_alerts(
         channels.append("telegram")
     if cfg["webhook"]:
         channels.append("webhook")
-    await audit.record(
-        session, user.username, "alerts_update", "",
-        ", ".join(channels) or "выключено",
-    )
+    detail = ", ".join(channels) or "выключено"
+    if cfg["down_delay_minutes"]:
+        detail += f"; задержка {cfg['down_delay_minutes']} мин"
+    await audit.record(session, user.username, "alerts_update", "", detail)
     return _out(cfg)
 
 
