@@ -5,6 +5,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.25.25] - 2026-12-02
+
+### Security
+
+- The frontend image installs busybox 1.37.0-r32 (with busybox-binsh and ssl_client) over 1.37.0-r31 from the nginx base image, closing a High finding of the image scan.
+
 ## [0.25.24] - 2026-12-02
 
 ### Security
