@@ -13,6 +13,7 @@ project follows [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- A new install builds the PostgreSQL image again: Alpine had dropped the exact OpenSSL and libxml2 builds pinned in its Dockerfile, so the build failed. The PostgreSQL and frontend images now require at least OpenSSL 3.5.10-r0 (and libxml2 2.13.9-r5 for PostgreSQL) instead of exact builds, so the next package update in Alpine no longer breaks the build.
 - The warning about an internal name that leads to a device no longer suggests granting access: access rules cannot grant access to devices. It now suggests making the target a server or turning mesh DNS off for those nodes.
 
 ## [0.25.22] - 2026-11-24
