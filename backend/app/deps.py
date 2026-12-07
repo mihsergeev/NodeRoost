@@ -53,7 +53,10 @@ async def public_rate_limit(request: Request) -> None:
     это дешёвый способ нагружать панель, а токены утекают легко: они видны в
     URL, а значит в истории шелла, в логах прокси и на любом скриншоте.
     """
-    if ratelimit.too_many(ratelimit.source_key(client_ip(request))):
+    # По полному адресу, а не по /64: в облаке соседние машины одной подсети
+    # делят /64 (AWS VPC, DigitalOcean), и агенты разных узлов упирались бы в
+    # общий лимит. Перебор пароля по-прежнему считается по /64 - в auth.py.
+    if ratelimit.too_many(client_ip(request)):
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, "Слишком много запросов"
         )

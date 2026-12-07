@@ -45,7 +45,10 @@ done
 
 # сам каталог данных и файлы прямо в нем (heartbeat, флаги выгрузки логов);
 # -h: симлинк, подложенный между find и chown, меняет владельца себе, а не цели
-chown "$UID_APP:$UID_APP" data
+# Проверка выше и действия ниже разнесены во времени, а бэкенд может подменить
+# каталог в любой момент, поэтому и сами действия не идут по симлинкам: chown -h,
+# а chmod (у него нет -h) - только если путь не симлинк.
+chown -h "$UID_APP:$UID_APP" data
 find data -maxdepth 1 -type f -exec chown -h "$UID_APP:$UID_APP" {} +
 
 # каталоги целиком (chown -R по умолчанию не ходит по симлинкам)
@@ -56,10 +59,10 @@ done
 
 # родительский каталог headscale: в него ложится флаг .restart-request, но
 # lib/ и run/ внутри принадлежат самому headscale - рекурсию не включаем
-[ -d data/headscale ] && chown "$UID_APP:$UID_APP" data/headscale
+[ -d data/headscale ] && chown -h "$UID_APP:$UID_APP" data/headscale
 
 # бэкапы содержат приватные ключи узла и дамп базы - только владельцу
-chmod 700 data/backups 2>/dev/null || true
+[ -L data/backups ] || chmod 700 data/backups 2>/dev/null || true
 
 # База нод headscale и его приватные ключи. Бэкенд их ЧИТАЕТ
 # (смонтировано :ro): оттуда берутся host_info для карточек нод и копия
@@ -74,7 +77,7 @@ chmod 700 data/backups 2>/dev/null || true
 if [ -d data/headscale/lib ]; then
     chgrp -R -P "$UID_APP" data/headscale/lib
     find data/headscale/lib \( -type f -o -type d \) -exec chmod g+rX {} +
-    chmod g-w,o-rwx data/headscale/lib
+    [ -L data/headscale/lib ] || chmod g-w,o-rwx data/headscale/lib
     find data/headscale/lib -type f -exec chmod g-w,o-rwx {} +
 fi
 

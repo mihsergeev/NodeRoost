@@ -39,5 +39,7 @@ TMP=$(mktemp /run/noderoost-hslogs.XXXXXX)
 trap 'rm -f "$TMP"' EXIT
 docker compose logs --no-color --tail 400 headscale > "$TMP" 2>&1 || true
 rm -f "$OUT"
+# Права - через umask при создании, не chmod после: chmod по пути пошел бы за
+# симлинком, который бэкенд успел бы подложить вместо только что созданного файла.
+umask 022
 dd if="$TMP" of="$OUT" conv=excl oflag=nofollow status=none
-chmod 0644 "$OUT"

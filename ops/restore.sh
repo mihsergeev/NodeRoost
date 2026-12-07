@@ -122,6 +122,17 @@ fi
 # не появляется файл с учетными данными, созданный от root.
 docker compose run -T --rm --no-deps backend python -m app.restore_panel --check - < "$TMP/panel.json"
 
+# Каталоги headscale лежат в data/, куда пишет бэкенд (uid 10001). Проверяем их
+# до остановки сервисов: копия текущих файлов и mkdir ниже тоже не должны идти по
+# подложенному симлинку. После mkdir проверка повторяется.
+planted() { [ -L "$1" ] && [ "$(stat -c %u -- "$1")" != 0 ]; }
+for d in "$APP/data" "$HS_DATA" "$HS_DATA/lib" "$HS_DATA/config"; do
+    if planted "$d"; then
+        echo "$d - чужой симлинк вместо каталога, восстановление остановлено" >&2
+        exit 1
+    fi
+done
+
 # Не даем хостовому помощнику перезапустить Headscale посреди восстановления.
 exec 9>/run/noderoost-hs-apply.lock
 flock 9
@@ -141,7 +152,6 @@ mkdir -p "$HS_DATA/lib" "$HS_DATA/config"
 # симлинком каталог направил бы запись root-а в любое место хоста.
 # Симлинк, который создал не root, мог подложить только бэкенд (свои
 # симлинки на другой диск админ делает от root - их не трогаем).
-planted() { [ -L "$1" ] && [ "$(stat -c %u -- "$1")" != 0 ]; }
 for d in "$APP/data" "$HS_DATA" "$HS_DATA/lib" "$HS_DATA/config"; do
     if planted "$d" || [ ! -d "$d" ]; then
         echo "$d - не каталог или чужой симлинк, восстановление остановлено" >&2
