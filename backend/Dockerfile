@@ -3,9 +3,15 @@
 FROM python:3.14.10-slim-trixie@sha256:970b9cf6bb33bc54e34bff9263de57460841813dd5a3d83d3a4e183b21c54f8a
 
 # DSA-6613-1: require Debian's security fix for the runtime zlib package.
+# OpenSSL 3.5.10-1~deb13u1 from Debian security: the base image ships 3.5.9,
+# flagged by the image scan with fixed High findings.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
+       openssl libssl3t64 openssl-provider-legacy \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge 1:1.3.dfsg+really1.3.1-1+deb13u1 \
+    && for p in openssl libssl3t64 openssl-provider-legacy; do \
+         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$p")" ge 3.5.10-1~deb13u1 || exit 1; \
+       done \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv

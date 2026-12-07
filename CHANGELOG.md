@@ -5,6 +5,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.25.27] - 2026-12-07
+
+### Security
+
+- The backend image installs OpenSSL 3.5.10-1~deb13u1 (openssl, libssl3t64, openssl-provider-legacy) from Debian security over 3.5.9 from the Python base image, closing the fixed High findings of the image scan.
+
 ## [0.25.26] - 2026-12-07
 
 ### Security
