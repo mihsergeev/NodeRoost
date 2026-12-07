@@ -282,6 +282,30 @@ class NodeMetaIn(RequestModel):
     subgroup: str | None = Field(default=None, max_length=63)
 
 
+def _wide_or_local(route: str) -> None:
+    """Те же запреты, что у направлений, - для маршрутов ноды.
+
+    Набор широких публичных префиксов (0.0.0.0/2, 64.0.0.0/3, 128.0.0.0/1...) - это
+    «весь интернет минус меш», то есть полный туннель через ноду, который из
+    направлений убрали как опасный. А адрес самой машины (link-local, там же
+    служба метаданных облака) через чужую ноду вести нельзя вообще. Анонс
+    выбирает сама нода, и одна галка админа раздала бы его всем.
+    """
+    from app.routing import MIN_PUBLIC_PREFIX, is_machine_local, too_broad
+
+    if is_machine_local(route):
+        raise ValueError(
+            f"{route!r} — адрес самой машины (loopback, link-local, служба "
+            "метаданных облака): через другую ноду его не ведут"
+        )
+    if too_broad(route):
+        raise ValueError(
+            f"{route!r} — слишком широкая публичная сеть (шире /{MIN_PUBLIC_PREFIX}): "
+            "такие маршруты уводят через ноду чужой интернет-трафик; для всего "
+            "трафика есть шлюз выхода"
+        )
+
+
 class NodeRoutesIn(RequestModel):
     # полный список одобряемых маршрутов (CIDR); exit-node = 0.0.0.0/0 + ::/0
     routes: list[str] = Field(default_factory=list, max_length=256)
@@ -326,6 +350,7 @@ class NodeRoutesIn(RequestModel):
                     f"{r!r} — адрес внутри самого меша; одобрив такой маршрут, вы "
                     "разрешили бы этой ноде перехватывать трафик к соседям"
                 )
+            _wide_or_local(r)
             out.append(str(net))
         return out
 
@@ -538,6 +563,7 @@ class AgentIn(RequestModel):
                     f"{r!r} — адрес внутри самого меша; такой маршрут перехватывал "
                     "бы трафик к соседней ноде"
                 )
+            _wide_or_local(r)
             out.append(str(net))  # нормализуем: 1.2.3.4 → 1.2.3.4/32
         return out
 

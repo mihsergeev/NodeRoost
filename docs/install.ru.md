@@ -312,11 +312,18 @@ sed -e "s|^server_url:.*|server_url: https://hs.example.com|" \
     -e "s|^\( *ipv4: *\)[0-9.]*|\1203.0.113.10|" \
     deploy/headscale/config.example.yaml > data/headscale/config/config.yaml
 
+# бэкенд работает от uid 10001 и пишет в ./data: без этого он падает с
+# «/data is not writable», а панель отвечает 502
+sudo ops/data-owner.sh
 docker compose up -d
 # панель поднимется и без ключа к headscale — и прямо скажет об этом
 docker compose exec headscale headscale apikeys create --expiration 3650d
 # ключ вписать в .env → NODEROOST_HEADSCALE_API_KEY
 docker compose up -d backend
+# еще раз: headscale создал свою базу, панели нужно ее читать
+sudo ops/data-owner.sh
+# хостовые помощники (применение DNS, логи, сторож) ставит update.sh
+sudo ops/update.sh
 ```
 
 **Свой обратный прокси вместо Caddy.** Уберите `compose.tls.yml` из
@@ -327,6 +334,14 @@ control-сервера повторите правила из `deploy/Caddyfile`
 остальное → `headscale:8080`. Пропустить `/join/*` или `/ca/*` легко, а без них
 ноды не подключаются (команда из панели отдаёт 404) и не ставится корневой
 сертификат для внутренних имён.
+Поставьте в `.env` `NODEROOST_TRUSTED_PROXY_HOPS=2`: за еще одним прокси панель
+иначе видит всех клиентов с адресом прокси, и неверные пароли одного человека
+закрывают вход всем, а агенты делят один лимит запросов.
+Порт headscale на хост не публикуется: если ваш прокси не в той же сети Docker,
+опубликуйте его оверрайдом (`ports: ["127.0.0.1:8081:8080"]` у сервиса
+`headscale`) и проксируйте туда.
+Если прокси пишет заголовки запросов в логи, уберите оттуда `X-Noderoost-Agent`:
+в нем токен агента ноды.
 Для caddy-docker-proxy готовый оверрей уже есть: `compose.caddy.yml`.
 
 ---
@@ -524,6 +539,8 @@ cd /opt/noderoost && sudo ops/update.sh
 
 ```bash
 cd /opt/noderoost && sudo docker compose down -v
+sudo systemctl disable --now noderoost-hs-apply.path noderoost-hs-logs.path
 sudo rm -rf /opt/noderoost /lib65/noderoost
 sudo rm -f /etc/systemd/system/noderoost-hs-* && sudo systemctl daemon-reload
+sudo rm -f /etc/cron.d/noderoost-watchdog /etc/cron.d/noderoost-offsite
 ```

@@ -185,3 +185,53 @@ async def test_stale_logout_cannot_restore_a_revoked_token(auth_client, monkeypa
         release.set()
         assert (await stale).status_code == 204
     assert (await client.get("/api/auth/me", headers=current)).status_code == 401
+
+
+async def test_parallel_wrong_logins_cannot_outrun_the_lockout(auth_client, session_factory, monkeypatch):
+    """Пачка параллельных входов получает не больше MAX_FAILURES попыток.
+
+    Раньше проверка блокировки и запись неудачи были разнесены ожиданием БД и
+    bcrypt, и все запросы пачки проходили проверку до первой записи.
+    """
+    from sqlalchemy import func, select
+
+    from app.models import AuditLog
+
+    original = AsyncSession.scalar
+
+    async def slow_scalar(self, *args, **kwargs):
+        result = await original(self, *args, **kwargs)
+        await asyncio.sleep(0.05)  # все запросы пачки успевают начаться
+        return result
+
+    monkeypatch.setattr(AsyncSession, "scalar", slow_scalar)
+    wrong = {**LOGIN, "password": "fixture-wrong-password"}
+    replies = await asyncio.gather(
+        *(auth_client.post("/api/auth/login", json=wrong) for _ in range(ratelimit.MAX_FAILURES * 2))
+    )
+    codes = sorted(r.status_code for r in replies)
+    assert codes.count(401) == ratelimit.MAX_FAILURES
+    assert codes.count(429) == ratelimit.MAX_FAILURES
+    # верный пароль во время блокировки тоже не пускает
+    assert (await auth_client.post("/api/auth/login", json=LOGIN)).status_code == 429
+    async with session_factory() as session:
+        blocked = await session.scalar(
+            select(func.count()).select_from(AuditLog).where(AuditLog.action == "login_blocked")
+        )
+        lockouts = await session.scalar(
+            select(func.count()).select_from(AuditLog).where(AuditLog.action == "login_lockout")
+        )
+    # отказ по блокировке пишется в журнал один раз, а не на каждый запрос
+    assert blocked == 1
+    assert lockouts == 1
+
+
+async def test_second_factor_prompt_is_not_a_failed_attempt(auth_client, monkeypatch):
+    headers, secret = await _setup(auth_client)
+    await _enable(auth_client, headers, secret)
+    monkeypatch.setattr(ratelimit, "MAX_FAILURES", 2)
+    for _ in range(5):
+        reply = await auth_client.post("/api/auth/login", json=LOGIN)
+        assert reply.json()["detail"] == "2fa_required"
+    ok = await auth_client.post("/api/auth/login", json={**LOGIN, "otp": totp._hotp(secret, COUNTER)})
+    assert ok.status_code == 200

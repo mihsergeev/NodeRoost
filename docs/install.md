@@ -93,9 +93,9 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/NodeRoost/main/ops/insta
 
 ## Who may reach the panel
 
-By default the panel is open to everyone, so that a first install simply works.
-Once you are in and have changed the password, narrow it down: the panel runs
-your whole network and has no business being open to the world.
+The list is set at install time (`--allow-ips`) and can be edited in `.env`
+later — for example when your address changes or a second administrator appears.
+The panel runs your whole network and has no business being open to the world.
 
 ```bash
 cd /opt/noderoost
@@ -315,11 +315,18 @@ sed -e "s|^server_url:.*|server_url: https://hs.example.com|" \
     -e "s|^\( *ipv4: *\)[0-9.]*|\1203.0.113.10|" \
     deploy/headscale/config.example.yaml > data/headscale/config/config.yaml
 
+# the backend runs as uid 10001 and writes to ./data: without this it stops with
+# "/data is not writable" and the panel answers 502
+sudo ops/data-owner.sh
 docker compose up -d
 # the panel comes up without a headscale key and says so on its health page
 docker compose exec headscale headscale apikeys create --expiration 3650d
 # put the key into .env → NODEROOST_HEADSCALE_API_KEY
 docker compose up -d backend
+# once more: headscale has created its database, the panel needs to read it
+sudo ops/data-owner.sh
+# host helpers (applying DNS changes, logs, watchdog) are installed by update.sh
+sudo ops/update.sh
 ```
 
 **Your own reverse proxy instead of Caddy.** Drop `compose.tls.yml` from
@@ -330,6 +337,14 @@ reproduce the rules from `deploy/Caddyfile`: `/api/v1*` and `/swagger*` → 404,
 `headscale:8080`. `/join/*` and `/ca/*` are easy to miss, and without them nodes
 cannot join (the command from the panel returns 404) and the root certificate for
 internal names cannot be installed.
+Set `NODEROOST_TRUSTED_PROXY_HOPS=2` in `.env`: behind one more proxy the panel
+otherwise sees every client with the proxy's address, so one person's wrong
+passwords lock the login for everyone and agents share one request limit.
+headscale is not published on the host: if your proxy is not in the same Docker
+network, publish it with an override (`ports: ["127.0.0.1:8081:8080"]` for the
+`headscale` service) and proxy to that port.
+If your proxy writes request headers to its logs, drop `X-Noderoost-Agent`
+there: it carries the node agent's token.
 For caddy-docker-proxy there is a ready override: `compose.caddy.yml`.
 
 ---
@@ -532,6 +547,8 @@ Remove everything including the data:
 
 ```bash
 cd /opt/noderoost && sudo docker compose down -v
+sudo systemctl disable --now noderoost-hs-apply.path noderoost-hs-logs.path
 sudo rm -rf /opt/noderoost /lib65/noderoost
 sudo rm -f /etc/systemd/system/noderoost-hs-* && sudo systemctl daemon-reload
+sudo rm -f /etc/cron.d/noderoost-watchdog /etc/cron.d/noderoost-offsite
 ```

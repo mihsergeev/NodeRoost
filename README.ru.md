@@ -188,6 +188,7 @@ cp .env.example .env
 mkdir -p data/headscale/config
 cp deploy/headscale/config.example.yaml data/headscale/config/config.yaml
 $EDITOR data/headscale/config/config.yaml   # server_url, base_domain, prefixes
+sudo ops/data-owner.sh   # бэкенд работает от uid 10001 и пишет в ./data
 docker compose up -d
 ```
 
@@ -195,9 +196,11 @@ docker compose up -d
 запущен:
 
 ```bash
-docker compose exec headscale headscale apikeys create --expiration 999d
+docker compose exec headscale headscale apikeys create --expiration 3650d
 # впишите его в .env как NODEROOST_HEADSCALE_API_KEY, затем:
 docker compose up -d backend
+sudo ops/data-owner.sh   # headscale создал базу: открыть ее панели
+sudo ops/update.sh       # хостовые помощники: применение DNS, логи, сторож
 ```
 
 Войдите под учёткой администратора из `.env` и добавьте первую ноду — панель

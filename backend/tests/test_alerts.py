@@ -1,8 +1,19 @@
 import httpx
+import pytest
 
 from app import alerts
 from app.config import Settings
 from tests.conftest import ADMIN_PASSWORD
+
+
+@pytest.fixture(autouse=True)
+def _panel_started_long_ago(monkeypatch):
+    """Панель в тестах будто работает давно: молчание агентов считается от
+    старта процесса, и иначе любой «старый» last_poll выглядел бы свежим."""
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr(alerts, "_STARTED", datetime(2000, 1, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(alerts, "_hs_down_since", None)
 
 
 def test_err_text_hides_telegram_token():
@@ -475,3 +486,103 @@ def test_alert_delay_value_is_always_a_small_integer():
     assert settings_store._delay_minutes(None) == 0
     assert settings_store._delay_minutes(-5) == 0
     assert settings_store._delay_minutes(10**9) == 1440
+
+
+async def test_agents_are_not_silent_while_the_panel_itself_was_down(session, monkeypatch):
+    """После простоя панели агенты не могли отметиться - это не их молчание."""
+    from datetime import datetime, timedelta, timezone
+
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example"})
+    alerts._agent_silent.clear()
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(alerts, "_STARTED", now - timedelta(minutes=2))
+    stale = (now - timedelta(minutes=40)).isoformat()
+    agents = {"1": {"last_poll": stale, "last_applied": stale}}
+    st = Settings(agent_silent_minutes=10)
+    assert await alerts.reconcile_agents(session, st, agents, {"1": "a"}, {"1": True}) == []
+    # а если панель работает дольше порога - молчание настоящее
+    monkeypatch.setattr(alerts, "_STARTED", now - timedelta(minutes=20))
+    assert await alerts.reconcile_agents(session, st, agents, {"1": "a"}, {"1": True}) == ["a"]
+    assert len(sent) == 1
+
+
+async def test_silent_agents_are_grouped_and_respect_the_delay(session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example", "down_delay_minutes": 30})
+    alerts._agent_silent.clear()
+    now = datetime.now(timezone.utc)
+    names = {"1": "a", "2": "b", "3": "c"}
+    online = {k: True for k in names}
+    st = Settings(agent_silent_minutes=10)
+    quiet20 = (now - timedelta(minutes=20)).isoformat()
+    agents = {k: {"last_poll": quiet20, "last_applied": quiet20} for k in names}
+    # 20 минут меньше задержки 30 - короткий сбой сети не будит
+    assert await alerts.reconcile_agents(session, st, agents, names, online) == []
+    quiet40 = (now - timedelta(minutes=40)).isoformat()
+    agents = {k: {"last_poll": quiet40, "last_applied": quiet40} for k in names}
+    await alerts.reconcile_agents(session, st, agents, names, online)
+    assert len(sent) == 1
+    assert sent[0][0].startswith("🟠 NodeRoost: 3 агента не забирают настройки из панели")
+    assert "a, b, c" in sent[0][0]
+    fresh = now.isoformat()
+    agents = {k: {"last_poll": fresh, "last_applied": fresh} for k in names}
+    await alerts.reconcile_agents(session, st, agents, names, online)
+    assert len(sent) == 2 and sent[1][0].startswith("✅ NodeRoost: 3 агента снова забирают")
+
+
+async def test_down_alert_is_retried_when_no_channel_accepted_it(session, monkeypatch):
+    from app import settings_store
+
+    async def fake_cfg(*a, **k):
+        return {"webhook": "https://hook.example"}
+
+    attempts: list[str] = []
+    fail = [True]
+
+    async def fake_send(cfg, text, link=None):
+        attempts.append(text)
+        return ["Webhook: HTTP 502"] if fail[0] else []
+
+    monkeypatch.setattr(settings_store, "get_alert_config", fake_cfg)
+    monkeypatch.setattr(alerts, "send_alert", fake_send)
+    alerts._down_streak.clear()
+    st = Settings(node_down_misses=1)
+    names, kinds = {"1": "srv-1"}, {"1": "server"}
+    await alerts.reconcile_nodes(session, st, {"1": True}, names, kinds)
+    await alerts.reconcile_nodes(session, st, {"1": False}, names, kinds)
+    assert len(attempts) == 1
+    fail[0] = False
+    await alerts.reconcile_nodes(session, st, {"1": False}, names, kinds)
+    assert len(attempts) == 2 and "офлайн" in attempts[1]
+    await alerts.reconcile_nodes(session, st, {"1": False}, names, kinds)
+    assert len(attempts) == 2
+    await alerts.reconcile_nodes(session, st, {"1": True}, names, kinds)
+    assert len(attempts) == 3 and "снова онлайн" in attempts[2]
+
+
+def test_group_alert_lists_a_bounded_number_of_names():
+    names = [f"srv-{i}" for i in range(200)]
+    text = alerts._fmt_group(names, False)
+    assert "srv-29" in text and "srv-30" not in text and "и еще 170" in text
+    assert len(text) < 1000
+
+
+async def test_selfcheck_waits_for_the_down_delay(session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example", "down_delay_minutes": 30})
+    alerts._hs_up = None
+    alerts._hs_fail_streak = 0
+    st = Settings(node_down_misses=2)
+    assert await alerts.reconcile_selfcheck(session, st, True) is None
+    assert await alerts.reconcile_selfcheck(session, st, False) is None
+    assert await alerts.reconcile_selfcheck(session, st, False) is None  # лежит меньше задержки
+    monkeypatch.setattr(alerts, "_hs_down_since", datetime.now(timezone.utc) - timedelta(minutes=31))
+    assert "недоступен" in (await alerts.reconcile_selfcheck(session, st, False) or "")
+    assert "снова доступен" in (await alerts.reconcile_selfcheck(session, st, True) or "")
+    # короткий провал после восстановления снова не будит
+    assert await alerts.reconcile_selfcheck(session, st, False) is None
+    assert await alerts.reconcile_selfcheck(session, st, False) is None
+    assert await alerts.reconcile_selfcheck(session, st, True) is None
+    assert len(sent) == 2

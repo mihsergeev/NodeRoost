@@ -467,7 +467,12 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
         for node in await client.get_nodes():
             nid = str(node["id"])
             cfg = agents.get(nid) or {}
-            requested = set(cfg.get("routes") or [])
+            # Сохраненные до проверки широкие и машинно-локальные маршруты не
+            # одобряем: проверка схемы стоит только на входе.
+            requested = {
+                r for r in (cfg.get("routes") or [])
+                if not (too_broad(r) or is_machine_local(r))
+            }
             if cfg.get("exit"):
                 requested.update(EXIT_ROUTES)
             # Узлу, помеченному устройством, панель маршрутов не одобряет, а свои

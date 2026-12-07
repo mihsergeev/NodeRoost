@@ -199,6 +199,26 @@ async def test_expired_trust_asks_for_the_code_again(session):
     assert (await session.scalars(select(TrustedDevice))).all() == []
 
 
+async def test_shorter_trust_period_applies_to_remembered_devices(session):
+    """Срок сократили (потеряли ноутбук) - запомненное на год устройство
+    больше не входит без кода по старому сроку."""
+    now = datetime.now(timezone.utc)
+    await devices.set_trust_days(session, 365)
+    session.add(
+        TrustedDevice(
+            username="admin",
+            token_hash=devices._hash("year-token"),
+            expires_at=now + timedelta(days=300),
+            created_at=now - timedelta(days=65),
+            last_used_at=now - timedelta(days=1),
+        )
+    )
+    await session.commit()
+    assert await devices.check(session, "admin", "year-token") is True
+    await devices.set_trust_days(session, 7)
+    assert await devices.check(session, "admin", "year-token") is False
+
+
 async def test_turning_the_setting_off_forgets_everything(session):
     now = datetime.now(timezone.utc)
     session.add(

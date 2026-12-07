@@ -26,14 +26,32 @@ if [ "$(id -u)" != "0" ]; then
     exit 1
 fi
 
-# сам каталог данных и файлы прямо в нем (heartbeat, флаги выгрузки логов)
-chown "$UID_APP:$UID_APP" data
-find data -maxdepth 1 -type f -exec chown "$UID_APP:$UID_APP" {} +
+# data/ и data/headscale принадлежат бэкенду, и он может подменить вложенный
+# каталог симлинком. chown по такому пути отдал бы ему чужой каталог хоста, а
+# Docker смонтировал бы в контейнер цель симлинка. Поэтому каталоги, которые
+# служат источниками монтирования или которые мы трогаем, обязаны быть
+# настоящими каталогами, иначе останавливаемся (это и остановит update.sh).
+# Симлинк, который создал не root, мог подложить только бэкенд (свои
+# симлинки на другой диск админ делает от root - их не трогаем).
+planted() { [ -L "$1" ] && [ "$(stat -c %u -- "$1")" != 0 ]; }
+for d in data data/headscale data/headscale/config data/headscale/lib \
+         data/headscale/run data/backups data/tailscale-pkgs data/postgres \
+         data/caddy data/caddy/data data/caddy/config; do
+    if planted "$d"; then
+        echo "$d - чужой симлинк вместо каталога: проверьте, кто его подменил" >&2
+        exit 1
+    fi
+done
 
-# каталоги целиком
+# сам каталог данных и файлы прямо в нем (heartbeat, флаги выгрузки логов);
+# -h: симлинк, подложенный между find и chown, меняет владельца себе, а не цели
+chown "$UID_APP:$UID_APP" data
+find data -maxdepth 1 -type f -exec chown -h "$UID_APP:$UID_APP" {} +
+
+# каталоги целиком (chown -R по умолчанию не ходит по симлинкам)
 for d in data/backups data/tailscale-pkgs data/headscale/config; do
     [ -d "$d" ] || continue
-    chown -R "$UID_APP:$UID_APP" "$d"
+    chown -R -P "$UID_APP:$UID_APP" "$d"
 done
 
 # родительский каталог headscale: в него ложится флаг .restart-request, но
@@ -54,8 +72,8 @@ chmod 700 data/backups 2>/dev/null || true
 # (проверено на живом headscale: после рестарта новые -wal и -shm пришли с 640
 # и тем же владельцем и группой).
 if [ -d data/headscale/lib ]; then
-    chgrp -R "$UID_APP" data/headscale/lib
-    chmod -R g+rX data/headscale/lib
+    chgrp -R -P "$UID_APP" data/headscale/lib
+    find data/headscale/lib \( -type f -o -type d \) -exec chmod g+rX {} +
     chmod g-w,o-rwx data/headscale/lib
     find data/headscale/lib -type f -exec chmod g-w,o-rwx {} +
 fi

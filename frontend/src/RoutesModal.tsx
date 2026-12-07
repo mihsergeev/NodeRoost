@@ -50,6 +50,9 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
   // Пока агент не отозвался, опрашиваем чаще: карточка должна переключиться
   // сама, как только он установлен.
   const loadSeq = useRef(0)
+  // Ошибка загрузки отдельно от ошибки сохранения: при 404/502 окно висело на
+  // «загрузка…» без объяснения, хотя опрос раз в 15 секунд продолжал падать.
+  const [loadError, setLoadError] = useState<string | null>(null)
   const load = useCallback(() => {
     // Поколение запроса: таймер тикает каждые 15 секунд, и ответ, который
     // стартовал до сохранения, приходил после него - только что добавленный
@@ -57,12 +60,17 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
     const seq = ++loadSeq.current
     getAgent(node.id)
       .then((cfg) => {
-        if (seq === loadSeq.current) setAgentCfg(cfg)
+        if (seq !== loadSeq.current) return
+        setAgentCfg(cfg)
+        setLoadError(null)
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) onUnauthorized()
+        else if (seq === loadSeq.current) {
+          setLoadError(err instanceof Error ? err.message : t('Ошибка'))
+        }
       })
-  }, [node.id, onUnauthorized])
+  }, [node.id, onUnauthorized, t])
 
   useEffect(() => {
     load()
@@ -197,7 +205,9 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
         </div>
 
         {!agent ? (
-          <p className="muted small">{t('загрузка…')}</p>
+          loadError
+            ? <p className="form-error" role="alert">{loadError}</p>
+            : <p className="muted small">{t('загрузка…')}</p>
         ) : !agent.installed ? (
           <div className="exit-setup">
             <p className="muted small">

@@ -570,6 +570,10 @@ if [ "$(id -u)" != "0" ]; then
   echo "NodeRoost: нужен root — повторите через sudo." >&2
   exit 1
 fi
+# блок сертификата пишет во временный каталог: без него "$NRTMP" пуст и файл
+# ложился в корень файловой системы
+NRTMP=$(mktemp -d)
+trap 'rm -rf "$NRTMP"' EXIT INT TERM
 @@CABLOCK@@
 echo "NodeRoost: отпечаток поставленного сертификата —"
 echo "  @@FP@@"

@@ -5,6 +5,7 @@
 превышении — временная блокировка. Сбрасывается при рестарте (приемлемо).
 """
 
+import ipaddress
 import time
 from collections import OrderedDict, deque
 
@@ -34,7 +35,26 @@ def _make_room(entries: OrderedDict[str, deque[float]], cutoff: float) -> bool:
     # Порядок - по последней принятой попытке. Отказы не продлевают окно.
     while entries and next(iter(entries.values()))[-1] <= cutoff:
         entries.popitem(last=False)
-    return len(entries) < _MAX_KEYS
+    # Переполнено живыми ключами - вытесняем самый давний, а не отказываем
+    # новому: раньше 10 000 адресов атакующего закрывали /agent/* и вход для
+    # всех остальных, и легальный агент получал 429 к своему следующему опросу.
+    while len(entries) >= _MAX_KEYS:
+        entries.popitem(last=False)
+    return True
+
+
+def source_key(ip: str) -> str:
+    """Ключ лимита для адреса: IPv6 - по /64.
+
+    Одному клиенту обычно выдают целую /64, и по полному адресу он получал бы
+    новый счетчик на каждый адрес из нее."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is None:
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return ip
 
 
 def _expire(times: deque[float], cutoff: float) -> None:
@@ -74,7 +94,7 @@ def is_locked(key: str, *, now: float | None = None) -> bool:
     t = _now(now)
     times = _failures.get(key)
     if times is None:
-        return not _make_room(_failures, t - LOCKOUT)
+        return False
     _expire(times, t - LOCKOUT)
     if not times:
         _failures.pop(key)
@@ -84,7 +104,12 @@ def is_locked(key: str, *, now: float | None = None) -> bool:
 
 def record_failure(key: str, *, now: float | None = None) -> bool:
     """Регистрирует неудачную попытку. Возвращает True, если ИМЕННО эта попытка
-    перевела ключ в состояние блокировки (для однократного алерта)."""
+    перевела ключ в состояние блокировки (для однократного алерта).
+
+    Алерт - на каждом переходе в блокировку, а не только при быстром переборе:
+    раньше требовалось 10 неудач за WINDOW, и подбор раз в полминуты блокировался
+    молча - 10 попыток на каждые 15 минут без единого сигнала.
+    """
     t = _now(now)
     times = _failures.get(key)
     if times is None:
@@ -96,8 +121,75 @@ def record_failure(key: str, *, now: float | None = None) -> bool:
         return False
     times.append(t)
     _failures.move_to_end(key)
-    return len(times) == MAX_FAILURES and t - times[0] < WINDOW
+    _blocked_noted.pop(key, None)
+    return len(times) == MAX_FAILURES
+
+
+class Attempt:
+    """Попытка входа, засчитанная неудачей заранее - до первого await.
+
+    Проверка блокировки и запись неудачи разнесены ожиданием БД и bcrypt; пачка
+    параллельных запросов проходила проверку вся, пока ни один не дошел до
+    записи, и получала по попытке каждый вместо десяти на ключ. Поэтому место
+    занимаем сразу (atomically: между проверкой и записью нет await), а при
+    исходе, который неудачей не является, освобождаем.
+    """
+
+    __slots__ = ("key", "at", "locks")
+
+    def __init__(self, key: str, at: float, locks: bool):
+        self.key, self.at, self.locks = key, at, locks
+
+    def release(self) -> None:
+        """Попытка не была неудачей (вход удался или нужен второй фактор)."""
+        times = _failures.get(self.key)
+        if times is None:
+            return
+        try:
+            times.remove(self.at)
+        except ValueError:
+            return
+        if not times:
+            _failures.pop(self.key, None)
+
+
+def reserve(key: str, *, now: float | None = None) -> Attempt | None:
+    """Занять попытку: None, если ключ заблокирован (или некуда записать)."""
+    t = _now(now)
+    if is_locked(key, now=t):
+        return None
+    times = _failures.get(key)
+    if times is None:
+        if not _make_room(_failures, t - LOCKOUT):
+            return None
+        times = _failures[key] = deque()
+    # одинаковые отметки времени различаем, иначе release снял бы чужую
+    while t in times:
+        t += 1e-6
+    times.append(t)
+    _failures.move_to_end(key)
+    _blocked_noted.pop(key, None)
+    return Attempt(key, t, len(times) == MAX_FAILURES)
+
+
+# Ключи, для которых отказ по блокировке уже записан в журнал: на каждый запрос
+# заблокированного клиента писать нечего, а журнал показывает только последние
+# записи - поток "login_blocked" вытеснил бы из него сам след перебора.
+_blocked_noted: dict[str, float] = {}
+
+
+def note_blocked(key: str) -> bool:
+    """True - первый отказ по текущей блокировке этого ключа (его и пишем в журнал)."""
+    times = _failures.get(key)
+    last = times[-1] if times else 0.0
+    if _blocked_noted.get(key) == last:
+        return False
+    if len(_blocked_noted) >= _MAX_KEYS:
+        _blocked_noted.clear()
+    _blocked_noted[key] = last
+    return True
 
 
 def clear(key: str) -> None:
     _failures.pop(key, None)
+    _blocked_noted.pop(key, None)

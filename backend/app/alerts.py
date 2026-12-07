@@ -26,6 +26,16 @@ _down_streak: dict[str, int] = {}
 # None = ещё не наблюдали (первый замер только фиксирует, не будит).
 _hs_up: bool | None = None
 _hs_fail_streak = 0
+_hs_down_since: datetime | None = None  # начало текущей недоступности
+
+# Старт процесса панели. Пока панель лежала, агенты не могли отметиться, и
+# молчание считаем не раньше этого момента: иначе после любого простоя панели
+# дольше agent_silent_minutes все агенты разом «молчали» и будили пачкой.
+_STARTED = datetime.now(timezone.utc)
+
+# Сколько имен перечислять в одном сообщении: при массовой аварии полный список
+# не влезал в 4096 символов Telegram, и терялось самое важное сообщение.
+MAX_NAMES = 30
 
 # Ноды, о молчащем агенте которых уже отчитались. Сбрасывается на рестарте
 # процесса — после старта всё ещё мёртвый агент напомнит о себе один раз.
@@ -140,6 +150,24 @@ async def security_alert(session: AsyncSession, settings: Settings, text: str) -
         log.warning("security-алерт не отправлен", exc_info=True)
 
 
+def _names(node_names: list[str]) -> str:
+    shown = ", ".join(node_names[:MAX_NAMES])
+    rest = len(node_names) - MAX_NAMES
+    return shown + (f" и еще {rest}" if rest > 0 else "")
+
+
+def all_failed(cfg: dict, errors: list[str]) -> bool:
+    """Ни один настроенный канал не принял сообщение (повторять есть смысл).
+
+    Если хоть один канал принял, повтор продублировал бы сообщение в нем."""
+    if not errors:
+        return False
+    channels = int(bool(cfg.get("telegram_token") and cfg.get("telegram_chat"))) + int(
+        bool(cfg.get("webhook"))
+    )
+    return channels > 0 and len(errors) >= channels
+
+
 def _plural_ru(n: int, one: str, few: str, many: str) -> str:
     """Русская форма слова по числу: 1 сервер, 2 сервера, 5 серверов."""
     m = abs(n) % 100
@@ -184,7 +212,7 @@ def _fmt_group(
     head = f"{icon} NodeRoost: {len(node_names)} {word} {verb}"
     if delay > 0 and not online:
         head += f" дольше {_fmt_minutes(delay)}"
-    return head + ": " + ", ".join(node_names)
+    return head + ": " + _names(node_names)
 
 
 async def reconcile_selfcheck(
@@ -201,28 +229,37 @@ async def reconcile_selfcheck(
     повод будить. Восстановление сообщаем сразу. Возвращает текст отправленного
     алерта или None.
     """
-    global _hs_up, _hs_fail_streak
+    global _hs_up, _hs_fail_streak, _hs_down_since
     misses = max(1, settings.node_down_misses)
 
     if ok:
         _hs_fail_streak = 0
+        _hs_down_since = None
         if _hs_up is False:  # был упавшим → восстановился
             _hs_up = True
             text = "🟢 NodeRoost: control-сервер headscale снова доступен"
         else:
             _hs_up = True
             return None
+        cfg = await settings_store.get_alert_config(session, settings)
     else:
+        now = datetime.now(timezone.utc)
         _hs_fail_streak += 1
+        if _hs_down_since is None:
+            _hs_down_since = now
         if _hs_up is False or _hs_fail_streak < misses:
             return None  # уже отчитались / ещё дребезг
+        cfg = await settings_store.get_alert_config(session, settings)
+        # Та же задержка, что у серверов: ночная перезагрузка хоста с панелью
+        # поднимает headscale дольше пары циклов, и это не повод будить.
+        if _minutes_since(_hs_down_since, now) < int(cfg.get("down_delay_minutes") or 0):
+            return None
         _hs_up = False
         text = (
             "🔥 NodeRoost: control-сервер headscale недоступен — ноды не "
             "опрашиваются, статусы устарели"
         )
 
-    cfg = await settings_store.get_alert_config(session, settings)
     if not alerts_enabled(cfg):
         return None
     await send_alert(cfg, text, settings.panel_url or None)
@@ -255,6 +292,10 @@ async def reconcile_agents(
     if minutes <= 0:
         return []
     now = datetime.now(timezone.utc)
+    cfg_alerts = await settings_store.get_alert_config(session, settings)
+    # Короткие сбои сети не будят и тут: агент на той стороне провала молчит
+    # столько же, сколько длится провал.
+    minutes = max(minutes, int(cfg_alerts.get("down_delay_minutes") or 0))
     meta = await settings_store.get_node_meta(session)
     silent, back = [], []
     for nid, cfg in (agents or {}).items():
@@ -273,7 +314,8 @@ async def reconcile_agents(
             continue
         if not online.get(nid, True):  # нода лежит — про это уже отчитались
             continue
-        quiet_min = int((now - last).total_seconds() // 60)
+        # пока панель не работала, отметиться было негде - это не молчание агента
+        quiet_min = int((now - max(last, _STARTED)).total_seconds() // 60)
         if quiet_min > minutes:
             if nid not in _agent_silent:
                 _agent_silent.add(nid)
@@ -284,15 +326,37 @@ async def reconcile_agents(
 
     if not silent and not back:
         return []
-    cfg_alerts = await settings_store.get_alert_config(session, settings)
     if not alerts_enabled(cfg_alerts):
         return []
     link = settings.panel_url or None
+    # Несколько нод сразу - одно сообщение, как у падений серверов: общая причина
+    # (сеть, сама панель) иначе превращалась в пачку одинаковых сообщений.
+    silent_each: list = silent
+    back_each: list = back
+    if len(silent) > 1:
+        await send_alert(
+            cfg_alerts,
+            f"🟠 NodeRoost: {len(silent)} {_plural_ru(len(silent), 'агент', 'агента', 'агентов')} не забирают настройки из панели "
+            f"дольше {_fmt_minutes(minutes)}: " + _names([n for _, n, _ in silent]) + NL
+            + "Сами узлы на связи. Пока так — новые маршруты и режим шлюза выхода "
+            "на них не применятся; доступы и соединения работают." + NL
+            + "Проверить на сервере: systemctl status noderoost-agent.timer",
+            link,
+        )
+        silent_each = []
+    if len(back) > 1:
+        await send_alert(
+            cfg_alerts,
+            f"✅ NodeRoost: {len(back)} {_plural_ru(len(back), 'агент', 'агента', 'агентов')} снова забирают настройки из панели: "
+            + _names([n for _, n in back]),
+            link,
+        )
+        back_each = []
     # Сообщение должно читаться человеком, который открыл телефон и не помнит, что
     # такое агент: сначала ЧТО происходит, потом ЧЕМ это грозит и чем НЕ грозит, в
     # конце — что проверить. Прежний текст («агент молчит, маршруты не доезжают»)
     # понятен только тому, кто и так знает устройство панели.
-    for nid, name, quiet_min in silent:
+    for nid, name, quiet_min in silent_each:
         what = "устройство" if (meta.get(nid) or {}).get("kind") == "device" else "сервер"
         await send_alert(
             cfg_alerts,
@@ -303,7 +367,7 @@ async def reconcile_agents(
             + "Проверить на сервере: systemctl status noderoost-agent.timer",
             link,
         )
-    for nid, name in back:
+    for nid, name in back_each:
         what = "устройство" if (meta.get(nid) or {}).get("kind") == "device" else "сервер"
         await send_alert(
             cfg_alerts,
@@ -433,7 +497,7 @@ async def reconcile_nodes(
         return base
 
     if down_ids:
-        await send_alert(
+        errors = await send_alert(
             cfg,
             _fmt_group(
                 [names.get(nid, nid) for nid in down_ids], False, delay=delay,
@@ -441,6 +505,14 @@ async def reconcile_nodes(
             ),
             _link(down_ids),
         )
+        if all_failed(cfg, errors):
+            # Ни один канал не принял: снимаем отметку, и следующий цикл
+            # повторит. Иначе «офлайн» терялся, а «снова онлайн» потом
+            # приходило без него.
+            for nid in down_ids:
+                handled.pop(nid, None)
+            await settings_store.set_alerted_down(session, handled)
+            await session.commit()
     if up_ids:
         await send_alert(
             cfg,

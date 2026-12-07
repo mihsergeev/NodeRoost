@@ -126,7 +126,12 @@ def create_app() -> FastAPI:
                 {"detail": "Запрос слишком большой"},
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             )
-        return await call_next(request)
+        response = await call_next(request)
+        # Ответы API - данные сети и бэкапы с ключами. Без явного запрета
+        # браузер мог оставить их в HTTP-кеше (архив бэкапа отдается с ETag).
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     app.include_router(health.router, prefix="/api")
     app.include_router(auth.router, prefix="/api")

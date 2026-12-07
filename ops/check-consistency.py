@@ -54,17 +54,21 @@ def check_versions() -> None:
             read("backend", "pyproject.toml"),
         ),
         "frontend/package.json": json.loads(read("frontend", "package.json")).get("version"),
+        # lock хранит версию дважды: в корне и у корневого пакета
+        "frontend/package-lock.json": json.loads(read("frontend", "package-lock.json")).get("version"),
+        "frontend/package-lock.json packages[\"\"]": json.loads(read("frontend", "package-lock.json"))
+        .get("packages", {}).get("", {}).get("version"),
         ".env.example": grab(
             ".env.example", r"^NODEROOST_VERSION=(.+)$", read(".env.example")
         ),
     }
-    if len(set(v for v in found.values() if v)) > 1:
+    if len(set(v for v in found.values() if v)) > 1 or not all(found.values()):
         problems.append(
             "версии разъехались: "
             + ", ".join(f"{k} = {v}" for k, v in found.items())
         )
     else:
-        print("версия:", next(iter(set(found.values()))), "- во всех четырёх файлах")
+        print("версия:", next(iter(set(found.values()))), "- во всех файлах версии")
 
 
 def check_agent_release() -> None:

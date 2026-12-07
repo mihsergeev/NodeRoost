@@ -80,6 +80,10 @@ export function NodesPage({
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 800px)').matches)
   const requestedOpen = useRef(openNodeId ?? null)
   const [missingNodeId, setMissingNodeId] = useState<string | null>(null)
+  // Нода, карточку которой держим, даже если она пропала из списка: так живет
+  // окно «Переподключить» - старая нода удалена сразу, а скрипт и одноразовый
+  // ключ нужны еще несколько минут. Раньше ближайший опрос списка закрывал окно.
+  const [pinnedNode, setPinnedNode] = useState<Node | null>(null)
   const rowButtons = useRef(new Map<string, HTMLButtonElement>())
   const detailPanel = useRef<HTMLDivElement>(null)
   const returnFocus = useRef(false)
@@ -140,8 +144,9 @@ export function NodesPage({
         onUnauthorized()
         return
       }
+      // Список не подменяем пустым: при первой загрузке это выглядело как
+      // «Серверов пока нет» с кнопкой добавления, будто ноды пропали.
       setError(err instanceof Error ? err.message : t('Не удалось загрузить ноды'))
-      setNodes((prev) => prev ?? [])
     }
   }, [onUnauthorized, t])
 
@@ -283,6 +288,7 @@ export function NodesPage({
   ], [sections, filtering, collapsed, hiddenOpen, hiddenVisible])
   const openingLink = requestedOpen.current !== null
   const selectedNode = listed.find((n) => n.id === detailNodeId)
+    ?? (pinnedNode && pinnedNode.id === detailNodeId ? pinnedNode : undefined)
   const detailNode = selectedNode ?? (!narrow && !openingLink && !missingNodeId ? listed[0] : undefined)
 
   useEffect(() => {
@@ -642,7 +648,7 @@ export function NodesPage({
 
       <div className="nodes-side-list">
       {nodes === null ? (
-        <p className="muted">{t('загрузка…')}</p>
+        error ? null : <p className="muted">{t('загрузка…')}</p>
       ) : all.length === 0 ? (
         <div className="card">
           <div className="empty-state">
@@ -778,6 +784,7 @@ export function NodesPage({
             onChanged={load}
             onDelete={() => doDelete(detailNode)}
             onUnauthorized={onUnauthorized}
+            onPin={setPinnedNode}
           />
         ) : (
           <div className="card node-detail-empty">

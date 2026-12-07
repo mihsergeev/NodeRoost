@@ -1,4 +1,7 @@
-FROM nginx:1.31.9-alpine@sha256:90b6bd2aec278b16b98221d64deb1d6d35d164567f507ab0716e6053878315aa
+FROM nginx:1.31.10-alpine@sha256:aceb952b920393b7d0bc7b978927fc283370bea89fb082c6fef0ce18c60f96a9
+# Та же база и те же пакеты, что у frontend: лендинг тоже смотрит в интернет.
 # Нижняя граница, а не точная версия: Alpine держит в репозитории только
 # последнюю сборку пакета, и точная версия ломала сборку после каждого его обновления.
-RUN apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'zlib>=1.4-r0'
+RUN apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'zlib>=1.4-r0' \
+    'libxml2>=2.13.9-r5' 'libexpat>=2.11.0-r0' \
+    'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32'

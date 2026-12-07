@@ -137,6 +137,23 @@ REPLACED=1
 
 echo ">> восстанавливаю файлы headscale…"
 mkdir -p "$HS_DATA/lib" "$HS_DATA/config"
+# Эти каталоги лежат в data/, куда пишет бэкенд (uid 10001): подмененный
+# симлинком каталог направил бы запись root-а в любое место хоста.
+# Симлинк, который создал не root, мог подложить только бэкенд (свои
+# симлинки на другой диск админ делает от root - их не трогаем).
+planted() { [ -L "$1" ] && [ "$(stat -c %u -- "$1")" != 0 ]; }
+for d in "$APP/data" "$HS_DATA" "$HS_DATA/lib" "$HS_DATA/config"; do
+    if planted "$d" || [ ! -d "$d" ]; then
+        echo "$d - не каталог или чужой симлинк, восстановление остановлено" >&2
+        exit 1
+    fi
+done
+# Файлы конфига создаем заново (install удаляет приемник), а не пишем поверх:
+# cp открывает существующий приемник и идет по симлинку.
+put_config() {
+    rm -f -- "$2"
+    install -m 0644 -o 10001 -g 10001 "$1" "$2"
+}
 # сносим WAL/SHM старой базы, иначе headscale смешает их с новым снимком
 rm -f "$APP/data/headscale/lib/db.sqlite" \
       "$APP/data/headscale/lib/db.sqlite-wal" \
@@ -145,17 +162,18 @@ rm -f "$APP/data/headscale/lib/db.sqlite" \
 # (тот же gid 10001, что в data-owner.sh). Группа нужна для следующего бэкапа.
 install -m 0640 -g 10001 "$TMP/headscale/db.sqlite" "$HS_DATA/lib/db.sqlite"
 if [ -f "$TMP/headscale/config.yaml" ]; then
-    cp -P "$TMP/headscale/config.yaml" "$HS_DATA/config/config.yaml"
+    put_config "$TMP/headscale/config.yaml" "$HS_DATA/config/config.yaml"
 fi
 if [ -f "$TMP/headscale/extra-records.json" ]; then
-    cp -P "$TMP/headscale/extra-records.json" "$HS_DATA/config/extra-records.json"
+    put_config "$TMP/headscale/extra-records.json" "$HS_DATA/config/extra-records.json"
 fi
 # С extra_records_path в конфиге headscale не стартует, если файла нет: архив мог
 # быть снят до появления имён внутри сети, а конфиг в нём — уже с путём.
 if grep -q '^ *extra_records_path:' "$APP/data/headscale/config/config.yaml" 2>/dev/null \
    && [ ! -f "$APP/data/headscale/config/extra-records.json" ]; then
     echo "   файла имён внутри сети нет — создаю пустой, иначе headscale не поднимется"
-    echo '[]' > "$APP/data/headscale/config/extra-records.json"
+    printf '[]\n' > "$TMP/empty-records.json"
+    put_config "$TMP/empty-records.json" "$HS_DATA/config/extra-records.json"
 fi
 for k in "$TMP"/headscale/lib/*.key; do
   if [ -f "$k" ]; then

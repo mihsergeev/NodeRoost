@@ -1,3 +1,5 @@
+import asyncio
+import time
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
@@ -101,20 +103,52 @@ async def _consume_stepup_totp(
     ratelimit.clear(key)
 
 
-async def _record_failure(session, settings, key: str, username: str, action: str) -> None:
+# bcrypt (cost 12) - это ~0,25 с процессора. В event loop единственного процесса
+# каждая попытка входа замораживала весь бэкенд: API, агентов, health. Считаем
+# в потоке и не больше двух сразу, чтобы пачка запросов не съела все ядра.
+_BCRYPT_SLOTS = asyncio.Semaphore(2)
+
+
+async def _verify_password(password: str, password_hash: str) -> bool:
+    async with _BCRYPT_SLOTS:
+        return await asyncio.to_thread(verify_password, password, password_hash)
+
+
+# Алерт о блокировке - не чаще раза в LOCKOUT_ALERT_EVERY секунд на всю панель:
+# перебор с сотни адресов давал сотню сообщений, Telegram упирался в лимит, и
+# терялись настоящие алерты о падениях. В журнал пишется каждая блокировка.
+LOCKOUT_ALERT_EVERY = 600
+_last_lockout_alert: float | None = None
+_lockouts_unreported = 0
+
+
+async def _failed_attempt(
+    session, settings, attempt: ratelimit.Attempt, ip: str, username: str, action: str
+) -> None:
     """Пишет неудачный вход в журнал; на переходе в блокировку — алерт (брутфорс)."""
-    locked_now = ratelimit.record_failure(key)
-    await audit.record(session, username, action, key)
-    if locked_now:
-        await audit.record(
-            session, username, "login_lockout", key,
-            f"{ratelimit.MAX_FAILURES} неудачных попыток",
-        )
-        await alerts.security_alert(
-            session, settings,
-            f"🚨 NodeRoost: {ratelimit.MAX_FAILURES} неудачных попыток входа "
-            f"подряд с IP {key} — вход временно заблокирован.",
-        )
+    global _last_lockout_alert, _lockouts_unreported
+    await audit.record(session, username, action, ip)
+    if not attempt.locks:
+        return
+    await audit.record(
+        session, username, "login_lockout", attempt.key,
+        f"{ratelimit.MAX_FAILURES} неудачных попыток",
+    )
+    now = time.monotonic()
+    if _last_lockout_alert is not None and now - _last_lockout_alert < LOCKOUT_ALERT_EVERY:
+        _lockouts_unreported += 1
+        return
+    _last_lockout_alert = now
+    more = (
+        f" Еще блокировок с других адресов с прошлого сообщения: {_lockouts_unreported}."
+        if _lockouts_unreported else ""
+    )
+    _lockouts_unreported = 0
+    await alerts.security_alert(
+        session, settings,
+        f"🚨 NodeRoost: {ratelimit.MAX_FAILURES} неудачных попыток входа "
+        f"подряд с IP {attempt.key} — вход временно заблокирован.{more}",
+    )
 
 
 def _secure_request(request: Request) -> bool:
@@ -155,20 +189,30 @@ async def login(
 ) -> TokenResponse:
     settings = get_settings()
     key = _client_key(request)
-    if ratelimit.is_locked(key):
-        await audit.record(session, body.username, "login_blocked", key, "rate-limited")
+    limit_key = ratelimit.source_key(key)
+    # Попытка засчитывается неудачей ДО первого await и снимается только при
+    # исходе, который неудачей не является: иначе пачка параллельных запросов
+    # проходила проверку блокировки вся сразу.
+    attempt = ratelimit.reserve(limit_key)
+    if attempt is None:
+        if ratelimit.note_blocked(limit_key):
+            await audit.record(session, body.username, "login_blocked", key, "rate-limited")
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "Слишком много попыток входа — подождите несколько минут",
         )
-    user = await session.scalar(select(User).where(User.username == body.username))
-    # verify_password вызываем всегда (в т.ч. по фиктивному хэшу), чтобы время
-    # ответа не зависело от существования логина
-    password_ok = verify_password(
-        body.password, user.password_hash if user else _DUMMY_HASH
-    )
+    try:
+        user = await session.scalar(select(User).where(User.username == body.username))
+        # verify_password вызываем всегда (в т.ч. по фиктивному хэшу), чтобы время
+        # ответа не зависело от существования логина
+        password_ok = await _verify_password(
+            body.password, user.password_hash if user else _DUMMY_HASH
+        )
+    except BaseException:
+        attempt.release()
+        raise
     if user is None or not password_ok:
-        await _record_failure(session, settings, key, body.username, "login_fail")
+        await _failed_attempt(session, settings, attempt, key, body.username, "login_fail")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный логин или пароль")
     device_token = request.cookies.get(devices.COOKIE_NAME)
     trusted = False
@@ -176,15 +220,25 @@ async def login(
         # Запомненное устройство снимает ВТОРОЙ фактор, а не первый: сюда
         # попадают только с верным паролем, поэтому украденная кука без пароля
         # ничего не даёт.
-        trusted = await devices.check(session, user.username, device_token)
+        try:
+            trusted = await devices.check(session, user.username, device_token)
+        except BaseException:
+            attempt.release()
+            raise
         if not trusted:
             # detail — машиночитаемый маркер для фронта (показать поле кода)
             if not body.otp:
+                attempt.release()
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "2fa_required")
             # отвергаем неверный код И уже использованный (защита от replay)
-            if not await _consume_totp(session, user, body.otp):
-                await _record_failure(
-                    session, settings, key, body.username, "login_2fa_fail"
+            try:
+                code_ok = await _consume_totp(session, user, body.otp)
+            except BaseException:
+                attempt.release()
+                raise
+            if not code_ok:
+                await _failed_attempt(
+                    session, settings, attempt, key, body.username, "login_2fa_fail"
                 )
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "2fa_invalid")
     # Просьбу запомнить устройство выполняем только после пройденной 2FA: иначе
@@ -205,7 +259,7 @@ async def login(
                 session, user.username, "device_trusted", key,
                 devices.label_from_agent(request.headers.get("user-agent", "")),
             )
-    ratelimit.clear(key)
+    ratelimit.clear(limit_key)
     token = create_access_token(
         user.username, settings.jwt_secret, settings.jwt_ttl_minutes,
         user.token_version,

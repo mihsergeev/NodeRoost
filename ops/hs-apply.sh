@@ -46,9 +46,28 @@ cd "$APP_DIR"
 if [ -f "$FLAG" ]; then
     mv -fT "$FLAG" "$IN_PROGRESS"
 fi
-REVISION=$(sha256sum "$CONFIG")
+# Конфиг и каталоги монтирования лежат там, куда пишет бэкенд. FIFO вместо
+# конфига держал бы этот замок вечно (и с ним restore.sh), а подмененный
+# симлинком каталог Docker смонтировал бы в headscale при перезапуске.
+if [ ! -f "$CONFIG" ] || [ -L "$CONFIG" ]; then
+    echo "hs-apply: $CONFIG - не обычный файл, перезапуск отменен" >&2
+    rm -f "$IN_PROGRESS"
+    exit 1
+fi
+# Симлинк, который создал не root, мог подложить только бэкенд (свои
+# симлинки на другой диск админ делает от root - их не трогаем).
+planted() { [ -L "$1" ] && [ "$(stat -c %u -- "$1")" != 0 ]; }
+for d in "$APP_DIR/data/headscale" "$APP_DIR/data/headscale/config" \
+         "$APP_DIR/data/headscale/lib" "$APP_DIR/data/headscale/run"; do
+    if planted "$d"; then
+        echo "hs-apply: $d - чужой симлинк, перезапуск отменен" >&2
+        rm -f "$IN_PROGRESS"
+        exit 1
+    fi
+done
+REVISION=$(timeout 10 sha256sum "$CONFIG")
 docker compose run --rm --no-deps --pull never headscale configtest
-[ "$REVISION" = "$(sha256sum "$CONFIG")" ] || exit 0
+[ "$REVISION" = "$(timeout 10 sha256sum "$CONFIG")" ] || exit 0
 
 # docker compose сам подхватывает ./.env (COMPOSE_FILE=compose.yml:compose.caddy.yml)
 docker compose restart headscale

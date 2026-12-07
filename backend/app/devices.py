@@ -111,7 +111,8 @@ async def check(session: AsyncSession, username: str, token: str | None) -> bool
     """
     if not token:
         return False
-    if await trust_days(session) <= 0:
+    days = await trust_days(session)
+    if days <= 0:
         return False
     dev = await session.scalar(
         select(TrustedDevice).where(
@@ -121,11 +122,17 @@ async def check(session: AsyncSession, username: str, token: str | None) -> bool
     )
     if dev is None:
         return False
-    if _utc(dev.expires_at) <= datetime.now(timezone.utc):
+    now = datetime.now(timezone.utc)
+    # Срок считаем и по текущей настройке: ее сокращают после потери ноутбука,
+    # и устройства, запомненные на год, не должны жить по старому сроку.
+    expires = _utc(dev.expires_at)
+    if dev.created_at is not None:
+        expires = min(expires, _utc(dev.created_at) + timedelta(days=days))
+    if expires <= now:
         await session.delete(dev)
         await session.commit()
         return False
-    dev.last_used_at = datetime.now(timezone.utc)
+    dev.last_used_at = now
     await session.commit()
     return True
 

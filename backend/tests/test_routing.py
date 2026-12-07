@@ -602,3 +602,18 @@ def test_resolved_addresses_are_filtered_too():
 
     d = {"ips": ["169.254.169.254", "93.184.216.34", "127.0.0.1", "100.64.0.5"]}
     assert _dst_ips(d) == ["93.184.216.34"]
+
+
+def test_node_routes_reject_wide_public_and_machine_local_prefixes():
+    """Набор широких префиксов - полный туннель через ноду, который из
+    направлений убрали; маршрут ноды не должен возвращать его обходом."""
+    from app.schemas import NodeRoutesIn
+
+    for bad in ("128.0.0.0/1", "64.0.0.0/3", "1.0.0.0/8", "169.254.169.254/32", "127.0.0.0/8"):
+        with pytest.raises(ValueError):
+            NodeRoutesIn(routes=[bad])
+        with pytest.raises(ValueError):
+            AgentIn(routes=[bad])
+    ok = NodeRoutesIn(routes=["10.0.0.0/8", "203.0.113.0/24", "0.0.0.0/0", "::/0"]).routes
+    assert ok == ["10.0.0.0/8", "203.0.113.0/24", "0.0.0.0/0", "::/0"]
+    assert AgentIn(routes=["10.0.0.0/8", "198.51.100.0/24"]).routes == ["10.0.0.0/8", "198.51.100.0/24"]

@@ -286,6 +286,9 @@ async def test_certificate_is_installed_by_a_command_not_by_instructions(client)
     assert sh.status_code == 200 and "BEGIN CERTIFICATE" in sh.text
     assert "update-ca-certificates" in sh.text and "add-trusted-cert" in sh.text  # linux + macOS
     assert fp in sh.text  # отпечаток печатается — есть с чем сверить
+    # блок сертификата пишет в "$NRTMP" - его надо создать до блока, иначе файл
+    # уходит в корень файловой системы
+    assert sh.text.index("NRTMP=$(mktemp -d)") < sh.text.index('"$NRTMP/noderoost-ca.crt"')
 
     ps = await client.get("/ca/install.ps1")
     assert ps.status_code == 200 and "LocalMachine" in ps.text

@@ -1,7 +1,7 @@
 {
   "name": "noderoost-frontend",
   "private": true,
-  "version": "0.25.25",
+  "version": "0.25.26",
   "type": "module",
   "scripts": {
     "dev": "vite",

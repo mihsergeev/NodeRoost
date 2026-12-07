@@ -5,6 +5,40 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.25.26] - 2026-12-07
+
+### Security
+
+- Parallel wrong logins can no longer outrun the login lockout: each attempt reserves its place in the limit before the password is checked, so a burst of requests gets at most the allowed number of tries. Password checks run off the event loop (at most two at a time), so a burst of logins no longer stalls the rest of the panel.
+- The login limit counts IPv6 clients per /64: one host can no longer get a fresh limit by changing the low bits of its address. When the limit table is full, the oldest entries are dropped: before, 10,000 addresses of an attacker closed login and agent requests for everyone else.
+- Slow password guessing (about one try every half minute) raises the lockout alert again; before, the alert fired only for a fast burst. Repeated lockouts are reported at most once in 10 minutes with the number of lockouts since the last message.
+- Shortening the trust period for remembered devices now applies to devices that were remembered before: one remembered for a year stops skipping 2FA as soon as the period is set to a week.
+- The emergency password reset from `.env` (`NODEROOST_ADMIN_PASSWORD_RESET`) leaves an entry in the panel log: a flag forgotten in `.env` resets the password and 2FA on every start.
+- Node routes (approval in the panel and routes of the agent) reject public prefixes wider than /16 (for example 128.0.0.0/1, a full tunnel in disguise) and machine-local addresses (127.0.0.0/8, link-local and the cloud metadata address 169.254.169.254). Exit routes 0.0.0.0/0 and ::/0 are approved as before. Such routes announced by a node are no longer approved automatically.
+- Host helpers (`ops/data-owner.sh`, `ops/restore.sh`, `ops/hs-apply.sh`, `ops/hs-logs.sh`) refuse to work through symbolic links in `data/` that root did not create: the backend owns these directories and could otherwise make a root script write or change ownership elsewhere on the host. Symbolic links set up by the administrator (for example, data on another disk) keep working.
+- API responses are sent with `Cache-Control: no-store`, so the browser does not keep network data and backup archives in its cache.
+- The `/ca/install.sh` script wrote the certificate to the file system root: the temporary directory it uses was never created. It now creates its own temporary directory and removes it afterwards.
+- GitHub Actions in the CI and release workflows are pinned to commit SHAs.
+
+### Fixed
+
+- After the panel itself was down, agents were reported as silent all at once: the silence of an agent is now counted from the panel start. Silent agents are reported in one grouped message (the list is capped at 30 names) and respect the down alert delay.
+- A down alert that no channel accepted is retried at the next check instead of being lost.
+- The headscale self-check waits for the down alert delay like the other down alerts.
+- The node card stays open while the node reconnects and briefly drops out of the list. A failed node list load shows the error instead of an endless "loading", and so does the routes dialog.
+- The panel log shows readable names for 30 more actions (logins, 2FA, devices, alerts, CA, agents, directions, network names, backups).
+- The browser no longer caches the frontend `index.html`, so a panel update is picked up without a hard reload. Hashed assets are cached for good, and a missing asset returns 404 instead of the page.
+- The backend image no longer installs the package with pip: that pulled the latest build tool from PyPI without hashes, past the lock file. The code is imported from `/srv` directly.
+- The landing image gets the same package updates as the frontend image (OpenSSL, zlib, libxml2, libexpat, busybox).
+- `ops/check-consistency.py` also checks the version in `frontend/package-lock.json`.
+
+### Documentation
+
+- Manual install: run `sudo ops/data-owner.sh` before the first start and after creating the headscale key, then `sudo ops/update.sh` to install the host helpers.
+- Behind one more proxy: set `NODEROOST_TRUSTED_PROXY_HOPS=2`, publish headscale with an override if the proxy is not in the same Docker network, and drop the `X-Noderoost-Agent` header from proxy logs.
+- Uninstall also stops the host helper units and removes the cron files. The English section about who may reach the panel no longer says it is open to everyone by default.
+- The headscale API key example is created for 3650 days.
+
 ## [0.25.25] - 2026-12-02
 
 ### Security

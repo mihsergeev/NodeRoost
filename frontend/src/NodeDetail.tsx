@@ -38,6 +38,8 @@ type Props = {
   onDelete: () => void
   onUnauthorized: () => void
   embedded?: boolean
+  // держать карточку, пока открыто окно, которое переживает удаление ноды
+  onPin?: (node: Node | null) => void
 }
 
 export function NodeDetail({
@@ -48,6 +50,7 @@ export function NodeDetail({
   onDelete,
   onUnauthorized,
   embedded = false,
+  onPin,
 }: Props) {
   const { t } = useI18n()
   const { rules, loading: rulesLoading, saving, error: rulesError, reload: reloadRules, save: saveRules } =
@@ -66,6 +69,9 @@ export function NodeDetail({
   const [agent, setAgentCfg] = useState<AgentCfg | null>(null)
   const [agentBusy, setAgentBusy] = useState(false)
   const [agentMsg, setAgentMsg] = useState<string | null>(null)
+
+  // ушли с карточки - удержание снимаем, иначе удаленная нода вернулась бы в список
+  useEffect(() => () => onPin?.(null), [onPin])
 
   useEffect(() => {
     let alive = true
@@ -225,7 +231,7 @@ export function NodeDetail({
             label={<span className="menu-gear">⋯</span>}
             items={[
               { label: t('Маршруты'), onClick: () => setRoutesOpen(true) },
-              { label: t('Переподключить'), onClick: () => setReconnectOpen(true) },
+              { label: t('Переподключить'), onClick: () => { onPin?.(node); setReconnectOpen(true) } },
               { label: t('Отозвать ключ'), onClick: doExpire },
               { divider: true },
               { label: t('Удалить'), danger: true, onClick: onDelete },
@@ -605,6 +611,7 @@ tailscale set --exit-node=`}</pre>
           // нода могла переоформиться (новый id/IP), пока модалка была открыта
           onClose={() => {
             setReconnectOpen(false)
+            onPin?.(null)
             onChanged()
           }}
           onDone={onChanged}

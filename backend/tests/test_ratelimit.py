@@ -53,3 +53,52 @@ def test_rejected_hits_do_not_extend_or_grow_the_window(monkeypatch):
         assert ratelimit.too_many("source", limit=2, now=1059)
     assert list(ratelimit._hits["source"]) == [1000, 1001]
     assert not ratelimit.too_many("source", limit=2, now=1060)
+
+
+def test_slow_guessing_still_raises_the_lockout_alert(monkeypatch):
+    """Блокировка от медленного подбора тоже сообщается (раньше алерт требовал
+    10 неудач за WINDOW, а блокировка - за LOCKOUT, и подбор раз в 35 с молчал)."""
+    from collections import OrderedDict
+
+    monkeypatch.setattr(ratelimit, "_failures", OrderedDict())
+    step = 35.0
+    results = [ratelimit.record_failure("slow", now=1000 + i * step) for i in range(ratelimit.MAX_FAILURES)]
+    assert results[-1] is True and not any(results[:-1])
+    assert ratelimit.is_locked("slow", now=1000 + ratelimit.MAX_FAILURES * step)
+
+
+def test_reserved_attempt_counts_until_released(monkeypatch):
+    from collections import OrderedDict
+
+    monkeypatch.setattr(ratelimit, "_failures", OrderedDict())
+    attempts = [ratelimit.reserve("k", now=1000) for _ in range(ratelimit.MAX_FAILURES)]
+    assert all(attempts) and attempts[-1].locks and not attempts[0].locks
+    assert ratelimit.reserve("k", now=1000) is None
+    attempts[0].release()
+    again = ratelimit.reserve("k", now=1000)
+    assert again is not None and again.locks
+    assert ratelimit.note_blocked("k") is True
+    assert ratelimit.note_blocked("k") is False
+
+
+def test_ipv6_sources_are_limited_per_64():
+    assert ratelimit.source_key("2001:db8:1:2:aaaa::1") == "2001:db8:1:2::/64"
+    assert ratelimit.source_key("2001:db8:1:2:bbbb::9") == "2001:db8:1:2::/64"
+    assert ratelimit.source_key("203.0.113.7") == "203.0.113.7"
+    assert ratelimit.source_key("::ffff:203.0.113.7") == "::ffff:203.0.113.7"
+    assert ratelimit.source_key("unknown") == "unknown"
+
+
+def test_full_table_evicts_the_oldest_instead_of_refusing_newcomers(monkeypatch):
+    """10 000 адресов атакующего не должны закрывать /agent/* для всех остальных."""
+    from collections import OrderedDict
+
+    monkeypatch.setattr(ratelimit, "_hits", OrderedDict())
+    monkeypatch.setattr(ratelimit, "_failures", OrderedDict())
+    t = 1000.0
+    for i in range(ratelimit._MAX_KEYS):
+        ratelimit.too_many(f"flood-{i}", now=t)
+        ratelimit.record_failure(f"flood-{i}", now=t)
+    assert ratelimit.too_many("agent", now=t + 1) is False
+    assert ratelimit.is_locked("admin", now=t + 1) is False
+    assert ratelimit.reserve("admin", now=t + 1) is not None

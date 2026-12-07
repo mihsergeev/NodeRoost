@@ -16,7 +16,10 @@ COPY pyproject.toml requirements.lock ./
 # что-то, чего никто не проверял (и что мог подменить кто угодно на пути к PyPI).
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY app ./app
-RUN pip install --no-cache-dir --no-deps .
+# Пакет не собираем: сборка wheel тянула бы с PyPI сборщик (hatchling) последней
+# версии и без хешей, то есть ровно то, от чего защищает lock-файл выше. Код
+# импортируется прямо из /srv - и приложением, и alembic, и `python -m app.*`.
+ENV PYTHONPATH=/srv
 
 COPY alembic.ini ./
 COPY alembic ./alembic

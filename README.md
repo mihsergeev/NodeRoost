@@ -189,6 +189,7 @@ the addresses allowed to reach the panel. Then put the headscale config in place
 mkdir -p data/headscale/config
 cp deploy/headscale/config.example.yaml data/headscale/config/config.yaml
 $EDITOR data/headscale/config/config.yaml   # server_url, base_domain, prefixes
+sudo ops/data-owner.sh   # the backend runs as uid 10001 and writes to ./data
 docker compose up -d
 ```
 
@@ -199,6 +200,8 @@ running:
 docker compose exec headscale headscale apikeys create --expiration 3650d
 # put it in .env as NODEROOST_HEADSCALE_API_KEY, then:
 docker compose up -d backend
+sudo ops/data-owner.sh   # headscale has created its database: open it to the panel
+sudo ops/update.sh       # host helpers: applying DNS changes, logs, watchdog
 ```
 
 Sign in with the admin credentials from `.env` and add your first node — the panel

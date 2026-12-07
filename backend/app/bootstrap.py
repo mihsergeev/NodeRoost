@@ -3,7 +3,7 @@ import logging
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import devices
+from app import audit, devices
 from app.config import Settings
 from app.models import User
 from app.security import hash_password
@@ -47,6 +47,12 @@ async def ensure_admin(
             )
             await devices.revoke_all(session, user.username)
             await session.commit()
+            # След в журнале панели: забытый в .env флаг сбрасывает пароль и 2FA
+            # при каждом старте, в том числе при обычном ops/update.sh.
+            await audit.record(
+                session, user.username, "admin_reset", user.username,
+                "NODEROOST_ADMIN_PASSWORD_RESET: пароль из .env, 2FA выключена",
+            )
             log.warning(
                 "АВАРИЙНЫЙ СБРОС пароля админа выполнен — удалите "
                 "NODEROOST_ADMIN_PASSWORD_RESET из .env и перезапустите"
