@@ -12,6 +12,7 @@ FILES = (
     "ops/check-consistency.py",
     "backend/pyproject.toml",
     "frontend/package.json",
+    "frontend/package-lock.json",
     ".env.example",
     "agent-signing/noderoost-agent.pub",
 )
