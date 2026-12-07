@@ -1,13 +1,22 @@
 #!/bin/sh
-# Выставляет владельца каталогов, в которые пишет бэкенд панели.
+# Выставляет владельца и права каталогов под ./data.
 #
 #   sudo ops/data-owner.sh
 #
-# Бэкенд в контейнере работает от uid 10001 (см. backend/Dockerfile), а каталоги
-# под ./data на установках до 0.20 созданы от root. После обновления панель
-# молча теряет право писать: бэкапы не создаются, правка DNS не ложится в
-# config.yaml, зеркало пакетов не качается. Скрипт вызывается из install.sh и
-# update.sh, но его можно запустить и руками.
+# Бэкенд в контейнере работает от uid 10001 (см. backend/Dockerfile) и пишет в
+# ./data: бэкапы, конфиг headscale, зеркало пакетов, пульс и флаги для хостовых
+# помощников. Скрипт вызывается из install.sh, update.sh и restore.sh, но его
+# можно запустить и руками.
+#
+# Каталоги принадлежат root, а бэкенду дана группа 10001 с правом записи и
+# sticky-бит. Так бэкенд создает и меняет свои файлы, но не может переименовать
+# или удалить ни один каталог: ./data/headscale/config, ./data/postgres,
+# ./data/tailscale-pkgs - источники монтирования в контейнеры, которые работают
+# от root, и Docker при старте разрешает симлинк на месте каталога. Пока
+# каталогами владел бэкенд, он мог подменить любой из них симлинком на каталог
+# хоста и получить его в чужом контейнере, а root-помощники шли бы по этой
+# ссылке. До 0.25.28 владельцем ./data, ./data/headscale и каталогов внутри был
+# сам бэкенд.
 #
 # Рекурсивно по всему ./data ходить НЕЛЬЗЯ: там же data/postgres, data/caddy и
 # data/headscale/lib - у этих служб свои uid внутри их образов, и смена
@@ -26,43 +35,78 @@ if [ "$(id -u)" != "0" ]; then
     exit 1
 fi
 
-# data/ и data/headscale принадлежат бэкенду, и он может подменить вложенный
-# каталог симлинком. chown по такому пути отдал бы ему чужой каталог хоста, а
-# Docker смонтировал бы в контейнер цель симлинка. Поэтому каталоги, которые
-# служат источниками монтирования или которые мы трогаем, обязаны быть
-# настоящими каталогами, иначе останавливаемся (это и остановит update.sh).
-# Симлинк, который создал не root, мог подложить только бэкенд (свои
-# симлинки на другой диск админ делает от root - их не трогаем).
+# Симлинк, который создал не root, мог подложить только бэкенд (свои симлинки
+# на другой диск админ делает от root - их не трогаем).
 planted() { [ -L "$1" ] && [ "$(stat -c %u -- "$1")" != 0 ]; }
-for d in data data/headscale data/headscale/config data/headscale/lib \
-         data/headscale/run data/backups data/tailscale-pkgs data/postgres \
-         data/caddy data/caddy/data data/caddy/config; do
-    if planted "$d"; then
-        echo "$d - чужой симлинк вместо каталога: проверьте, кто его подменил" >&2
+
+# Каталог, которым бэкенд пользуется: root:10001 с правом записи группе и
+# sticky-битом. Родитель к этому моменту уже закреплен, поэтому после chown
+# каталог не может быть подменен. Если подмена случилась до chown, chown -h
+# сменил владельца самой ссылки - это и ловит повторная проверка.
+own_dir() {
+    if planted "$1"; then
+        echo "$1 - чужой симлинк вместо каталога: проверьте, кто его подменил" >&2
         exit 1
     fi
+    if [ -L "$1" ]; then
+        echo "$1 - симлинк администратора: владельца и права его цели проверьте сами" >&2
+        return 0
+    fi
+    [ -d "$1" ] || { echo "$1 - не каталог" >&2; exit 1; }
+    chown -h "0:$UID_APP" "$1"
+    if [ -L "$1" ] || [ ! -d "$1" ]; then
+        echo "$1 подменен во время смены владельца - остановлено" >&2
+        exit 1
+    fi
+    chmod "$2" "$1"
+}
+
+# Каталог чужой службы (postgres, caddy, headscale/lib и run): владельца не
+# меняем, кроме случая, когда это бэкенд - тогда каталог мог переименовать он.
+keep_dir() {
+    if planted "$1"; then
+        echo "$1 - чужой симлинк вместо каталога: проверьте, кто его подменил" >&2
+        exit 1
+    fi
+    [ ! -L "$1" ] || return 0
+    [ -d "$1" ] || { echo "$1 - не каталог" >&2; exit 1; }
+    if [ "$(stat -c %u -- "$1")" = "$UID_APP" ]; then
+        chown -h 0 "$1"
+        if [ -L "$1" ]; then
+            echo "$1 подменен во время смены владельца - остановлено" >&2
+            exit 1
+        fi
+    fi
+}
+
+# Создаем недостающие каталоги от root до того, как имя займет бэкенд: в
+# sticky-каталоге он не может трогать чужое, но может создать новое имя.
+make_dir() { [ -e "$1" ] || [ -L "$1" ] || mkdir "$1" 2>/dev/null || true; }
+
+# Файлы бэкенда внутри каталога - ему (-h: подмененный файл меняет владельца
+# себе, а не цели ссылки; find сам по симлинкам не ходит).
+own_files() { find "$1" -mindepth 1 -maxdepth "$2" -exec chown -h "$UID_APP:$UID_APP" {} +; }
+
+own_dir data 1775
+for d in headscale backups tailscale-pkgs postgres caddy; do make_dir "data/$d"; done
+own_dir data/headscale 1775
+for d in config lib run; do make_dir "data/headscale/$d"; done
+own_dir data/headscale/config 1775
+own_dir data/backups 1770
+own_dir data/tailscale-pkgs 1775
+keep_dir data/postgres
+keep_dir data/caddy
+for d in data config; do make_dir "data/caddy/$d"; done
+keep_dir data/caddy/data
+keep_dir data/caddy/config
+keep_dir data/headscale/lib
+keep_dir data/headscale/run
+
+# пульс, флаги выгрузки логов и перезапуска headscale
+find data data/headscale -mindepth 1 -maxdepth 1 -type f -exec chown -h "$UID_APP:$UID_APP" {} +
+for d in data/headscale/config data/backups data/tailscale-pkgs; do
+    [ -L "$d" ] || own_files "$d" 10
 done
-
-# сам каталог данных и файлы прямо в нем (heartbeat, флаги выгрузки логов);
-# -h: симлинк, подложенный между find и chown, меняет владельца себе, а не цели
-# Проверка выше и действия ниже разнесены во времени, а бэкенд может подменить
-# каталог в любой момент, поэтому и сами действия не идут по симлинкам: chown -h,
-# а chmod (у него нет -h) - только если путь не симлинк.
-chown -h "$UID_APP:$UID_APP" data
-find data -maxdepth 1 -type f -exec chown -h "$UID_APP:$UID_APP" {} +
-
-# каталоги целиком (chown -R по умолчанию не ходит по симлинкам)
-for d in data/backups data/tailscale-pkgs data/headscale/config; do
-    [ -d "$d" ] || continue
-    chown -R -P "$UID_APP:$UID_APP" "$d"
-done
-
-# родительский каталог headscale: в него ложится флаг .restart-request, но
-# lib/ и run/ внутри принадлежат самому headscale - рекурсию не включаем
-[ -d data/headscale ] && chown -h "$UID_APP:$UID_APP" data/headscale
-
-# бэкапы содержат приватные ключи узла и дамп базы - только владельцу
-[ -L data/backups ] || chmod 700 data/backups 2>/dev/null || true
 
 # База нод headscale и его приватные ключи. Бэкенд их ЧИТАЕТ
 # (смонтировано :ro): оттуда берутся host_info для карточек нод и копия
@@ -74,12 +118,13 @@ done
 # sqlite создает их с правами самого файла базы, а не по umask процесса
 # (проверено на живом headscale: после рестарта новые -wal и -shm пришли с 640
 # и тем же владельцем и группой).
-if [ -d data/headscale/lib ]; then
+if [ -d data/headscale/lib ] && [ ! -L data/headscale/lib ]; then
     chgrp -R -P "$UID_APP" data/headscale/lib
     find data/headscale/lib \( -type f -o -type d \) -exec chmod g+rX {} +
-    [ -L data/headscale/lib ] || chmod g-w,o-rwx data/headscale/lib
+    chmod g-w,o-rwx data/headscale/lib
     find data/headscale/lib -type f -exec chmod g-w,o-rwx {} +
 fi
 
-echo "владелец ./data и каталогов панели: $UID_APP (postgres и caddy не тронуты,
-headscale/lib остался за headscale и открыт панели только на чтение)"
+echo "./data: каталоги root с группой $UID_APP и sticky-битом, файлы панели - $UID_APP
+(postgres и caddy не тронуты, headscale/lib остался за headscale и открыт панели
+только на чтение)"

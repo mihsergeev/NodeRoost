@@ -5,6 +5,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.25.28] - 2026-12-08
+
+### Security
+
+- Directories under `data/` now belong to root, and the panel writes to them through its group (10001) with the sticky bit set: the backend keeps creating and replacing its own files (backups, headscale config, package mirror, heartbeat, helper flags) but can no longer rename or replace a directory. Before, the backend owned `data/`, `data/headscale` and the directories in them and could swap a directory that Docker mounts into a root container (the headscale config, the package mirror, the PostgreSQL data) for a symbolic link to any host path. `ops/data-owner.sh` switches existing installs on update; `ops/restore.sh` applies the same layout after a restore.
+
 ## [0.25.27] - 2026-12-07
 
 ### Security

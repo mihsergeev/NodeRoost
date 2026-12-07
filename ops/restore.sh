@@ -191,6 +191,9 @@ for k in "$TMP"/headscale/lib/*.key; do
       install -m 0640 -g 10001 "$k" "$HS_DATA/lib/${k##*/}"
   fi
 done
+# Каталоги, созданные выше заново, и восстановленные файлы - в ту же схему
+# владельцев, что после обновления: каталоги root с группой панели, файлы панели.
+"$APP/ops/data-owner.sh" >/dev/null
 
 echo ">> прогоняю миграции (на случай пустой БД) + импортирую panel.json в Postgres…"
 docker compose run -T --rm --no-deps --pull never headscale configtest
