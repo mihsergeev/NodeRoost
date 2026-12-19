@@ -140,3 +140,19 @@ class TestInstallValueChecks(unittest.TestCase):
         for bad in ("localhost", "-a.example.com", "a..example.com", "a.example.com|x",
                     "a.example.com&", "a.example.com\nNODEROOST_X=1", "a b.com", ""):
             self.assertFalse(self.check("is_domain", bad), bad)
+
+
+class HostScriptPortability(unittest.TestCase):
+    """install из uutils coreutils (Ubuntu 26.04 по умолчанию) не принимает
+    числовые -o/-g, если такого пользователя или группы нет в /etc/passwd и
+    /etc/group: restore.sh падал на `install -g 10001` и бэкап не
+    восстанавливался. Владельца ставит отдельный chown, он числа принимает."""
+
+    def test_no_install_with_owner_flags(self):
+        bad = []
+        for script in sorted(OPS.glob("*.sh")):
+            for n, line in enumerate(script.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("#", 1)[0]
+                if re.search(r"\binstall\b[^|;&]*\s-[og]\s", code):
+                    bad.append(f"{script.name}:{n}: {line.strip()}")
+        self.assertEqual(bad, [])

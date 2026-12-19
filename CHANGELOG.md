@@ -31,7 +31,7 @@ project follows [semantic versioning](https://semver.org/).
 ### Fixed
 
 - `ops/update.sh` waits for the backend to answer `/api/health` and fails with rollback hints (previous version and commit) instead of reporting success while a failed migration restarts the backend in a loop. It builds images locally only when the registry has no such release (or with `NODEROOST_UPDATE_BUILD=1`); a network error or rate limit now stops the update and leaves the running stack untouched.
-- `ops/restore.sh` restores into the installation it is run from, not into `/opt/noderoost` when both exist, and says plainly when python3 is missing instead of rejecting every archive as damaged.
+- `ops/restore.sh` works on Ubuntu 26.04: its default coreutils (uutils) `install` rejects numeric owners, and restoring a backup failed with "invalid group: '10001'". It also restores into the installation it is run from, not into `/opt/noderoost` when both exist, and says plainly when python3 is missing instead of rejecting every archive as damaged.
 - After a reconnect, the agent on the machine kept working: a token issued for the new node record by opening its card no longer replaces the token of the installed agent.
 - Automatic backups keep their interval across restarts (the last time comes from the newest archive): frequent restarts no longer rotate good archives out. A failure to read the backup settings raises an alert. Temporary files left by a killed backup are removed.
 - A private name such as `nas.lan` no longer keeps the route for the whole `lan` zone forever after its last record is deleted: the zone route is removed at the next DNS settings change or the next config rewrite.

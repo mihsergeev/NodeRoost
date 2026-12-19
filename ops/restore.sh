@@ -167,11 +167,17 @@ for d in "$APP/data" "$HS_DATA" "$HS_DATA/lib" "$HS_DATA/config"; do
         exit 1
     fi
 done
-# Файлы конфига создаем заново (install удаляет приемник), а не пишем поверх:
-# cp открывает существующий приемник и идет по симлинку.
+# Файлы создаем заново (install удаляет приемник), а не пишем поверх: cp
+# открывает существующий приемник и идет по симлинку. Владельца ставит chown -h
+# отдельно: install из uutils coreutils (Ubuntu 26.04) не принимает числовые
+# -o/-g, а такого пользователя и группы на хосте обычно нет.
+place_file() {  # режим владелец:группа источник приемник
+    rm -f -- "$4"
+    install -m "$1" "$3" "$4"
+    chown -h "$2" "$4"
+}
 put_config() {
-    rm -f -- "$2"
-    install -m 0644 -o 10001 -g 10001 "$1" "$2"
+    place_file 0644 10001:10001 "$1" "$2"
 }
 # сносим WAL/SHM старой базы, иначе headscale смешает их с новым снимком
 rm -f "$APP/data/headscale/lib/db.sqlite" \
@@ -179,7 +185,7 @@ rm -f "$APP/data/headscale/lib/db.sqlite" \
       "$APP/data/headscale/lib/db.sqlite-shm"
 # В tar права 0644. Снимок и ключи доступны только Headscale и группе панели
 # (тот же gid 10001, что в data-owner.sh). Группа нужна для следующего бэкапа.
-install -m 0640 -g 10001 "$TMP/headscale/db.sqlite" "$HS_DATA/lib/db.sqlite"
+place_file 0640 0:10001 "$TMP/headscale/db.sqlite" "$HS_DATA/lib/db.sqlite"
 if [ -f "$TMP/headscale/config.yaml" ]; then
     put_config "$TMP/headscale/config.yaml" "$HS_DATA/config/config.yaml"
 fi
@@ -196,8 +202,7 @@ if grep -q '^ *extra_records_path:' "$APP/data/headscale/config/config.yaml" 2>/
 fi
 for k in "$TMP"/headscale/lib/*.key; do
   if [ -f "$k" ]; then
-      rm -f -- "$HS_DATA/lib/${k##*/}"
-      install -m 0640 -g 10001 "$k" "$HS_DATA/lib/${k##*/}"
+      place_file 0640 0:10001 "$k" "$HS_DATA/lib/${k##*/}"
   fi
 done
 # Каталоги, созданные выше заново, и восстановленные файлы - в ту же схему
