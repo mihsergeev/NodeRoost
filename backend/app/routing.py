@@ -32,6 +32,11 @@ from app.nodekind import EXIT_ROUTES, effective_kind
 REFRESH_AFTER = timedelta(hours=1)
 # Сколько держать прежние адреса домена, который перестал резолвиться.
 STALE_AFTER = timedelta(days=7)
+# Сколько ждать резолвер. Без предела зависший DNS держал бы и кнопку
+# «Обновить», и фоновый цикл, а с ним и замок записи настроек.
+RESOLVE_TIMEOUT = 5
+# Хвост ошибки, с которым снимаются адреса устаревшего домена (см. refresh).
+STALE_NOTE = "адреса сняты"
 
 
 def _is_private(ip: str) -> bool:
@@ -125,9 +130,16 @@ async def resolve_dst(dst: str) -> tuple[list[str], str]:
             return [], "IPv6 не используется"
         return [canonical_ip(host)], ""
     try:
-        infos = await asyncio.to_thread(socket.getaddrinfo, host, None, socket.AF_INET)
+        infos = await asyncio.wait_for(
+            asyncio.to_thread(socket.getaddrinfo, host, None, socket.AF_INET),
+            RESOLVE_TIMEOUT,
+        )
+    except TimeoutError:
+        # Текст ошибки обязателен: пустой refresh принял бы за «адресов нет» и
+        # снял бы рабочий маршрут из-за медленного резолвера.
+        return [], f"резолвер не ответил за {RESOLVE_TIMEOUT} с"
     except Exception as exc:  # noqa: BLE001 — резолв не должен ронять запрос
-        return [], str(exc)[:100]
+        return [], str(exc)[:100] or type(exc).__name__
     raw = sorted({i[4][0] for i in infos})
     # Адрес меша из DNS — это не «сайт», а попытка увести маршрут внутрь тайлнета
     # (перехват трафика к соседней ноде). Отбрасываем сразу и говорим почему;
@@ -151,6 +163,9 @@ def _as_cidr(ip: str) -> str:
 # «0.0.0.0/0» и «0.0.0.0/1» отсекает touches_mesh (они накрывают меш), но
 # «128.0.0.0/1» — пол-интернета — проходил насквозь.
 MIN_PUBLIC_PREFIX = 16
+
+# IPv6-адреса нод тайлнета (Tailscale ULA).
+MESH_RANGE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
 
 
 def is_machine_local(dst: str) -> bool:
@@ -190,6 +205,25 @@ def too_broad(dst: str) -> bool:
     if net.version != 4 or net.is_private:
         return False
     return net.prefixlen < MIN_PUBLIC_PREFIX
+
+
+def unsafe_route(route: str) -> bool:
+    """Маршрут ноды, который нельзя одобрять и раздавать, даже если он сохранен.
+
+    Те же запреты, что на входе (schemas._wide_or_local и проверка меша), - для
+    записей, сохраненных до появления проверок или в обход API. Адрес меша в
+    маршруте - перехват трафика к соседней ноде (см. _dst_ips). touches_mesh
+    смотрит только IPv4, поэтому IPv6-диапазон тайлнета проверяем здесь.
+    """
+    from app.aclgen import touches_mesh
+
+    if too_broad(route) or is_machine_local(route) or touches_mesh(route):
+        return True
+    try:
+        net = ipaddress.ip_network(str(route), strict=False)
+    except ValueError:
+        return False
+    return net.version == 6 and net.overlaps(MESH_RANGE_V6)
 
 
 def _dst_ips(d: dict) -> list[str]:
@@ -324,10 +358,14 @@ async def refresh(session: AsyncSession, *, force: bool = False) -> list[str]:
                 dirty = True
             elif now - since > STALE_AFTER:
                 if d.get("ips"):
+                    # Запоминаем, что адреса были публичными: иначе после снятия
+                    # сравнивать не с чем, и первый же приватный ответ угнанного
+                    # домена фоновое обновление приняло бы молча (см. ниже).
+                    d["was_public"] = not any(_is_private(str(ip)) for ip in d["ips"])
                     d["ips"] = []
                     changed.append(did)
                     dirty = True
-                err = f"{err}; адреса сняты: домен не резолвится больше {STALE_AFTER.days} дней"
+                err = f"{err}; {STALE_NOTE}: домен не резолвится больше {STALE_AFTER.days} дней"
             if d.get("error") != err:
                 d["error"] = err
                 dirty = True
@@ -340,20 +378,35 @@ async def refresh(session: AsyncSession, *, force: bool = False) -> list[str]:
         # резолвера, и фоновое обновление открыло бы источникам доступ к любому
         # хосту в сети ноды-выхода. Принимаем такую смену только по кнопке
         # «Обновить» (force), когда админ видит, что делает.
+        #
+        # Адреса, снятые за неделю без резолва, не снимают и защиту: о прошлом
+        # говорит флаг was_public. Запись, снятую до появления флага, узнаем по
+        # тексту ошибки и считаем публичной - лишний клик дешевле угнанного
+        # домена.
         old = [str(ip) for ip in (d.get("ips") or [])]
-        if not force and old and not any(_is_private(ip) for ip in old) and any(
-            _is_private(ip) for ip in ips
-        ):
+        if old:
+            was_public = not any(_is_private(ip) for ip in old)
+        elif "was_public" in d:
+            was_public = bool(d.get("was_public"))
+        else:
+            was_public = STALE_NOTE in str(d.get("error") or "")
+        if not force and was_public and any(_is_private(ip) for ip in ips):
             err = (
                 f"домен стал указывать на внутренний адрес ({', '.join(ips)}) - "
                 "прежние адреса оставлены; если так и задумано, нажмите «Обновить»"
             )
+            if not old and not d.get("was_public"):
+                d["was_public"] = True  # текст ошибки сейчас сменится
+                dirty = True
             if d.get("error") != err:
                 d["error"] = err
                 dirty = True
             continue
         if d.get("error"):
             d["error"] = ""
+            dirty = True
+        if d.get("was_public"):
+            d["was_public"] = False  # адреса снова есть, сравниваем с ними
             dirty = True
         if sorted(ips) != sorted(d.get("ips") or []):
             d["ips"] = ips
@@ -380,7 +433,7 @@ async def refresh(session: AsyncSession, *, force: bool = False) -> list[str]:
                     continue  # другой запуск уже сохранил более свежий ответ
                 if src.get("resolved_at") != now.isoformat():
                     continue
-                for field in ("ips", "resolved_at", "error", "failing_since"):
+                for field in ("ips", "resolved_at", "error", "failing_since", "was_public"):
                     if field in src and dst.get(field) != src[field]:
                         dst[field] = src[field]
                         merged.add(did)
@@ -467,12 +520,9 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
         for node in await client.get_nodes():
             nid = str(node["id"])
             cfg = agents.get(nid) or {}
-            # Сохраненные до проверки широкие и машинно-локальные маршруты не
-            # одобряем: проверка схемы стоит только на входе.
-            requested = {
-                r for r in (cfg.get("routes") or [])
-                if not (too_broad(r) or is_machine_local(r))
-            }
+            # Сохраненные до проверки широкие, машинно-локальные маршруты и
+            # маршруты внутрь меша не одобряем: проверка схемы стоит только на входе.
+            requested = {r for r in (cfg.get("routes") or []) if not unsafe_route(r)}
             if cfg.get("exit"):
                 requested.update(EXIT_ROUTES)
             # Узлу, помеченному устройством, панель маршрутов не одобряет, а свои

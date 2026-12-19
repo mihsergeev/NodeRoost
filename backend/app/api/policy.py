@@ -104,6 +104,30 @@ async def get_rules(_: CurrentUser, session: SessionDep) -> AclRulesOut:
     )
 
 
+def device_role_targets(rules: list[dict], nodes: list[dict], meta: dict) -> list[str]:
+    """Роли-цели правил, которые висят на устройстве (как записаны в правиле).
+
+    Сборщик политики выкидывает такую роль из целей (aclgen: тег устройства
+    в назначении нарушил бы изоляцию), и правило молча перестает работать для
+    ВСЕХ серверов с этой ролью. Общая проверка для сохранения правил и для правки
+    ролей и типа ноды: попасть в это состояние можно с обеих сторон.
+    """
+    device_tags: set[str] = set()
+    for n in nodes:
+        if effective_kind(n, meta) != "server":
+            device_tags.update(node_tags(n))
+    out: list[str] = []
+    for r in rules:
+        dst = r.get("dst") or {}
+        if dst.get("kind") != "tag":
+            continue
+        tag = str(dst.get("value") or "")
+        full = tag if tag.startswith("tag:") else f"tag:{tag}"
+        if full in device_tags and tag not in out:
+            out.append(tag)
+    return out
+
+
 async def _refuse_inert_rules(rules, nodes: list[dict], meta: dict) -> None:
     """Отказать в правиле, которое ничего не даст, — вместо тихого выбрасывания.
 
@@ -114,10 +138,6 @@ async def _refuse_inert_rules(rules, nodes: list[dict], meta: dict) -> None:
     видел выданный доступ, которого в сети нет.
     """
     by_id = {str(n.get("id", "")): n for n in nodes}
-    device_tags: set[str] = set()
-    for n in nodes:
-        if effective_kind(n, meta) != "server":
-            device_tags.update(node_tags(n))
 
     def name_of(nid: str) -> str:
         n = by_id.get(nid) or {}
@@ -141,16 +161,16 @@ async def _refuse_inert_rules(rules, nodes: list[dict], meta: dict) -> None:
                     f"«{name_of(nid)}» и источник, и цель: сама с собой нода и так "
                     "разговаривает, такое правило ничего не меняет.",
                 )
-        if dst.get("kind") == "tag":
-            tag = str(dst.get("value") or "")
-            full = tag if tag.startswith("tag:") else f"tag:{tag}"
-            if full in device_tags:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    f"Роль «{tag}» висит и на устройстве, поэтому целью быть не "
-                    "может: иначе доступ открылся бы и к личной машине. Снимите "
-                    "роль с устройства или выберите другую.",
-                )
+    on_device = device_role_targets(
+        [{"dst": r.dst.model_dump()} for r in rules], nodes, meta
+    )
+    if on_device:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Роль «{on_device[0]}» висит и на устройстве, поэтому целью быть не "
+            "может: иначе доступ открылся бы и к личной машине. Снимите "
+            "роль с устройства или выберите другую.",
+        )
 
 
 @router.put("/rules", response_model=AclRulesOut)
@@ -214,8 +234,12 @@ async def resolve_host(body: ResolveHostIn, _: CurrentUser) -> ResolveHostOut:
     except ValueError:
         pass
     try:
-        infos = await asyncio.to_thread(socket.getaddrinfo, host, None, socket.AF_INET)
+        infos = await asyncio.wait_for(
+            asyncio.to_thread(socket.getaddrinfo, host, None, socket.AF_INET), 5
+        )
         ips = sorted({i[4][0] for i in infos})
         return ResolveHostOut(host=host, ips=ips, note="" if ips else "нет адресов")
+    except TimeoutError:
+        return ResolveHostOut(host=host, ips=[], note="резолвер не ответил за 5 с")
     except Exception as e:  # noqa: BLE001 — резолв не должен ронять запрос
         return ResolveHostOut(host=host, ips=[], note=str(e)[:100])

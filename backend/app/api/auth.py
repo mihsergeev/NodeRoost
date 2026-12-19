@@ -38,18 +38,24 @@ def _client_key(request: Request) -> str:
 
 
 def _stepup_key(request: Request) -> str:
-    return f"stepup:{_client_key(request)}"
+    # IPv6 - по /64, как у /login: иначе каждый адрес из своей сети давал
+    # клиенту новый счётчик.
+    return f"stepup:{ratelimit.source_key(_client_key(request))}"
 
 
-def _require_attempt(key: str) -> None:
-    if ratelimit.is_locked(key):
+def _reserve_attempt(key: str) -> ratelimit.Attempt:
+    """Попытка засчитывается неудачей до первого await (см. ratelimit.reserve):
+    иначе пачка параллельных запросов проходила проверку блокировки вся сразу."""
+    attempt = ratelimit.reserve(key)
+    if attempt is None:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "Слишком много неверных попыток — подождите немного.",
         )
+    return attempt
 
 
-def _require_password(request: Request, user: User, password: str) -> None:
+async def _require_password(request: Request, user: User, password: str) -> None:
     """Подтверждение текущим паролем перед операцией с доступом в панель.
 
     Один токен не должен быть достаточным условием: его можно угнать, а срок
@@ -57,9 +63,13 @@ def _require_password(request: Request, user: User, password: str) -> None:
     здесь не был бесплатным.
     """
     key = _stepup_key(request)
-    _require_attempt(key)
-    if not verify_password(password, user.password_hash):
-        ratelimit.record_failure(key)
+    attempt = _reserve_attempt(key)
+    try:
+        ok = await _verify_password(password, user.password_hash)
+    except BaseException:
+        attempt.release()
+        raise
+    if not ok:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Неверный текущий пароль")
     ratelimit.clear(key)
 
@@ -95,10 +105,14 @@ async def _consume_stepup_totp(
     session: AsyncSession, request: Request, user: User, otp: str, **values,
 ) -> None:
     # Угадывание кода ограничено отдельно: верный пароль не сбрасывает этот счётчик.
-    key = f"stepup-otp:{_client_key(request)}"
-    _require_attempt(key)
-    if not await _consume_totp(session, user, otp, **values):
-        ratelimit.record_failure(key)
+    key = f"stepup-otp:{ratelimit.source_key(_client_key(request))}"
+    attempt = _reserve_attempt(key)
+    try:
+        ok = await _consume_totp(session, user, otp, **values)
+    except BaseException:
+        attempt.release()
+        raise
+    if not ok:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Неверный код")
     ratelimit.clear(key)
 
@@ -112,6 +126,11 @@ _BCRYPT_SLOTS = asyncio.Semaphore(2)
 async def _verify_password(password: str, password_hash: str) -> bool:
     async with _BCRYPT_SLOTS:
         return await asyncio.to_thread(verify_password, password, password_hash)
+
+
+async def _hash_password(password: str) -> str:
+    async with _BCRYPT_SLOTS:
+        return await asyncio.to_thread(hash_password, password)
 
 
 # Алерт о блокировке - не чаще раза в LOCKOUT_ALERT_EVERY секунд на всю панель:
@@ -275,11 +294,22 @@ async def login(
 async def change_password(
     body: PasswordChangeRequest, request: Request, user: CurrentUser, session: SessionDep
 ) -> TokenResponse:
-    """Смена пароля из UI: проверяет текущий, инвалидирует все старые токены."""
-    _require_password(request, user, body.current_password)
+    """Смена пароля из UI: проверяет текущий (и код 2FA, если она включена),
+    инвалидирует все старые токены."""
+    await _require_password(request, user, body.current_password)
+    if user.totp_enabled and not body.otp:
+        # машиночитаемый маркер для фронта (показать поле кода)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "otp_required")
     version = user.token_version + 1
-    if not await _update_auth_user(
-        session, user, password_hash=hash_password(body.new_password), token_version=version,
+    new_hash = await _hash_password(body.new_password)
+    if user.totp_enabled:
+        # Код списывается одноразово вместе со сменой пароля (защита от повтора).
+        await _consume_stepup_totp(
+            session, request, user, body.otp or "",
+            password_hash=new_hash, token_version=version,
+        )
+    elif not await _update_auth_user(
+        session, user, password_hash=new_hash, token_version=version,
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, "Учётные данные изменились, повторите запрос")
     # Пароль меняют в том числе когда подозревают, что его узнали. Оставить при
@@ -379,7 +409,7 @@ async def twofa_status(user: CurrentUser) -> TwoFAStatusOut:
 async def twofa_setup(
     body: TwoFASetupRequest, request: Request, user: CurrentUser, session: SessionDep
 ) -> TwoFASetupOut:
-    _require_password(request, user, body.password)
+    await _require_password(request, user, body.password)
     if user.totp_enabled:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -401,7 +431,7 @@ async def twofa_setup(
 async def twofa_enable(
     body: TwoFAVerifyRequest, request: Request, user: CurrentUser, session: SessionDep
 ) -> TwoFAStatusOut:
-    _require_password(request, user, body.password)
+    await _require_password(request, user, body.password)
     if user.totp_enabled:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "2FA уже включена")
     if not user.totp_secret:
@@ -421,7 +451,7 @@ async def twofa_enable(
 async def twofa_disable(
     body: TwoFAVerifyRequest, request: Request, user: CurrentUser, session: SessionDep
 ) -> TwoFAStatusOut:
-    _require_password(request, user, body.password)
+    await _require_password(request, user, body.password)
     if not user.totp_enabled:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "2FA не включена")
     await _consume_stepup_totp(

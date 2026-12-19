@@ -36,6 +36,9 @@ from app.config import Settings
 
 log = logging.getLogger("noderoost.dnsrecords")
 
+# Маршруты зон, которые панель создала и оставила без записей (список имен).
+KEPT_ROUTES_KEY = "dns_kept_routes"
+
 
 def entries_for(stored: list[dict], nodes: list[dict]) -> list[dict]:
     """Готовые записи для headscale из того, что задал админ, и текущих нод.
@@ -210,6 +213,44 @@ def merge_split_routes(
     for name, values in desired.items():
         result.setdefault(name, values)
     return result
+
+
+def kept_private_routes(
+    existing: dict[str, list[str]],
+    previous: dict[str, list[str]],
+    desired: dict[str, list[str]],
+    merged: dict[str, list[str]],
+) -> list[str]:
+    """Зоны, которые merge_split_routes оставил только ради keep_unused_private.
+
+    Записей в зоне уже нет, а маршрут панели остался, чтобы удаление имени не
+    стоило перезапуска headscale. В следующем вызове такой маршрут уже не
+    выводится из записей, и без отдельного учета панель переставала считать его
+    своим: «nas.lan» навсегда забирал у нод всю зону lan.
+    """
+    out = []
+    for name, values in merged.items():
+        if values != [] or name in desired:
+            continue
+        before = existing.get(name)
+        if is_recursive_split_route(before) or (name in previous and before == previous[name]):
+            out.append(name)
+    return sorted(out)
+
+
+async def get_kept_routes(session: AsyncSession) -> list[str]:
+    """Зоны, оставленные панелью без записей (см. kept_private_routes)."""
+    raw = await settings_store.get_raw(session, KEPT_ROUTES_KEY)
+    try:
+        data = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return [str(x) for x in data if isinstance(x, str)] if isinstance(data, list) else []
+
+
+async def set_kept_routes(session: AsyncSession, zones: list[str]) -> None:
+    if sorted(zones) != sorted(await get_kept_routes(session)):
+        await settings_store.set_raw(session, KEPT_ROUTES_KEY, json.dumps(sorted(zones)))
 
 
 def zone_of(name: str) -> str:

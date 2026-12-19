@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ApiError, changePassword } from './api'
+import { useEffect, useId, useState } from 'react'
+import { ApiError, changePassword, get2FA } from './api'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 
@@ -10,6 +10,7 @@ type Props = {
 
 export function PasswordModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
+  const titleId = useId()
   const dismiss = useModalDismiss(onClose)
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
@@ -17,20 +18,42 @@ export function PasswordModal({ onClose, onUnauthorized }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
+  // Код 2FA: при включенной 2FA сервер без него пароль не меняет. Статус узнаем
+  // заранее, а если запрос не прошел - поле откроет ответ «otp_required».
+  const [needOtp, setNeedOtp] = useState(false)
+  const [otp, setOtp] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    get2FA(controller.signal)
+      .then((s) => {
+        if (!controller.signal.aborted && s.enabled) setNeedOtp(true)
+      })
+      .catch(() => {
+        // статус не узнали - поле покажем по ответу сервера на смену пароля
+      })
+    return () => controller.abort()
+  }, [])
 
   const tooShort = next.length > 0 && next.length < 8
   const mismatch = confirm.length > 0 && next !== confirm
-  const canSubmit = !!current && next.length >= 8 && next === confirm && !busy
+  const canSubmit =
+    !!current && next.length >= 8 && next === confirm && (!needOtp || !!otp.trim()) && !busy
 
   async function submit() {
     setBusy(true)
     setError(null)
     try {
-      await changePassword(current, next)
+      await changePassword(current, next, needOtp ? otp.trim() : undefined)
       setDone(true)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
+        return
+      }
+      if (err instanceof ApiError && err.status === 400 && err.message === 'otp_required') {
+        setNeedOtp(true)
+        setError(t('Введите код из приложения-аутентификатора'))
         return
       }
       setError(err instanceof Error ? err.message : t('Ошибка'))
@@ -41,9 +64,15 @@ export function PasswordModal({ onClose, onUnauthorized }: Props) {
 
   return (
     <div className="modal-backdrop" onClick={dismiss}>
-      <div className="card modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>{t('Сменить пароль')}</h3>
+          <h3 id={titleId}>{t('Сменить пароль')}</h3>
           <button className="ghost" onClick={onClose}>
             {t('Закрыть')}
           </button>
@@ -91,6 +120,18 @@ export function PasswordModal({ onClose, onUnauthorized }: Props) {
                 autoComplete="new-password"
               />
             </label>
+            {needOtp && (
+              <label className="field">
+                <span>{t('Код из приложения (2FA)')}</span>
+                <input
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value)}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="123456"
+                />
+              </label>
+            )}
             {tooShort && (
               <p className="form-error">{t('Пароль должен быть не короче 8 символов')}</p>
             )}

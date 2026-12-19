@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useState } from 'react'
 import QRCode from 'qrcode'
 import {
   ApiError,
@@ -23,6 +23,7 @@ type Props = {
 
 export function TwoFAModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
+  const titleId = useId()
   const dismiss = useModalDismiss(onClose)
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [setup, setSetup] = useState<TwoFASetup | null>(null)
@@ -167,9 +168,15 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
 
   return (
     <div className="modal-backdrop" onClick={dismiss}>
-      <div className="card modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>{t('Двухфакторная аутентификация')}</h3>
+          <h3 id={titleId}>{t('Двухфакторная аутентификация')}</h3>
           <button className="ghost" onClick={onClose}>
             {t('Закрыть')}
           </button>

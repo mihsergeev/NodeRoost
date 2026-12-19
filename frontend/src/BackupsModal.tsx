@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import {
   ApiError,
   downloadBackup,
@@ -26,6 +26,7 @@ type Props = {
 
 export function BackupsModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
+  const titleId = useId()
   const dismiss = useModalDismiss(onClose)
   const [files, setFiles] = useState<BackupFile[] | 'error' | null>(null)
   const [cfg, setCfg] = useState<BackupConfig | null>(null)
@@ -110,9 +111,15 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
 
   return (
     <div className="modal-backdrop" onClick={dismiss}>
-      <div className="card modal modal-wide" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal modal-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>{t('Бэкапы')}</h3>
+          <h3 id={titleId}>{t('Бэкапы')}</h3>
           <button className="ghost" onClick={onClose}>
             {t('Закрыть')}
           </button>

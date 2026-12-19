@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   ApiError,
   enrollStatus,
@@ -21,6 +21,7 @@ type Props = {
 
 export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props) {
   const { t } = useI18n()
+  const titleId = useId()
   const dismiss = useModalDismiss(onClose)
   const [os, setOs] = useState<NodeOs>('linux')
   const [busy, setBusy] = useState(false)
@@ -102,9 +103,15 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
 
   return (
     <div className="modal-backdrop" onClick={dismiss}>
-      <div className="card modal modal-wide" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal modal-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>{t('Переподключить «{name}»', { name: node.name })}</h3>
+          <h3 id={titleId}>{t('Переподключить «{name}»', { name: node.name })}</h3>
           <button className="ghost" onClick={onClose}>
             {t('Закрыть')}
           </button>

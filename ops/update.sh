@@ -24,6 +24,18 @@ if [ -e .git ] && ! git diff --quiet HEAD 2>/dev/null; then
 fi
 
 SELF_SUM="$(cksum < ops/update.sh)"
+# Откуда обновляемся - для подсказки отката, если новая версия не поднимется.
+# При перезапуске новой версией скрипта код уже обновлен: прежняя версия
+# передает исходный коммит, а старые версии без этой передачи - нет, тогда он
+# остался в reflog как HEAD@{1}.
+PREV_REF="${NODEROOST_UPDATE_PREV:-}"
+if [ -z "$PREV_REF" ] && [ -e .git ]; then
+    if [ -n "${NODEROOST_UPDATE_REEXEC:-}" ]; then
+        PREV_REF="$(git rev-parse -q --verify 'HEAD@{1}' 2>/dev/null || true)"
+    else
+        PREV_REF="$(git rev-parse -q --verify HEAD 2>/dev/null || true)"
+    fi
+fi
 echo ">> забираю свежий код…"
 if [ -e .git ]; then
     if git symbolic-ref -q HEAD >/dev/null; then
@@ -42,7 +54,7 @@ fi
 # следующего обновления. Если скрипт изменился, продолжаем его новой версией.
 if [ -z "${NODEROOST_UPDATE_REEXEC:-}" ] && [ "$(cksum < ops/update.sh)" != "$SELF_SUM" ]; then
     echo ">> скрипт обновления изменился — продолжаю новой версией"
-    NODEROOST_UPDATE_REEXEC=1 exec bash ops/update.sh "$@"
+    NODEROOST_UPDATE_REEXEC=1 NODEROOST_UPDATE_PREV="$PREV_REF" exec bash ops/update.sh "$@"
 fi
 
 NEW="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env.example | head -1)"
@@ -66,13 +78,31 @@ export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 # (deploy/headscale, NODEROOST_HEADSCALE_IMAGE=local/...), которой в реестре нет:
 # общий pull на ней падал, и скрипт пересобирал backend и frontend на месте поверх
 # релизных образов. Недостающий образ headscale подтянет docker compose up.
+#
+# Собираем на месте ТОЛЬКО если реестр ответил, что такого образа нет. Раньше
+# любой сбой pull (сеть, 429, DNS) молча вел к сборке релизных образов на
+# сервере - долго, на однопроцессорной машине минутами, и уже не тот образ, что
+# проверен и подписан в релизе. NODEROOST_UPDATE_BUILD=1 - собрать на месте
+# явно, без реестра.
 echo ">> тяну образы…"
-if docker compose pull --quiet backend frontend </dev/null 2>/dev/null; then
+PULL_ERR="$(mktemp)"
+trap 'rm -f "$PULL_ERR"' EXIT
+if [ "${NODEROOST_UPDATE_BUILD:-0}" = 1 ]; then
+    echo "   NODEROOST_UPDATE_BUILD=1 — собираю на месте"
+    docker compose build </dev/null
+elif docker compose pull --quiet backend frontend </dev/null 2>"$PULL_ERR"; then
     # The database image is built locally from a pinned base and security packages.
     docker compose build db </dev/null
-else
+elif grep -qiE 'manifest unknown|not found|denied' "$PULL_ERR"; then
+    sed 's/^/   /' "$PULL_ERR"
     echo "   образов в реестре нет — собираю на месте"
     docker compose build </dev/null
+else
+    sed 's/^/   /' "$PULL_ERR" >&2
+    echo "Не удалось скачать образы из реестра (сеть, лимит запросов?) — обновление остановлено," >&2
+    echo "работающие контейнеры и .env не тронуты. Повторите позже: sudo ops/update.sh" >&2
+    echo "Собрать образы на месте без реестра: sudo env NODEROOST_UPDATE_BUILD=1 ops/update.sh" >&2
+    exit 1
 fi
 
 # Каталоги под ./data на установках до 0.20 созданы от root, а бэкенд теперь
@@ -139,5 +169,25 @@ if mkdir -p /lib65/noderoost 2>/dev/null; then
     systemctl enable --now noderoost-hs-apply.path noderoost-hs-logs.path \
         >/dev/null 2>&1 || true
 fi
+
+# up -d возвращает 0, как только контейнеры созданы. Упавшая миграция при этом
+# крутит backend в рестартах, а скрипт печатал «ГОТОВО». Ждем ответа /api/health
+# (503 при мертвой БД - тоже провал), как install.sh и restore.sh.
+echo ">> жду готовности backend…"
+deadline=$((SECONDS + 300))
+until docker compose exec -T backend python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)" >/dev/null 2>&1 </dev/null; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "backend не ответил на /api/health за 5 минут — обновление НЕ завершено." >&2
+        docker compose logs --tail 30 backend </dev/null >&2 || true
+        PREV_DESC="$(git describe --tags --exact-match "$PREV_REF" 2>/dev/null || printf '%s' "$PREV_REF")"
+        echo "Было: версия ${CUR:-?}${PREV_DESC:+, код $PREV_DESC}. Ручной откат:" >&2
+        [ -z "$PREV_DESC" ] || echo "  git -C $APP checkout $PREV_DESC" >&2
+        echo "  в $APP/.env: NODEROOST_VERSION=${CUR:-<прежняя>}, затем docker compose up -d" >&2
+        echo "Если миграция базы успела пройти, старая версия с ней может не подняться -" >&2
+        echo "тогда восстановление из бэкапа: sudo ops/restore.sh data/backups/<архив>" >&2
+        exit 1
+    fi
+    sleep 3
+done
 
 echo ">> ГОТОВО. Проверьте: docker compose ps ; версия внизу страницы панели."

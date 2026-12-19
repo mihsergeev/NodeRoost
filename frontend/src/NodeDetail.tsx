@@ -550,10 +550,10 @@ export function NodeDetail({
           </p>
           <div className="access-block">
             <h4>{t('Linux / macOS (в терминале)')}</h4>
-            <pre className="enroll-script">{`# включить выход через exit-ноду:
+            <pre className="enroll-script">{`# ${t('включить выход через exit-ноду:')}
 tailscale set --exit-node=${node.ip_addresses.find((ip) => !ip.includes(':')) ?? node.name} --exit-node-allow-lan-access
 
-# выключить:
+# ${t('выключить:')}
 tailscale set --exit-node=`}</pre>
           </div>
           <div className="access-block">
@@ -562,10 +562,10 @@ tailscale set --exit-node=`}</pre>
                 табуляцией - человек копировал неработающую команду. */}
             <pre className="enroll-script">{`$ts = "$env:ProgramFiles\\Tailscale\\tailscale.exe"
 
-# включить выход через exit-ноду:
+# ${t('включить выход через exit-ноду:')}
 & $ts set --exit-node=${node.ip_addresses.find((ip) => !ip.includes(':')) ?? node.name} --exit-node-allow-lan-access
 
-# выключить:
+# ${t('выключить:')}
 & $ts set --exit-node=`}</pre>
             <p className="muted small">
               {t('То же самое мышкой: иконка Tailscale в трее → Exit nodes → «{name}»; выключить — «None».', {

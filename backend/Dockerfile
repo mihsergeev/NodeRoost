@@ -1,6 +1,6 @@
 # база пинуется по дайджесту: плавающий тег переносит сборку на другой образ
 # незаметно для нас — и то, что проверено, перестаёт быть тем, что выкачено
-FROM python:3.14.10-slim-trixie@sha256:970b9cf6bb33bc54e34bff9263de57460841813dd5a3d83d3a4e183b21c54f8a
+FROM python:3.15.3-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 
 # DSA-6613-1: require Debian's security fix for the runtime zlib package.
 # OpenSSL 3.5.10-1~deb13u1 from Debian security: the base image ships 3.5.9,

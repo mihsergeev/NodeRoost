@@ -55,10 +55,23 @@ own_dir() {
     [ -d "$1" ] || { echo "$1 - не каталог" >&2; exit 1; }
     chown -h "0:$UID_APP" "$1"
     if [ -L "$1" ] || [ ! -d "$1" ]; then
-        echo "$1 подменен во время смены владельца - остановлено" >&2
+        drop_swapped "$1"
         exit 1
     fi
     chmod "$2" "$1"
+}
+
+# Ссылка, подложенная между проверкой и chown -h, после него принадлежит root, и
+# при следующем запуске planted() здесь, в hs-apply.sh и restore.sh приняла бы ее
+# за симлинк администратора. Удаляем саму ссылку (не цель): теперь она root-овая,
+# и бэкенд в sticky-каталоге ее уже не тронет. Каталог создаст следующий запуск.
+drop_swapped() {
+    if [ -L "$1" ]; then
+        rm -f -- "$1"
+        echo "$1 подменен симлинком во время смены владельца - ссылка удалена, остановлено" >&2
+    else
+        echo "$1 подменен во время смены владельца - остановлено" >&2
+    fi
 }
 
 # Каталог чужой службы (postgres, caddy, headscale/lib и run): владельца не
@@ -73,7 +86,7 @@ keep_dir() {
     if [ "$(stat -c %u -- "$1")" = "$UID_APP" ]; then
         chown -h 0 "$1"
         if [ -L "$1" ]; then
-            echo "$1 подменен во время смены владельца - остановлено" >&2
+            drop_swapped "$1"
             exit 1
         fi
     fi
@@ -85,7 +98,15 @@ make_dir() { [ -e "$1" ] || [ -L "$1" ] || mkdir "$1" 2>/dev/null || true; }
 
 # Файлы бэкенда внутри каталога - ему (-h: подмененный файл меняет владельца
 # себе, а не цели ссылки; find сам по симлинкам не ходит).
-own_files() { find "$1" -mindepth 1 -maxdepth "$2" -exec chown -h "$UID_APP:$UID_APP" {} +; }
+#
+# Только первый уровень. chown получает путь целиком и разбирает его заново:
+# каталог глубже первого уровня принадлежит бэкенду, и между обходом find и
+# chown бэкенд мог подменить его симлинком - тогда root сменил бы владельца
+# файла хоста (data/backups/x/sudoers при x -> /etc). На первом уровне все
+# промежуточные каталоги - root-овые из own_dir выше, подменить их нельзя.
+# Вложенных каталогов бэкенд и не создает: бэкапы, конфиг headscale и зеркало
+# пакетов - плоские.
+own_files() { find "$1" -mindepth 1 -maxdepth 1 -exec chown -h "$UID_APP:$UID_APP" {} +; }
 
 own_dir data 1775
 for d in headscale backups tailscale-pkgs postgres caddy; do make_dir "data/$d"; done
@@ -105,7 +126,7 @@ keep_dir data/headscale/run
 # пульс, флаги выгрузки логов и перезапуска headscale
 find data data/headscale -mindepth 1 -maxdepth 1 -type f -exec chown -h "$UID_APP:$UID_APP" {} +
 for d in data/headscale/config data/backups data/tailscale-pkgs; do
-    [ -L "$d" ] || own_files "$d" 10
+    [ -L "$d" ] || own_files "$d"
 done
 
 # База нод headscale и его приватные ключи. Бэкенд их ЧИТАЕТ

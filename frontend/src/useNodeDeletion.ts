@@ -69,5 +69,18 @@ export function useNodeDeletion(onUnauthorized: () => void) {
     }
   }
 
-  return { pending, remove }
+  // Явный выход: незавершенные удаления принадлежат этой сессии, следующему
+  // вошедшему в этом браузере они не нужны. При 401 (истек токен) список не
+  // трогаем - тот же человек войдет снова и повторит удаление.
+  function clear() {
+    latest.current = []
+    setPending([])
+    try {
+      localStorage.removeItem(STORAGE_KEY)
+    } catch {
+      // хранилище недоступно - чистить нечего
+    }
+  }
+
+  return { pending, remove, clear }
 }

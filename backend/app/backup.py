@@ -11,8 +11,10 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import tarfile
 import tempfile
+import time
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +28,9 @@ from app.config import Settings
 from app.models import AppSetting, User
 
 BACKUP_RE = re.compile(r"noderoost-backup-\d{8}-\d{6}(?:-\d{6}-[0-9a-f]{16})?\.tar\.gz")
+# Временный файл _publish_backup: mkstemp дописывает к префиксу 8 символов.
+_STAGED_RE = re.compile(r"\.noderoost-backup-[a-z0-9_]{8}")
+STALE_STAGED_AGE = 3600
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 _publish_lock = Lock()
 
@@ -197,6 +202,54 @@ def list_backups(data_dir: str) -> list[dict]:
     return out
 
 
+def newest_backup_mtime(data_dir: str) -> float | None:
+    """Время записи самого свежего архива (unix time) или None, если их нет."""
+    d = backups_dir(data_dir)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return None
+    newest: float | None = None
+    for fn in names:
+        if not is_backup_name(fn):
+            continue
+        try:
+            st = os.stat(os.path.join(d, fn), follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and (newest is None or st.st_mtime > newest):
+            newest = st.st_mtime
+    return newest
+
+
+def cleanup_staged(data_dir: str, max_age: float = STALE_STAGED_AGE) -> int:
+    """Убрать временные файлы бэкапа, брошенные убитым процессом.
+
+    finally в _publish_backup не выполняется, если процесс убили (OOM, kill -9,
+    остановка контейнера) между mkstemp и удалением: полный архив с ключами
+    headscale оставался в data/ навсегда, и каждый такой случай добавлял еще
+    один. Удаляем только обычные файлы точно по шаблону имени и старше
+    max_age (свежий может принадлежать идущему сейчас бэкапу), по симлинкам не
+    ходим."""
+    removed = 0
+    now = time.time()
+    try:
+        with os.scandir(data_dir) as entries:
+            found = [e for e in entries if _STAGED_RE.fullmatch(e.name)]
+    except OSError:
+        return 0
+    for entry in found:
+        try:
+            st = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode) or now - st.st_mtime < max_age:
+                continue
+            os.unlink(entry.path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def prune_backups(d: str, keep: int, current: str) -> None:
     files = sorted(
         (fn for fn in os.listdir(d) if fn != current and is_backup_name(fn)),
@@ -212,6 +265,7 @@ def prune_backups(d: str, keep: int, current: str) -> None:
 def _publish_backup(d: str, archive: bytes, stamp: str, keep: int) -> tuple[str, int, list[str]]:
     # Временный файл вне каталога, который читают панель и offsite. mkstemp
     # сразу закрывает права до 0600. Публикация через link не заменяет существующий архив.
+    cleanup_staged(os.path.dirname(d))
     fd, staged = tempfile.mkstemp(prefix=".noderoost-backup-", dir=os.path.dirname(d))
     try:
         with os.fdopen(fd, "wb") as fh:

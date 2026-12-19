@@ -28,10 +28,10 @@ function fmtDate(iso: string | null): string {
   return iso ? new Date(iso).toLocaleDateString() : '—'
 }
 
-function fmtBytes(n: number): string {
+function fmtBytes(n: number, t: (s: string, p?: Record<string, string | number>) => string): string {
   if (n <= 0) return '0'
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} КБ`
-  return `${(n / 1024 / 1024).toFixed(1)} МБ`
+  if (n < 1024 * 1024) return t('{n} КБ', { n: (n / 1024).toFixed(0) })
+  return t('{n} МБ', { n: (n / 1024 / 1024).toFixed(1) })
 }
 
 // Разбор IPv4-CIDR → сколько адресов и границы диапазона (для подсказки).
@@ -617,8 +617,8 @@ export function SettingsPage({
               </div>
               <span className="muted small">
                 {mirror.total
-                  ? `${fmtBytes(mirror.done)} / ${fmtBytes(mirror.total)} · ${pct(mirror.done, mirror.total)}%`
-                  : fmtBytes(mirror.done)}
+                  ? `${fmtBytes(mirror.done, t)} / ${fmtBytes(mirror.total, t)} · ${pct(mirror.done, mirror.total)}%`
+                  : fmtBytes(mirror.done, t)}
               </span>
             </div>
           )}
@@ -634,10 +634,10 @@ export function SettingsPage({
                   <span className="muted small">
                     {f.loading
                       ? f.total
-                        ? `${fmtBytes(f.done)} / ${fmtBytes(f.total)}`
-                        : fmtBytes(f.done)
+                        ? `${fmtBytes(f.done, t)} / ${fmtBytes(f.total, t)}`
+                        : fmtBytes(f.done, t)
                       : f.ok
-                        ? fmtBytes(f.size)
+                        ? fmtBytes(f.size, t)
                         : f.note || t('нет')}
                   </span>
                 </li>

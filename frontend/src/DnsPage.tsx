@@ -50,6 +50,9 @@ export function DnsPage({ onUnauthorized }: Props) {
   const [recs, setRecs] = useState<DnsRecords | null>(null)
   const [rows, setRows] = useState<RecRow[]>([])
   const [nodes, setNodes] = useState<Node[]>([])
+  // список нод не загрузился: выбор ноды в записях недоступен, и это надо
+  // сказать, а не показывать первую ноду вместо сохраненной
+  const [nodesErr, setNodesErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -91,6 +94,10 @@ export function DnsPage({ onUnauthorized }: Props) {
     [onUnauthorized, t],
   )
   const handleLoadError = useEffectEvent(handle)
+  const handleNodesError = useEffectEvent((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+    else setNodesErr(err instanceof Error ? err.message : t('Ошибка'))
+  })
 
   function seed(i: HsInfo) {
     setMagic(i.dns.magic_dns)
@@ -103,10 +110,12 @@ export function DnsPage({ onUnauthorized }: Props) {
     let active = true
     listNodes()
       .then((next) => {
-        if (active) setNodes(next)
+        if (!active) return
+        setNodes(next)
+        setNodesErr(null)
       })
-      .catch(() => {
-        /* без списка нод останется только ручной адрес */
+      .catch((err) => {
+        if (active) handleNodesError(err)
       })
     getDnsRecords()
       .then((r) => {
@@ -380,6 +389,15 @@ export function DnsPage({ onUnauthorized }: Props) {
                       {n.name}
                     </option>
                   ))}
+                  {/* Нода записи удалена или список не загрузился: без этой
+                      опции select молча показывал первую ноду из списка. */}
+                  {r.node_id && !nodes.some((n) => n.id === r.node_id) && (
+                    <option value={r.node_id} disabled>
+                      {nodesErr
+                        ? t('(нода {id})', { id: r.node_id })
+                        : t('(удалена: {id})', { id: r.node_id })}
+                    </option>
+                  )}
                   <option value="ip">{t('адрес вручную')}</option>
                 </select>
                 {r.node_id ? (
@@ -478,8 +496,14 @@ export function DnsPage({ onUnauthorized }: Props) {
                 <button
                   className="ghost small"
                   onClick={() =>
-                    downloadCa().catch((e) =>
-                      setCaErr(e instanceof Error ? e.message : t('Ошибка')),
+                    downloadCa().then(
+                      () => setCaErr(null),
+                      (e) => {
+                        // сессия сменилась на ходу - не наша ошибка, молчим
+                        if (e instanceof DOMException && e.name === 'AbortError') return
+                        if (e instanceof ApiError && e.status === 401) onUnauthorized()
+                        else setCaErr(e instanceof Error ? e.message : t('Ошибка'))
+                      },
                     )
                   }
                 >
@@ -653,6 +677,9 @@ export function DnsPage({ onUnauthorized }: Props) {
         )}
 
         {error && <p className="form-error">{error}</p>}
+        {nodesErr && (
+          <p className="form-error">{t('Не удалось загрузить список нод: {error}', { error: nodesErr })}</p>
+        )}
         {acl.error && <p className="form-error" role="alert">{acl.error}</p>}
         {saved && !pending && <p className="form-ok">{t('Сохранено')}</p>}
 

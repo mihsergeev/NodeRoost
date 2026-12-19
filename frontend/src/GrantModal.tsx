@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { ApiError, type AclRule, type AclSelector, type Node } from './api'
 import { PORT_OPTS, parseSel, portHint, roleList, toggleRule } from './aclui'
 import { useI18n } from './i18n'
@@ -32,6 +32,7 @@ export function GrantModal({
   initialPort?: string
 }) {
   const { t } = useI18n()
+  const titleId = useId()
   const { close, resolve } = useHostResolution(onClose)
   useModalDismiss(close)
 
@@ -127,9 +128,15 @@ export function GrantModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal grant-modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal grant-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>
+          <h3 id={titleId}>
             {role === 'target'
               ? t('Разрешить доступ к «{name}»', { name: node.name })
               : t('Куда может ходить «{name}»', { name: node.name })}

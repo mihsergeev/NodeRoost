@@ -333,9 +333,15 @@ async def update_dns(
             )
         records = await settings_store.get_dns_records(session)
         old_base, old_upstreams, have_routes = _dns_routes_in(cfg)
+        # Зоны, оставленные правкой имен без записей, - тоже маршруты панели:
+        # перезапуск здесь неизбежен, и их пора снять (см. update_dns_records).
+        kept = await dnsrecords.get_kept_routes(session)
+        previous = dnsrecords.routes_for_split(records, old_base, old_upstreams)
+        for zone in kept:
+            previous.setdefault(zone, [])
         routes = dnsrecords.merge_split_routes(
             have_routes,
-            dnsrecords.routes_for_split(records, old_base, old_upstreams),
+            previous,
             dnsrecords.routes_for_split(records, bd, body.nameservers),
         )
         _guard_control_routes(server_host, routes)
@@ -353,6 +359,8 @@ async def update_dns(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
                 f"Не удалось записать config.yaml: {e}",
             ) from e
+        if kept:
+            await dnsrecords.set_kept_routes(session, [])
         await audit.record(session, user.username, "dns_update", bd)
         return await hs_info(user)
 
@@ -593,14 +601,28 @@ async def update_dns_records(
         ]
         # Изолированная зона может остаться локальной после удаления ее последней
         # записи. У публичного имени удаляем маршрут, чтобы вернуть обычный DNS.
+        #
+        # Оставленную зону запоминаем: из записей ее уже не вывести, и без учета
+        # маршрут переставал считаться маршрутом панели и не снимался никогда.
+        # Снимается он при ближайшей правке конфига: здесь, если перезапуск нужен
+        # и так, или при сохранении настроек DNS.
         base, upstreams, have_routes = _dns_routes_in(cfg)
         previous = await settings_store.get_dns_records(session)
+        prev_routes = dnsrecords.routes_for_split(previous, base, upstreams)
+        for zone in await dnsrecords.get_kept_routes(session):
+            prev_routes.setdefault(zone, [])
+        desired = dnsrecords.routes_for_split(stored, base, upstreams)
         want_routes = dnsrecords.merge_split_routes(
-            have_routes,
-            dnsrecords.routes_for_split(previous, base, upstreams),
-            dnsrecords.routes_for_split(stored, base, upstreams),
-            keep_unused_private=True,
+            have_routes, prev_routes, desired, keep_unused_private=True
         )
+        kept = dnsrecords.kept_private_routes(have_routes, prev_routes, desired, want_routes)
+        if kept and (
+            want_routes != have_routes
+            or not dnsrecords.hs_path_configured(cfg, settings.headscale_extra_records_path_in_hs)
+        ):
+            for zone in kept:
+                del want_routes[zone]
+            kept = []
         _guard_control_routes(server_host, want_routes)
         # Файл — ПЕРВЫМ, конфиг — вторым: headscale не поднимется, если путь в конфиге
         # есть, а файла нет (os.Stat в конструкторе его следилки за файлом).
@@ -639,7 +661,9 @@ async def update_dns_records(
                 ) from e
             cfg = _read_hs_config(settings.headscale_config_path)
 
-        await settings_store.set_dns_records(session, stored)
+        async with settings_store.atomic_update(session):
+            await dnsrecords.set_kept_routes(session, kept)
+            await settings_store.set_dns_records(session, stored)
         await audit.record(
             session,
             user.username,

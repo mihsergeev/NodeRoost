@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 export type MenuItem = {
   label?: string
@@ -28,6 +28,7 @@ export function Menu({
 }: Props) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const popId = useId()
 
   useEffect(() => {
     if (!open) return
@@ -51,13 +52,16 @@ export function Menu({
         className={className}
         title={title}
         aria-label={title}
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-controls={open ? popId : undefined}
         onClick={() => setOpen((v) => !v)}
       >
         {label}
         {caret && <span className="menu-caret"> ▾</span>}
       </button>
       {open && (
-        <div className={`menu-pop menu-pop-${align}`}>
+        <div id={popId} className={`menu-pop menu-pop-${align}`}>
           {items.map((it, i) =>
             it.divider ? (
               <div key={i} className="menu-divider" role="separator" />

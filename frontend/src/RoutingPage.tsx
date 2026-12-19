@@ -59,6 +59,11 @@ export function RoutingPage({ onUnauthorized }: Props) {
     [onUnauthorized, t],
   )
 
+  // Ошибка, которую показал именно опрос: успешный опрос ее снимает. Ошибку
+  // действия (добавить, удалить) не трогаем - иначе ближайший тик стирал бы ее
+  // раньше, чем человек успел прочитать.
+  const loadError = useRef<string | null>(null)
+
   const load = useCallback(async () => {
     // Поколение запроса: таймер тикает каждые 20 секунд, и ответ, который
     // стартовал ДО удаления направления, приходил после него и возвращал
@@ -69,13 +74,19 @@ export function RoutingPage({ onUnauthorized }: Props) {
       if (seq !== loadSeq.current) return
       setDirs(d.directions)
       setNodes(n)
+      const stale = loadError.current
+      loadError.current = null
+      if (stale !== null) setError((prev) => (prev === stale ? null : prev))
     } catch (err) {
       if (seq !== loadSeq.current) return
+      if (!(err instanceof ApiError && err.status === 401)) {
+        loadError.current = err instanceof Error ? err.message : t('Ошибка')
+      }
       handle(err)
     } finally {
       setLoading(false)
     }
-  }, [handle])
+  }, [handle, t])
 
   useEffect(() => {
     load()

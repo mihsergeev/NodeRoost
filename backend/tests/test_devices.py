@@ -252,9 +252,13 @@ async def test_password_change_drops_trusted_devices(client):
         },
     )
     new_password = ADMIN_PASSWORD + "-x"
+    # при включенной 2FA смена пароля требует кода; вход выше уже списал код
+    # со смещением +1, поэтому счетчик сбрасываем
+    await _reset_counter()
     r = await client.post(
         "/api/auth/password",
-        json={"current_password": ADMIN_PASSWORD, "new_password": new_password},
+        json={"current_password": ADMIN_PASSWORD, "new_password": new_password,
+              "otp": code_at(secret)},
         headers=h,
     )
     assert r.status_code == 200
@@ -266,11 +270,14 @@ async def test_password_change_drops_trusted_devices(client):
     assert back.status_code == 401 and back.json()["detail"] == "2fa_required"
 
     # возвращаем пароль и выключаем 2FA
+    await _reset_counter()
     r = await client.post(
         "/api/auth/password",
-        json={"current_password": new_password, "new_password": ADMIN_PASSWORD},
+        json={"current_password": new_password, "new_password": ADMIN_PASSWORD,
+              "otp": code_at(secret)},
         headers=h,
     )
+    assert r.status_code == 200
     h = {"Authorization": f"Bearer {r.json()['access_token']}"}
     await _disable_2fa(client, secret, h)
 

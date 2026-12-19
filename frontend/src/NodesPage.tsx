@@ -287,7 +287,13 @@ export function NodesPage({
     ...(hiddenOpen ? hiddenVisible : []),
   ], [sections, filtering, collapsed, hiddenOpen, hiddenVisible])
   const openingLink = requestedOpen.current !== null
-  const selectedNode = listed.find((n) => n.id === detailNodeId)
+  // Выбранную ноду ищем во всех нодах раздела, а не в отфильтрованном списке:
+  // с фильтром «Онлайн» нода, ушедшая в оффлайн, пропадала из списка на
+  // очередном опросе, карточка прыгала на первую ноду и закрывала открытые окна
+  // «Изменить», «Маршруты», доступа - с несохраненным вводом. На первую
+  // переключаемся, только если нода действительно исчезла (как и удержание
+  // pinnedNode для «Переподключить» - его проверяем следом).
+  const selectedNode = all.find((n) => n.id === detailNodeId)
     ?? (pinnedNode && pinnedNode.id === detailNodeId ? pinnedNode : undefined)
   const detailNode = selectedNode ?? (!narrow && !openingLink && !missingNodeId ? listed[0] : undefined)
 

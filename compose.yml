@@ -49,7 +49,7 @@ services:
   headscale:
     # Официальный образ headscale. Тег пиновать в .env (NODEROOST_HEADSCALE_IMAGE);
     # проверить актуальный стабильный тег при деплое (docker pull).
-    image: ${NODEROOST_HEADSCALE_IMAGE:-headscale/headscale:0.29.7@sha256:11f81665e842809db9fe3006a38c56a66e968baa5abd4bac498e86445572b970}
+    image: ${NODEROOST_HEADSCALE_IMAGE:-headscale/headscale:0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0}
     restart: unless-stopped
     logging: *default-logging
     security_opt:

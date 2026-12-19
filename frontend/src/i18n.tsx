@@ -780,6 +780,16 @@ const EN: Record<string, string> = {
   'Пароль должен быть не короче 8 символов':
     'Password must be at least 8 characters',
   'Пароли не совпадают': 'Passwords do not match',
+  'Введите код из приложения-аутентификатора': 'Enter the code from your authenticator app',
+
+  // --- списки нод, размеры, команды ---
+  'Не удалось загрузить список нод: {error}': 'Could not load the node list: {error}',
+  '(нода {id})': '(node {id})',
+  '(удалена: {id})': '(deleted: {id})',
+  '{n} КБ': '{n} KB',
+  '{n} МБ': '{n} MB',
+  'включить выход через exit-ноду:': 'route traffic through the exit node:',
+  'выключить:': 'turn off:',
 
   // --- общее ---
   'Закрыть': 'Close',

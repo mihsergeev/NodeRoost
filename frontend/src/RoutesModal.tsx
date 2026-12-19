@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   ApiError,
   getAgent,
@@ -24,6 +24,7 @@ const EXIT = ['0.0.0.0/0', '::/0']
 
 export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
   const { t } = useI18n()
+  const titleId = useId()
   const { close, resolve } = useHostResolution(onClose)
   const dismiss = useModalDismiss(close)
 
@@ -103,20 +104,23 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
     setBusy(true)
     setError(null)
     try {
-      let cidr = raw
+      let addrs = [raw]
       if (!/^[\d.]+(\/\d+)?$/.test(raw)) {
-        // ввели домен — резолвим в IPv4: маршруты работают по адресам, не по именам
+        // ввели домен — резолвим: маршруты работают по адресам, не по именам.
+        // Берем все адреса, как в окнах доступа: у сайта за балансировщиком
+        // их несколько, и маршрут только на первый работал через раз.
         const r = await resolve(raw)
         if (r === undefined) return
         if (!r.ips.length) throw new Error(r.note || t('не удалось определить адрес'))
-        cidr = r.ips[0]
+        addrs = r.ips
       }
-      if (!cidr.includes('/')) cidr += '/32'
-      if (agent.routes.includes(cidr)) {
+      const added = [...new Set(addrs.map((a) => (a.includes('/') ? a : `${a}/${a.includes(':') ? 128 : 32}`)))]
+        .filter((cidr) => !agent.routes.includes(cidr))
+      if (!added.length) {
         setDest('')
         return
       }
-      await saveAgent([...agent.routes, cidr], agent.exit_node)
+      await saveAgent([...agent.routes, ...added], agent.exit_node)
       setDest('')
     } catch (err) {
       handle(err)
@@ -196,9 +200,15 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
 
   return (
     <div className="modal-backdrop" onClick={dismiss}>
-      <div className="card modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>{t('Маршруты · {name}', { name: node.name })}</h3>
+          <h3 id={titleId}>{t('Маршруты · {name}', { name: node.name })}</h3>
           <button className="ghost" onClick={close}>
             {t('Закрыть')}
           </button>

@@ -203,6 +203,35 @@ async def _restore_node_policy(session, client, settings, node_id, previous_tags
     await apply_policy(session, client, settings)
 
 
+async def _refuse_role_rules_on_device(session, client, node_id, before, after, meta, new_meta, hint):
+    """Не дать правке ролей или типа молча выключить правила «-> роль».
+
+    Роль, висящая на устройстве, выпадает из целей правил (aclgen: иначе доступ
+    открылся бы и к личной машине), и правила «-> tag:web» перестают работать
+    для ВСЕХ серверов с этой ролью. При сохранении правил это ловит
+    policy._refuse_inert_rules, а здесь та же ситуация возникает с другой
+    стороны: роль дали устройству или сервер с ролью сделали устройством.
+    Отказываем только в НОВОЙ потере: уже нерабочие правила правку не блокируют.
+    """
+    from app.api.policy import device_role_targets
+
+    rules = await settings_store.get_acl_rules(session)
+    if not any((r.get("dst") or {}).get("kind") == "tag" for r in rules):
+        return
+    others = [
+        n for n in await hs_call(client.get_nodes()) if str(n.get("id", "")) != str(node_id)
+    ]
+    was = set(device_role_targets(rules, [*others, before], meta))
+    lost = [t for t in device_role_targets(rules, [*others, after], new_meta) if t not in was]
+    if lost:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Роль «{lost[0]}» - цель правил доступа, а на устройстве роль из целей "
+            "выпадает (иначе доступ открылся бы к личной машине): эти правила "
+            f"перестали бы работать для всех серверов с этой ролью. {hint}",
+        )
+
+
 async def _require_server_for_routes(session, node, meta, gateway, agent_cfg=None):
     if effective_kind(node, meta) == "server":
         return
@@ -261,6 +290,12 @@ async def set_meta(
                         agent_cfg.pop("exit", None)  # этот же запрос снимает exit у агента
                     await _require_server_for_routes(
                         session, node, _kind_ctx(meta, node_id, body.kind), gateway, agent_cfg
+                    )
+                if body.kind is not None:
+                    await _refuse_role_rules_on_device(
+                        session, client, node_id, node, node, meta,
+                        _kind_ctx(meta, node_id, body.kind),
+                        "Сначала снимите роль с ноды или уберите ее из правил в «Доступах».",
                     )
 
                 via = body.exit_via
@@ -611,6 +646,10 @@ async def set_tags(
             await _require_server_for_routes(
                 session, {**current, tag_field: want}, meta, node_id in exitvia.gateways(meta),
                 (await settings_store.get_agent_all(session)).get(node_id),
+            )
+            await _refuse_role_rules_on_device(
+                session, client, node_id, current, {**current, tag_field: want}, meta, meta,
+                "Сделайте ноду сервером или выберите другую роль.",
             )
             try:
                 node = await _set_policy_tags(session, client, settings, node_id, previous, want)

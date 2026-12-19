@@ -149,7 +149,14 @@ async def build_policy(
             on_nodes + gw_tags + list(extra_tags or []),
             exit_via,
         )
+    except HeadscaleError as exc:
+        # headscale недоступен - обычное дело при его рестарте, без трейсбека
+        log.warning("Политика не собрана: %s", exc)
+        return None
     except Exception:  # noqa: BLE001 — сборка политики best-effort
+        # Ошибка в данных панели или в коде: молча самоисцеление не работало
+        # вовсе, а причину было не найти.
+        log.exception("Политика не собрана: ошибка сборки")
         return None
 
 
@@ -267,5 +274,9 @@ async def reconcile_policy(
         await client.set_policy(generated)
         _last_pushed = generated
         return True
+    except HeadscaleError as exc:
+        log.warning("Самоисцеление ACL: политика не запушена: %s", exc)
+        return False
     except Exception:  # noqa: BLE001 — best-effort
+        log.exception("Самоисцеление ACL: политика не запушена")
         return False

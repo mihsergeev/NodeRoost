@@ -86,6 +86,10 @@ class TwoFASetupRequest(RequestModel):
 class PasswordChangeRequest(RequestModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+    # Код 2FA: обязателен, если она включена (иначе ответ 400 "otp_required").
+    # Без него угнанный токен вместе с подсмотренным паролем менял пароль и
+    # выбрасывал владельца из всех сессий.
+    otp: str | None = Field(None, max_length=16)
 
 
 class TokenResponse(BaseModel):

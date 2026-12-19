@@ -1,8 +1,8 @@
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 RUN apk add --no-cache ca-certificates git
-RUN git clone --depth 1 --branch v0.29.7 https://github.com/juanfont/headscale.git /src/headscale \
-    && test "$(git -C /src/headscale rev-parse HEAD)" = "c9cf210b8bc84d13177e18b91f555788a44b47b6"
+RUN git clone --depth 1 --branch v0.29.8 https://github.com/juanfont/headscale.git /src/headscale \
+    && test "$(git -C /src/headscale rev-parse HEAD)" = "5aeae67c551d681f79e14be45eddac093c604de8"
 
 WORKDIR /src/headscale
 COPY reverse-dns.patch /tmp/reverse-dns.patch
@@ -14,5 +14,5 @@ RUN go test ./hscontrol/util -count=1
 RUN go build -buildvcs=true -trimpath -o /out/headscale ./cmd/headscale \
     && /out/headscale version
 
-FROM docker.io/headscale/headscale:0.29.7@sha256:11f81665e842809db9fe3006a38c56a66e968baa5abd4bac498e86445572b970
+FROM docker.io/headscale/headscale:0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0
 COPY --from=builder --chmod=0755 /out/headscale /ko-app/headscale

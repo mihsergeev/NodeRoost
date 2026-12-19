@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useState } from 'react'
 import { ApiError, getAlerts, getToken, putAlerts, testAlerts, type AlertConfig } from './api'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
@@ -13,6 +13,7 @@ type Props = {
 
 export function AlertsModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
+  const titleId = useId()
   const dismiss = useModalDismiss(onClose)
   const [token, setToken] = useState('')
   const [chat, setChat] = useState('')
@@ -111,9 +112,15 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
 
   return (
     <div className="modal-backdrop" onClick={dismiss}>
-      <div className="card modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>{t('Алерты')}</h3>
+          <h3 id={titleId}>{t('Алерты')}</h3>
           <button className="ghost" onClick={onClose}>
             {t('Закрыть')}
           </button>

@@ -12,15 +12,18 @@
 set -eu
 
 ARCHIVE="${1:?укажите путь к архиву бэкапа}"
-# Корень установки. Этот скрипт ставится в /lib65/noderoost — то есть вне каталога
-# панели, и вычислить путь «от себя» нельзя: получится /lib65. Установщик
-# подставляет сюда реальный каталог; если панель переехала, поправьте строку.
+# Корень установки. Скрипт, скопированный вне каталога панели (например, в
+# /lib65/noderoost), вычислить путь «от себя» не может: получится /lib65. Тогда
+# берется NODEROOST_APP или /opt/noderoost; если панель переехала, поправьте строку.
 APP_ROOT="${NODEROOST_APP:-/opt/noderoost}"
-# Запуск прямо из ops/, без установки: берём соседний каталог, если он похож на
-# установку панели.
-if [ ! -f "$APP_ROOT/compose.yml" ]; then
-    _near="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || true)"
-    [ -n "${_near:-}" ] && [ -f "$_near/compose.yml" ] && APP_ROOT="$_near"
+# Запуск из ops/ каталога установки: берём этот каталог, даже если
+# /opt/noderoost тоже есть. Там может лежать старая или другая установка, и
+# восстановление ушло бы не в ту панель. Явный NODEROOST_APP важнее, если там
+# есть установка.
+_self="$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)"
+if [ "${_self##*/}" = ops ] && [ -f "${_self%/ops}/compose.yml" ] \
+   && { [ -z "${NODEROOST_APP:-}" ] || [ ! -f "$APP_ROOT/compose.yml" ]; }; then
+    APP_ROOT="${_self%/ops}"
 fi
 APP="${2:-$APP_ROOT}"
 [ -f "$ARCHIVE" ] || { echo "нет архива: $ARCHIVE" >&2; exit 1; }
@@ -96,6 +99,12 @@ for _k in "$TMP"/headscale/lib/*.key; do check_plain "$_k"; done
 [ -f "$TMP/panel.json" ] || { echo "в архиве нет panel.json" >&2; exit 1; }
 [ -f "$TMP/headscale/db.sqlite" ] || { echo "в архиве нет headscale/db.sqlite" >&2; exit 1; }
 # Проверяем страницы снимка до остановки сервисов, включая старые архивы.
+# Без python3 (или без его модуля sqlite3) проверка ниже падала бы как на битой
+# базе, и любой архив отклонялся как поврежденный. Говорим прямо.
+if ! python3 -c 'import sqlite3' >/dev/null 2>&1; then
+    echo "для проверки архива нужен python3 с модулем sqlite3 на хосте (apt-get install python3)" >&2
+    exit 1
+fi
 if ! python3 - "$TMP/headscale/db.sqlite" <<'PY'
 import sqlite3
 import sys

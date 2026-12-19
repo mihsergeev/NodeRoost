@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { listNodes, type AclSelector, type Node } from './api'
+import { ApiError, listNodes, type AclSelector, type Node } from './api'
 import { groupGrants, portLabel, selLabel, toggleRule } from './aclui'
 import { BulkGrantModal } from './BulkGrantModal'
 import { useI18n } from './i18n'
@@ -21,12 +21,23 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const { t } = useI18n()
   const { rules, loading, saving, error, reload, save } = useAclRules(onUnauthorized)
   const [nodes, setNodes] = useState<Node[]>([])
+  // без списка нод выдачи показываются голыми id - об этом надо сказать, а 401
+  // должен выкидывать на вход, как на остальных страницах
+  const [nodesErr, setNodesErr] = useState<string | null>(null)
   const [lens, setLens] = useState<Lens>('who')
   const [addOpen, setAddOpen] = useState(false)
 
   const loadNodes = useCallback(() => {
-    listNodes().then(setNodes).catch(() => setNodes([]))
-  }, [])
+    listNodes()
+      .then((next) => {
+        setNodes(next)
+        setNodesErr(null)
+      })
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) onUnauthorized()
+        else setNodesErr(err instanceof Error ? err.message : t('Ошибка'))
+      })
+  }, [onUnauthorized, t])
 
   useEffect(() => {
     loadNodes()
@@ -64,6 +75,11 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
         {t('Убрать доступ — крестиком на нужном чипе. Выдать сразу нескольким — кнопкой выше; точечно — внутри карточки ноды.')}
       </p>
       {error && <p className="form-error" role="alert">{error}</p>}
+      {nodesErr && (
+        <p className="form-error" role="alert">
+          {t('Не удалось загрузить список нод: {error}', { error: nodesErr })}
+        </p>
+      )}
 
       {rules === null ? (
         loading && <p className="muted">{t('загрузка…')}</p>

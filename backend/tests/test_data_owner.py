@@ -43,9 +43,9 @@ def app():
     shutil.rmtree(root, ignore_errors=True)
 
 
-def _owner(app: Path) -> subprocess.CompletedProcess:
+def _owner(app: Path, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["sh", str(app / "ops" / "data-owner.sh")],
-                          capture_output=True, text=True, check=False)
+                          capture_output=True, text=True, check=False, env=env)
 
 
 def _backend(app: Path, script: str) -> subprocess.CompletedProcess:
@@ -101,6 +101,52 @@ def test_symlink_planted_before_the_migration_stops_it(app):
     assert "чужой симлинк" in result.stderr
     after = os.stat("/etc")
     assert (after.st_uid, after.st_gid, after.st_mode) == (before.st_uid, before.st_gid, before.st_mode)
+
+
+def test_swap_during_chown_drops_the_link(app):
+    # Подмена между проверкой и chown -h: подставной chown меняет каталог на
+    # ссылку прямо перед настоящим вызовом. После chown -h ссылка root-овая, и
+    # оставленная на месте она сошла бы за симлинк администратора.
+    real = shutil.which("chown")
+    assert real
+    fake = app / "fakebin"
+    fake.mkdir()
+    (fake / "chown").write_text(f"""#!/bin/sh
+for a; do last=$a; done
+if [ "$last" = data/tailscale-pkgs ] && [ ! -e fakebin/.done ]; then
+    : > fakebin/.done
+    mv data/tailscale-pkgs data/pkgs.old && ln -s /etc data/tailscale-pkgs
+fi
+exec {real} "$@"
+""", encoding="utf-8")
+    os.chmod(fake / "chown", 0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+    before = os.stat("/etc")
+
+    result = _owner(app, env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "ссылка удалена" in result.stderr
+    assert not os.path.lexists(app / "data/tailscale-pkgs")
+    after = os.stat("/etc")
+    assert (after.st_uid, after.st_gid, after.st_mode) == (before.st_uid, before.st_gid, before.st_mode)
+
+    # следующий запуск создает каталог заново от root, а не доверяет ссылке
+    again = _owner(app, env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    st = os.lstat(app / "data/tailscale-pkgs")
+    assert stat.S_ISDIR(st.st_mode) and (st.st_uid, st.st_gid) == (0, APP_UID)
+
+
+def test_nested_entries_are_not_walked(app):
+    # Глубже первого уровня каталог принадлежит бэкенду и может быть подменен
+    # между find и chown - туда скрипт не ходит.
+    nested = app / "data/backups/sub"
+    nested.mkdir()
+    (nested / "deep").write_text("x", encoding="utf-8")
+    result = _owner(app)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert os.lstat(nested).st_uid == APP_UID
+    assert os.lstat(nested / "deep").st_uid == 0
 
 
 def test_missing_directories_are_taken_by_root_first(app):

@@ -138,6 +138,7 @@ function App() {
     const deadline = setTimeout(() => controller.abort(), 10000)
     const revocation = logoutServer(controller.signal)
     clearSession()
+    deletions.clear()
     try {
       // Не пускаем новый вход, пока сервер отзывает прежние токены.
       await revocation

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useState } from 'react'
 import {
   ApiError,
   getAgent,
@@ -23,6 +23,7 @@ type Props = {
 
 export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Props) {
   const { t } = useI18n()
+  const titleId = useId()
   const dismiss = useModalDismiss(onClose)
   const [name, setName] = useState('')
   // Имя ноды становится её именем в сети, поэтому латиница, цифры и дефис.
@@ -143,9 +144,15 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
 
   return (
     <div className="modal-backdrop" onClick={dismiss}>
-      <div className="card modal modal-wide" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal modal-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>
+          <h3 id={titleId}>
             {result
               ? t('Скрипт подключения готов')
               : kind === 'server'

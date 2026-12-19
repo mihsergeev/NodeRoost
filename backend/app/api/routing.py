@@ -42,7 +42,10 @@ def _out(did: str, d: dict, nodes: dict, agents: dict) -> DirectionOut:
     # старые записи с full теперь инертны (ips пуст), в UI помечены «устарело».
     full = bool(d.get("full"))
     ips = list(d.get("ips") or [])
-    wanted = {ip if "/" in ip else f"{ip}/32" for ip in ips}
+    # Сверяем с тем, что нода реально должна раздавать (routes_by_node), а не с
+    # сырыми адресами: отброшенный или неканонический адрес из сырых данных
+    # навсегда держал бы направление «неактивным».
+    wanted = {ip if "/" in ip else f"{ip}/32" for ip in routing._dst_ips(d)}
     return DirectionOut(
         id=did,
         src_kind=str(d.get("src_kind") or "node"),

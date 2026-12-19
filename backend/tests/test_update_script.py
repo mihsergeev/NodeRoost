@@ -23,14 +23,23 @@ NEW_SCRIPT_MARKER = 'echo ">> NEW SCRIPT"'
 
 # Подставной docker: пишет вызовы в журнал. Pull без явного списка сервисов
 # тянет и headscale из .env - его в реестре нет, поэтому такой pull падает.
-# TEST_REGISTRY_EMPTY=1 - в реестре нет и образов панели (свой форк).
+# TEST_REGISTRY_EMPTY=1 - в реестре нет и образов панели (свой форк). Реестр
+# отвечает так же, как настоящий docker: update.sh собирает на месте только
+# при «образа нет», а сбой сети или 429 останавливает обновление.
 FAKE_DOCKER = """#!/bin/sh
 echo "$*" >> "$TEST_DOCKER_LOG"
 if [ "$1 $2" = "compose build" ]; then
     echo "attestations-off=${BUILDX_NO_DEFAULT_ATTESTATIONS:-}" >> "$TEST_DOCKER_LOG"
 fi
 if [ "$1 $2" = "compose pull" ]; then
-    [ "${TEST_REGISTRY_EMPTY:-0}" = 1 ] && exit 1
+    if [ "${TEST_REGISTRY_EMPTY:-0}" = 1 ]; then
+        echo "Error response from daemon: manifest unknown" >&2
+        exit 1
+    fi
+    if [ "${TEST_REGISTRY_DOWN:-0}" = 1 ]; then
+        echo "Error response from daemon: Get \\"https://ghcr.io/v2/\\": dial tcp: i/o timeout" >&2
+        exit 1
+    fi
     case " $* " in
         *" backend "*) exit 0 ;;
         *) echo "pull access denied for local/noderoost/headscale" >&2; exit 1 ;;
@@ -132,6 +141,24 @@ class TestUpdateScript(unittest.TestCase):
         _, calls = self.run_update(app, TEST_REGISTRY_EMPTY="1")
         self.assertIn("compose build", calls)
         self.assertIn("compose up -d", calls)
+
+    def test_registry_down_stops_without_local_build(self):
+        # сбой сети - не «образа нет»: релизные образы на сервере не собираем
+        app = self.plain_install()
+        result = subprocess.run(
+            ["bash", str(app / "ops" / "update.sh")],
+            env={**self.env, "TEST_REGISTRY_DOWN": "1"},
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("i/o timeout", result.stderr)
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertFalse([c for c in calls if c.startswith("compose build")], calls)
+        self.assertNotIn("compose up -d", calls)
+        self.assertIn(
+            "NODEROOST_VERSION=0.1.0",
+            (app / ".env").read_text(encoding="utf-8").splitlines(),
+        )
 
     def test_local_builds_without_attestations(self):
         # с provenance-аттестацией ID образа db менялся на каждой сборке, и

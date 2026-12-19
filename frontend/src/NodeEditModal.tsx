@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import {
   ApiError,
   getAgent,
@@ -30,6 +30,7 @@ const bare = (t: string) => t.replace(/^tag:/, '')
 
 export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }: Props) {
   const { t } = useI18n()
+  const titleId = useId()
   const dismiss = useModalDismiss(onClose)
   const [name, setName] = useState(node.name)
   const [kind, setKind] = useState<'server' | 'device'>(node.kind)
@@ -222,9 +223,15 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
 
   return (
     <div className="modal-backdrop" onClick={dismiss}>
-      <div className="card modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>{t('Изменить ноду')}</h3>
+          <h3 id={titleId}>{t('Изменить ноду')}</h3>
           <button className="ghost" onClick={onClose}>
             {t('Закрыть')}
           </button>

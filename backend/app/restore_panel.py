@@ -14,6 +14,8 @@ import asyncio
 import base64
 import ipaddress
 import json
+import logging
+import re
 import socket
 import sys
 from pathlib import Path
@@ -25,8 +27,21 @@ from app.db import create_engine_and_factory
 from app.models import AppSetting, TrustedDevice, User
 from app.urlguard import UrlNotAllowed, is_public_ip, parse_outbound_url
 
+log = logging.getLogger("noderoost.restore")
 
-def _sanitize_setting(key: str, value: str) -> str:
+# Тот же шаблон, что у TsVersionIn: версия подставляется в скрипты подключения,
+# которые нода выполняет от root.
+_TS_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+# Поля алертов, которые API проверяет моделью AlertConfigIn: значения уходят и
+# в файл пульса, который построчно читает хостовый сторож от root.
+_ALERT_TEXT_FIELDS = ("telegram_token", "telegram_chat", "telegram_api", "webhook")
+# Ссылки подключения живут не дольше часа, а внутри лежит готовый shell-скрипт,
+# который нода выполняет от root. Из архива их не берем: к моменту
+# восстановления они все равно протухли, а подложенная запись была бы кодом.
+_SKIPPED_KEYS = frozenset({"join_scripts"})
+
+
+def _sanitize_setting(key: str, value: str) -> str | None:
     """Настройки из архива проходят те же проверки, что и при сохранении в UI.
 
     Архив — файл: его может подсунуть тот, кто добрался до каталога бэкапов или до
@@ -36,7 +51,20 @@ def _sanitize_setting(key: str, value: str) -> str:
     синхронная и офлайновая: резолв здесь недоступен, поэтому отсекаем схему и
     литеральные приватные/локальные адреса. При сохранении в UI и каждой
     отправке имена также проходят проверку DNS.
+
+    None - запись из архива не восстанавливаем (текущее значение остается).
     """
+    if key in _SKIPPED_KEYS:
+        log.warning("настройка %s из архива пропущена", key)
+        return None
+    if key == "tailscale_version":
+        version = (value or "").strip()
+        if version and not (len(version) <= 20 and _TS_VERSION_RE.fullmatch(version)):
+            log.warning("tailscale_version из архива отброшена: неверный формат")
+            return None
+        return value
+    if key == "node_agent":
+        return _sanitize_agents(value)
     if key != "alerts":
         return value
     try:
@@ -45,11 +73,75 @@ def _sanitize_setting(key: str, value: str) -> str:
         raise ValueError("Неверный формат настроек alerts в panel.json") from None
     if not isinstance(data, dict):
         raise ValueError("Неверный формат настроек alerts в panel.json")
+    from app.schemas import AlertConfigIn  # тяжелый импорт - только при восстановлении
+
+    for field in _ALERT_TEXT_FIELDS:
+        if field not in data:
+            continue
+        try:
+            AlertConfigIn.model_validate({field: data[field]})
+        except ValueError:
+            log.warning("поле %s настроек алертов из архива отброшено", field)
+            data[field] = ""
     for field in ("webhook", "telegram_api"):
         url = str(data.get(field) or "")
         if url and not _looks_public(url):
             data[field] = ""  # молча не оставляем: пусть админ задаст заново
     return json.dumps(data, ensure_ascii=False)
+
+
+def _sanitize_agents(value: str) -> str:
+    """Желаемое состояние агентов уходит нодам построчно key=value, и агент
+    применяет его от root. Формат проверяем так же строго, как формат
+    передачи: маршрут - сеть без пробелов, use_exit - IP. Политику (широкие
+    сети, адреса меша) не перепроверяем: правила могли быть мягче в старых
+    версиях, и восстановление не должно молча снимать рабочие маршруты."""
+    try:
+        data = json.loads(value or "{}")
+    except (ValueError, TypeError):
+        raise ValueError("Неверный формат настроек node_agent в panel.json") from None
+    if not isinstance(data, dict) or any(not isinstance(v, dict) for v in data.values()):
+        raise ValueError("Неверный формат настроек node_agent в panel.json")
+    for node_id, cfg in data.items():
+        routes = cfg.get("routes")
+        if routes is not None:
+            kept = [r for r in routes if _is_network(r)] if isinstance(routes, list) else []
+            if kept != routes:
+                log.warning("неверные маршруты агента ноды %r из архива отброшены", node_id)
+                cfg["routes"] = kept
+        use_exit = cfg.get("use_exit")
+        if use_exit is not None and not (use_exit == "" or _is_address(use_exit)):
+            log.warning("use_exit агента ноды %r из архива отброшен", node_id)
+            cfg.pop("use_exit")
+        token = cfg.get("token")
+        if token is not None and not (
+            isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", token)
+        ):
+            log.warning("токен агента ноды %r из архива отброшен", node_id)
+            cfg.pop("token")
+        if "update" in cfg and type(cfg["update"]) is not int:
+            cfg.pop("update")  # заказ обновления - номер релиза
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _is_network(value: object) -> bool:
+    if not isinstance(value, str) or not value or any(c.isspace() or c == "," for c in value):
+        return False
+    try:
+        ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_address(value: object) -> bool:
+    if not isinstance(value, str) or any(c.isspace() for c in value):
+        return False
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _looks_public(url: str) -> bool:
@@ -88,8 +180,14 @@ def _read_panel_dump(path: str) -> dict:
             raise ValueError(f"Неверный формат записей {name} в panel.json")
         if len({row[fields[0]] for row in rows}) != len(rows):
             raise ValueError(f"Повторяющиеся записи {name} в panel.json")
+    kept_settings = []
     for row in data.get("app_settings", []):
-        row["value"] = _sanitize_setting(row["key"], row.get("value", ""))
+        value = _sanitize_setting(row["key"], row.get("value", ""))
+        if value is not None:
+            row["value"] = value
+            kept_settings.append(row)
+    if "app_settings" in data:
+        data["app_settings"] = kept_settings
     for user in data.get("users", []):
         enabled = user.get("totp_enabled", False)
         secret = user.get("totp_secret", "")

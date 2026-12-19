@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   ApiError,
   getAudit,
@@ -82,6 +82,7 @@ export function LogsModal({
   onUnauthorized: () => void
 }) {
   const { t } = useI18n()
+  const titleId = useId()
   useModalDismiss(onClose)
   const [tab, setTab] = useState<Tab>('summary')
   const [audit, setAudit] = useState<AuditEntry[] | null>(null)
@@ -89,20 +90,33 @@ export function LogsModal({
   const [summary, setSummary] = useState<Summary | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Поколение запроса: busy и error общие на все вкладки, и медленный ответ
+  // прежней вкладки (логи headscale) снимал «загрузку» или ставил свою ошибку
+  // уже на новой. Применяем только ответ последнего запроса.
+  const loadSeq = useRef(0)
 
   const load = useCallback(
     async (which: Tab) => {
+      const seq = ++loadSeq.current
+      const current = () => seq === loadSeq.current
       setBusy(true)
       setError(null)
       try {
-        if (which === 'audit') setAudit(await getAudit())
-        else if (which === 'hs') setHs(await getHeadscaleLogs())
-        else setSummary(await getSummary())
+        if (which === 'audit') {
+          const next = await getAudit()
+          if (current()) setAudit(next)
+        } else if (which === 'hs') {
+          const next = await getHeadscaleLogs()
+          if (current()) setHs(next)
+        } else {
+          const next = await getSummary()
+          if (current()) setSummary(next)
+        }
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) onUnauthorized()
-        else setError(err instanceof Error ? err.message : t('Ошибка'))
+        else if (current()) setError(err instanceof Error ? err.message : t('Ошибка'))
       } finally {
-        setBusy(false)
+        if (current()) setBusy(false)
       }
     },
     [onUnauthorized, t],
@@ -139,9 +153,15 @@ export function LogsModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="card modal modal-wide" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="card modal modal-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="clients-head">
-          <h3>{t('Журнал и диагностика')}</h3>
+          <h3 id={titleId}>{t('Журнал и диагностика')}</h3>
           <button className="ghost" onClick={onClose}>
             {t('Закрыть')}
           </button>

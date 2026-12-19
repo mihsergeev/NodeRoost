@@ -46,11 +46,20 @@ async def put_alerts(
     # Поле вернулось таким же, каким мы его отдали (маской) - значит его не
     # трогали: подставляем прежнее значение, иначе сохранение любой соседней
     # настройки затирало бы токен тремя точками.
-    token = (
+    token_masked = bool(body.telegram_token) and body.telegram_token == mask_secret(
         cur["telegram_token"]
-        if body.telegram_token and body.telegram_token == mask_secret(cur["telegram_token"])
-        else body.telegram_token
     )
+    # Сохраненный токен уходит только на тот адрес Bot API, при котором его
+    # ввели. Иначе достаточно сменить адрес на свой сервер и нажать «тест»,
+    # чтобы получить токен бота, ни разу его не увидев.
+    if token_masked and (body.telegram_api or "").strip().rstrip("/") != (
+        cur["telegram_api"] or ""
+    ).strip().rstrip("/"):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Введите токен бота заново при смене адреса API",
+        )
+    token = cur["telegram_token"] if token_masked else body.telegram_token
     webhook = (
         cur["webhook"]
         if body.webhook and body.webhook == mask_secret(cur["webhook"])

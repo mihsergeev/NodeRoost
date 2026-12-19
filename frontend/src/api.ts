@@ -32,6 +32,24 @@ async function checkUnauthorized(token: string | null, waitForPassword = true) {
   checkSession(token)
 }
 
+// Свои немногие строки api.ts переводит сам: i18n.tsx тянет React и JSX, а этот
+// модуль node-тесты грузят без сборки. Язык читаем тем же ключом, что и
+// провайдер, в момент ошибки - смена языка подхватывается сразу.
+const API_EN: Record<string, string> = {
+  'Ошибка HTTP {status}': 'HTTP error {status}',
+  'Не удалось скачать бэкап': 'Could not download the backup',
+}
+function tr(s: string, params?: Record<string, string | number>): string {
+  let lang: string | null = null
+  try {
+    lang = localStorage.getItem('noderoost_lang')
+  } catch {
+    // хранилище недоступно - русский по умолчанию
+  }
+  const text = lang === 'en' ? API_EN[s] ?? s : s
+  return params ? text.replace(/\{(\w+)\}/g, (m, k: string) => (k in params ? String(params[k]) : m)) : text
+}
+
 function checkSession(token: string | null) {
   if (getToken() !== token) throw new DOMException('Сессия изменилась', 'AbortError')
 }
@@ -62,7 +80,7 @@ function errorText(body: unknown, status: number): string {
       if (typeof v === 'string' && v.trim()) return v
     }
   }
-  return `Ошибка HTTP ${status}`
+  return tr('Ошибка HTTP {status}', { status })
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -119,14 +137,16 @@ export function forgetAllDevices(): Promise<void> {
 }
 
 // Смена пароля: возвращает новый токен (старые инвалидируются на бэкенде).
+// При включенной 2FA нужен и код: без него сервер отвечает 400 «otp_required».
 export async function changePassword(
   current_password: string,
   new_password: string,
+  otp?: string,
 ): Promise<void> {
   const token = getToken()
   const done = api<{ access_token: string }>('/api/auth/password', {
     method: 'POST',
-    body: JSON.stringify({ current_password, new_password }),
+    body: JSON.stringify(otp ? { current_password, new_password, otp } : { current_password, new_password }),
   }).then(({ access_token }) => {
     checkSession(token)
     setToken(access_token)
@@ -564,18 +584,31 @@ export function setDnsRecords(
 // внутренним именам. Скачиваем через fetch с токеном: обычная ссылка ушла бы без
 // авторизации и вернула 401.
 export async function downloadCa(): Promise<void> {
+  const token = getToken()
   const res = await fetch('/api/ca', {
-    headers: { Authorization: `Bearer ${getToken() ?? ''}` },
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
   })
+  if (res.status === 401) await checkUnauthorized(token)
   // не текст ответа: при 500/502 от прокси в интерфейс вылезала целая
   // HTML-страница ошибки вместо сообщения
-  if (!res.ok) throw new ApiError(`Ошибка HTTP ${res.status}`, res.status)
-  const url = URL.createObjectURL(await res.blob())
+  if (!res.ok) throw new ApiError(tr('Ошибка HTTP {status}', { status: res.status }), res.status)
+  const blob = await res.blob()
+  checkSession(token)
+  saveBlob(blob, 'noderoost-ca.crt')
+}
+
+// Отдать blob браузеру файлом. Ссылка должна быть в документе (Firefox, Safari
+// без нее клик игнорируют), а blob-URL отзываем не сразу: Safari/iOS начинает
+// читать его уже после click(), и немедленный revoke давал пустую загрузку.
+function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = 'noderoost-ca.crt'
+  a.download = name
+  document.body.appendChild(a)
   a.click()
-  URL.revokeObjectURL(url)
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function setHsNetwork(net: {
@@ -707,17 +740,10 @@ export async function downloadBackup(name: string): Promise<void> {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   })
   if (res.status === 401) await checkUnauthorized(token)
-  if (!res.ok) throw new ApiError('Не удалось скачать бэкап', res.status)
+  if (!res.ok) throw new ApiError(tr('Не удалось скачать бэкап'), res.status)
   const blob = await res.blob()
   checkSession(token)
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  URL.revokeObjectURL(url)
+  saveBlob(blob, name)
 }
 
 // --- enroll (добавление ноды) ---

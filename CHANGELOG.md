@@ -5,6 +5,40 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.26.0] - 2026-12-20
+
+### Security
+
+- A backup archive can no longer carry code onto the nodes: on restore, `tailscale_version` must look like a version (otherwise the current value stays), the alert fields are checked like in the API, the agent settings (routes, exit, token) are checked for format, and the one-hour join links are not restored at all. The panel also ignores a stored client version that is not a version, since it goes into the join scripts the node runs as root.
+- `ops/data-owner.sh` no longer changes ownership deeper than one level in the backend's directories: between `find` and `chown` the backend could replace a nested directory with a symbolic link and make root change the owner of any host file. A symbolic link put in place of a directory while ownership was changed is now removed instead of being left to be trusted later.
+- A saved Telegram bot token is no longer sent to a new Bot API address: changing the address requires entering the token again. Before, a session token was enough to send the bot token to any server with one test alert.
+- A destination that stopped resolving keeps its "public" mark after its addresses are dropped (7 days): a domain taken over later and pointed at an internal address needs the "Refresh" button again instead of being accepted by the background refresh.
+- Routes into the tailnet itself (100.64.0.0/10, fd7a:115c:a1e0::/48) are never approved and never sent to an agent, also for records saved before the input checks.
+- Changing the password with 2FA enabled now requires a 2FA code. Step-up checks (current password, 2FA code) count IPv6 clients per /64, reserve the attempt before checking and run bcrypt off the event loop, like the login.
+- Giving a role to a device, or turning a server with a role into a device, is refused when access rules target that role: the policy drops device roles from rule targets, and the rule silently stopped working for every server with that role.
+- nginx no longer writes join and agent tokens from request paths to its error log when the backend is unavailable.
+- The landing page is served with its own nginx config: no version in responses, a strict Content-Security-Policy and the usual security headers.
+- `ops/install.sh` checks domains, `--allow-ips`, `--public-ip`, the detected public address and the new API key before writing them into `.env` and configs.
+- Release images are built without the layer cache, so security updates of base packages reach the image. Workflow permissions are set per job, and CI checkouts do not keep the token.
+
+### Changed
+
+- Backend on Python 3.15.3, SQLAlchemy 2.1, FastAPI 0.168, uvicorn 0.58, cryptography 51 and the rest of the dependencies at their latest versions.
+- Headscale 0.29.8 (fixes connections between Tailscale 1.106 and older clients), built with Go 1.27.5. New nodes get Tailscale 1.106.7.
+- PostgreSQL 18.7 on Alpine 3.25, nginx 1.31.11, Node 26.15.1 for the frontend build, React 19.3, Vite 8.4, TypeScript 7.1.
+- GitHub Actions updated to their current major versions.
+
+### Fixed
+
+- `ops/update.sh` waits for the backend to answer `/api/health` and fails with rollback hints (previous version and commit) instead of reporting success while a failed migration restarts the backend in a loop. It builds images locally only when the registry has no such release (or with `NODEROOST_UPDATE_BUILD=1`); a network error or rate limit now stops the update and leaves the running stack untouched.
+- `ops/restore.sh` restores into the installation it is run from, not into `/opt/noderoost` when both exist, and says plainly when python3 is missing instead of rejecting every archive as damaged.
+- After a reconnect, the agent on the machine kept working: a token issued for the new node record by opening its card no longer replaces the token of the installed agent.
+- Automatic backups keep their interval across restarts (the last time comes from the newest archive): frequent restarts no longer rotate good archives out. A failure to read the backup settings raises an alert. Temporary files left by a killed backup are removed.
+- A private name such as `nas.lan` no longer keeps the route for the whole `lan` zone forever after its last record is deleted: the zone route is removed at the next DNS settings change or the next config rewrite.
+- The headscale down alert and the silent agent alert are retried when no channel accepted them.
+- Errors building the access policy are logged instead of being swallowed. DNS lookups for directions time out after 5 seconds.
+- Frontend: the node card no longer jumps to another node and closes open dialogs when the node drops out of the filtered list; routes by domain use all its addresses; CA download handles an expired session; the routing page clears a stale polling error; the access page and DNS page show node list errors; log tabs no longer mix results; dialogs have dialog semantics for screen readers; remaining Russian strings in the English UI are translated.
+
 ## [0.25.28] - 2026-12-08
 
 ### Security

@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import ipaddress
 import json
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -96,10 +97,20 @@ async def atomic_update(session: AsyncSession):
             session.info.pop(_ATOMIC_UPDATE, None)
 
 
+# Тот же шаблон, что у TsVersionIn в schemas.
+_TS_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
 async def get_tailscale_version(session: AsyncSession, settings: Settings) -> str:
-    """Эффективная пиновая версия клиента: из БД, иначе — из env-дефолта."""
-    raw = await _get_raw(session, TS_VERSION_KEY)
-    return (raw or "").strip() or settings.tailscale_version
+    """Эффективная пиновая версия клиента: из БД, иначе — из env-дефолта.
+
+    Значение подставляется в скрипты подключения, которые нода выполняет от
+    root. В БД оно может попасть и мимо API (восстановление из архива), поэтому
+    всё, что не похоже на версию, игнорируем и берём дефолт."""
+    raw = (await _get_raw(session, TS_VERSION_KEY) or "").strip()
+    if raw and len(raw) <= 20 and _TS_VERSION_RE.fullmatch(raw):
+        return raw
+    return settings.tailscale_version
 
 
 async def set_tailscale_version(session: AsyncSession, version: str) -> None:
@@ -356,6 +367,14 @@ async def forget_node_refs(session: AsyncSession, node_id: str) -> None:
         await _set_raw(session, PENDING_META_KEY, json.dumps(kept_pending, ensure_ascii=False))
 
 
+# Поля записи агента, которые относятся к агенту, установленному на машине
+# (токен и его отчеты), а не к желаемому состоянию ноды.
+_AGENT_INSTALL_FIELDS = (
+    "token", "token_at", "last_poll", "last_applied", "applied", "applied_hash",
+    "script", "release", "update",
+)
+
+
 @serialized
 async def _repoint_node_id(
     session: AsyncSession, old: str, new: str, *, meta: dict | None = None, gateway_ip: str = ""
@@ -395,7 +414,18 @@ async def _repoint_node_id(
     agents = await get_agent_all(session)
     if old in agents or gateway_ip:
         previous_agent = agents.pop(old, {})
-        agents[new] = {**previous_agent, **(agents.get(new) or {})}
+        merged = {**previous_agent, **(agents.get(new) or {})}
+        if previous_agent.get("token"):
+            # На машине работает агент со СТАРЫМ токеном. Если карточку новой
+            # ноды успели открыть до переноса, GET /api/agent/{id} уже выдал ей
+            # свой токен - и он затирал рабочий: агент получал 404 навсегда.
+            # Всё, что описывает установленного агента, берём из старой записи.
+            for field in _AGENT_INSTALL_FIELDS:
+                if field in previous_agent:
+                    merged[field] = previous_agent[field]
+                else:
+                    merged.pop(field, None)
+        agents[new] = merged
         if gateway_ip:
             agents[new]["exit"] = True
         await set_agent_all(session, agents)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import { api, ApiError, changePassword, downloadBackup, getToken, setToken } from '../src/api.ts'
+import { api, ApiError, changePassword, downloadBackup, downloadCa, getToken, setToken } from '../src/api.ts'
 
 const storage = new Map()
 Object.defineProperty(globalThis, 'localStorage', {
@@ -76,4 +76,53 @@ test('a late password response cannot restore a signed-out session', async (t) =
 
   await assert.rejects(change, { name: 'AbortError' })
   assert.equal(getToken(), null)
+})
+
+test('a CA download without a session reports 401 instead of sending an empty bearer', async (t) => {
+  setToken(null)
+  let headers
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    headers = init.headers
+    return unauthorized()
+  })
+
+  await assert.rejects(downloadCa(), (err) => err instanceof ApiError && err.status === 401)
+  assert.deepEqual(headers, {})
+})
+
+test('a CA download cannot finish after signing out', async (t) => {
+  const response = Promise.withResolvers()
+  t.mock.method(globalThis, 'fetch', () => response.promise)
+
+  const request = downloadCa()
+  setToken(null)
+  response.resolve(new Response(new Blob(['certificate'])))
+
+  await assert.rejects(request, { name: 'AbortError' })
+})
+
+test('the 2FA code goes with the password change only when given', async (t) => {
+  const bodies = []
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    bodies.push(JSON.parse(init.body))
+    return newToken()
+  })
+
+  await changePassword('old-password', 'new-password')
+  setToken('old-session')
+  await changePassword('old-password', 'new-password', '123456')
+
+  assert.equal('otp' in bodies[0], false)
+  assert.equal(bodies[1].otp, '123456')
+})
+
+test('a bare HTTP error follows the interface language', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('<html>bad gateway</html>', { status: 502 }))
+  localStorage.setItem('noderoost_lang', 'en')
+  try {
+    await assert.rejects(api('/api/nodes'), { message: 'HTTP error 502' })
+  } finally {
+    localStorage.removeItem('noderoost_lang')
+  }
+  await assert.rejects(api('/api/nodes'), { message: 'Ошибка HTTP 502' })
 })

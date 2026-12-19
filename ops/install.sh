@@ -97,6 +97,47 @@ elif [ -z "$ALLOW_IPS" ]; then
     die "--allow-ips is missing (or pass --open-to-world to let anyone reach the login page)"
 fi
 
+# Значения ниже уходят в sed (.env, конфиг headscale) и в .env, который читают
+# compose и Caddy. Символ | или & ломал замену в sed, перевод строки дописывал
+# в .env лишнюю переменную. Проверяем формат до первого изменения на сервере.
+is_ipv4() {
+    local IFS=. o
+    # без ведущих нулей: Caddy (Go) такие адреса не разбирает
+    [[ "$1" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
+    for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done
+}
+is_ipv6() { [[ "$1" =~ ^[0-9A-Fa-f:.]+$ && "$1" == *:*:* ]]; }
+is_domain() {
+    [[ "$1" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] \
+        && [ "${#1}" -le 253 ]
+}
+is_domain "$PANEL_DOMAIN" || die "--panel-domain is not a domain name: $PANEL_DOMAIN"
+is_domain "$HS_DOMAIN" || die "--hs-domain is not a domain name: $HS_DOMAIN"
+# Caddy (remote_ip) ждет список через пробел: запятые тоже принимаем и меняем на пробелы.
+ALLOW_IPS="$(printf '%s' "$ALLOW_IPS" | tr ',\t\r\n' '    ' | tr -s ' ' | sed 's/^ //; s/ $//')"
+[ -n "$ALLOW_IPS" ] || die "--allow-ips is empty"
+for a in $ALLOW_IPS; do
+    ip="${a%/*}"
+    if [ "$a" = private_ranges ]; then
+        continue
+    elif is_ipv4 "$ip"; then
+        max=32
+    elif is_ipv6 "$ip"; then
+        max=128
+    else
+        die "--allow-ips: not an IP address or CIDR: $a"
+    fi
+    if [ "$ip" != "$a" ]; then
+        bits="${a#*/}"
+        if ! [[ "$bits" =~ ^[0-9]{1,3}$ ]] || [ "$((10#$bits))" -gt "$max" ]; then
+            die "--allow-ips: bad prefix length in $a"
+        fi
+    fi
+done
+if [ -n "$PUBLIC_IP" ]; then
+    is_ipv4 "$PUBLIC_IP" || is_ipv6 "$PUBLIC_IP" || die "--public-ip is not an IP address: $PUBLIC_IP"
+fi
+
 # ── 1. Docker ─────────────────────────────────────────────────────────────
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     ok "Docker already installed"
@@ -165,9 +206,16 @@ chmod 700 data/backups
 
 if [ -z "$PUBLIC_IP" ]; then
     PUBLIC_IP="$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)"
+    # Ответ внешнего сервиса идет в sed и .env: принимаем только адрес IPv4
+    # (api.ipify.org отдает IPv4, и он ложится в поле ipv4 у DERP).
+    if [ -n "$PUBLIC_IP" ] && ! is_ipv4 "$PUBLIC_IP"; then
+        warn "api.ipify.org returned something that is not an IPv4 address - ignoring it"
+        PUBLIC_IP=""
+    fi
     [ -n "$PUBLIC_IP" ] || PUBLIC_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p')"
 fi
 [ -n "$PUBLIC_IP" ] || die "could not detect the public IP, pass --public-ip"
+is_ipv4 "$PUBLIC_IP" || is_ipv6 "$PUBLIC_IP" || die "could not detect the public IP, pass --public-ip"
 
 if [ -f .env ]; then
     ok ".env already exists — secrets left untouched"
@@ -257,6 +305,10 @@ if ! grep -q '^NODEROOST_HEADSCALE_API_KEY=.\+' .env; then
     say "Creating a headscale API key for the panel"
     KEY="$("${COMPOSE[@]}" exec -T headscale headscale apikeys create --expiration 3650d 2>/dev/null </dev/null | tail -1 | tr -d '\r')"
     [ -n "$KEY" ] || die "could not create the API key"
+    # Ключ уходит в sed и .env: тот же допустимый набор символов, что в restore.sh.
+    case "$KEY" in
+        *[!a-zA-Z0-9._-]*) die "unexpected format of the new API key (see: docker compose logs headscale)" ;;
+    esac
     sed -i "s|^NODEROOST_HEADSCALE_API_KEY=.*|NODEROOST_HEADSCALE_API_KEY=$KEY|" .env
     ok "key written to .env"
 fi

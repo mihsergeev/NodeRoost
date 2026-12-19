@@ -254,11 +254,22 @@ async def reconcile_selfcheck(
         # поднимает headscale дольше пары циклов, и это не повод будить.
         if _minutes_since(_hs_down_since, now) < int(cfg.get("down_delay_minutes") or 0):
             return None
+        was_up = _hs_up
         _hs_up = False
         text = (
             "🔥 NodeRoost: control-сервер headscale недоступен — ноды не "
             "опрашиваются, статусы устарели"
         )
+        if alerts_enabled(cfg):
+            errors = await send_alert(cfg, text, settings.panel_url or None)
+            if all_failed(cfg, errors):
+                # Ни один канал не принял: отметку «отчитались» снимаем, и
+                # следующий цикл повторит. Иначе о самом важном падении никто
+                # не узнавал, пока headscale не поднимется и не упадет снова.
+                _hs_up = was_up
+                return None
+            return text
+        return None
 
     if not alerts_enabled(cfg):
         return None
@@ -334,7 +345,7 @@ async def reconcile_agents(
     silent_each: list = silent
     back_each: list = back
     if len(silent) > 1:
-        await send_alert(
+        errors = await send_alert(
             cfg_alerts,
             f"🟠 NodeRoost: {len(silent)} {_plural_ru(len(silent), 'агент', 'агента', 'агентов')} не забирают настройки из панели "
             f"дольше {_fmt_minutes(minutes)}: " + _names([n for _, n, _ in silent]) + NL
@@ -343,6 +354,10 @@ async def reconcile_agents(
             + "Проверить на сервере: systemctl status noderoost-agent.timer",
             link,
         )
+        if all_failed(cfg_alerts, errors):
+            # Ни один канал не принял: отметку снимаем, следующий цикл повторит
+            # (как у падений серверов). Иначе алерт терялся насовсем.
+            _agent_silent.difference_update(nid for nid, _, _ in silent)
         silent_each = []
     if len(back) > 1:
         await send_alert(
@@ -358,7 +373,7 @@ async def reconcile_agents(
     # понятен только тому, кто и так знает устройство панели.
     for nid, name, quiet_min in silent_each:
         what = "устройство" if (meta.get(nid) or {}).get("kind") == "device" else "сервер"
-        await send_alert(
+        errors = await send_alert(
             cfg_alerts,
             f"🟠 NodeRoost: {what} «{name}» не забирает настройки из панели." + NL
             + f"Сам он на связи, а его агент молчит уже {quiet_min} мин "
@@ -367,6 +382,8 @@ async def reconcile_agents(
             + "Проверить на сервере: systemctl status noderoost-agent.timer",
             link,
         )
+        if all_failed(cfg_alerts, errors):
+            _agent_silent.discard(nid)
     for nid, name in back_each:
         what = "устройство" if (meta.get(nid) or {}).get("kind") == "device" else "сервер"
         await send_alert(

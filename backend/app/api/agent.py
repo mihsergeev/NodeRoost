@@ -5,6 +5,7 @@
 свои маршруты. Токен 128-битный, неизвестный → 404.
 """
 
+import ipaddress
 import secrets
 
 from cryptography import x509
@@ -60,7 +61,22 @@ async def _wanted_routes(session, node_id: str, cfg: dict) -> list[str]:
     затирают друг друга, и удаление направления не может унести чужой маршрут.
     """
     derived = routing.routes_by_node(await settings_store.get_routing(session))
-    return sorted(set(cfg.get("routes") or []) | set(derived.get(str(node_id), [])))
+    wanted = set(cfg.get("routes") or []) | set(derived.get(str(node_id), []))
+    # Ручные маршруты проверяются на входе (AgentIn), но запись могла быть
+    # сохранена до появления проверок, прийти из архива или в обход API.
+    # Маршрут на адрес меша - перехват трафика к соседней ноде, а строка не
+    # в формате сети разорвала бы построчный формат, который читает агент.
+    return sorted(r for r in wanted if _sendable_route(r))
+
+
+def _sendable_route(route: object) -> bool:
+    if not isinstance(route, str) or not route or any(c.isspace() or c == "," for c in route):
+        return False
+    try:
+        ipaddress.ip_network(route, strict=False)
+    except ValueError:
+        return False
+    return not routing.unsafe_route(route)
 
 
 def _out(cfg: dict, wanted_hash: str = "") -> AgentOut:
@@ -471,17 +487,20 @@ async def agent_ca(token: AgentToken, session: SessionDep) -> Response:
     return Response(content=pem, media_type="application/x-pem-file")
 
 
-async def _node_may_ask(session, token: str, name: str) -> str:
+async def _node_may_ask(session, token: str, name: str, *, check_gone: bool = True) -> str:
     """Нода вправе просить сертификат только на имя, которое панель ей и назначила.
 
     Без этой проверки владелец любой ноды выпускал бы сертификаты на чужие имена
     сети — токен агента давал бы куда больше, чем свои маршруты.
+
+    check_gone=False - без запроса в headscale: для повторной проверки под
+    замком настроек, когда существование ноды уже проверено до него.
     """
     found = await settings_store.get_agent_by_token(session, token)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
     node_id, _ = found
-    if await _node_gone(node_id):
+    if check_gone and await _node_gone(node_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
     records = await settings_store.get_dns_records(session)
     if not any(
@@ -500,7 +519,7 @@ async def agent_csr(token: AgentToken, name: str, request: Request, session: Ses
 
     Ключ остаётся на ноде: сюда приезжает только запрос на подпись.
     """
-    await _node_may_ask(session, token, name)
+    checked_id = await _node_may_ask(session, token, name)
     # Читаем с потолком: CSR — это пара килобайт, а тело запроса приходит с чужой
     # машины. Без предела нода (или тот, кто добрался до её токена) отправила бы
     # гигабайт и съела память панели одним запросом.
@@ -517,9 +536,18 @@ async def agent_csr(token: AgentToken, name: str, request: Request, session: Ses
     except Exception as e:  # noqa: BLE001 — сюда приходит текст с чужой машины
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"не похоже на CSR: {e}") from e
     try:
+        # Существование ноды в headscale проверено выше: сетевой запрос под
+        # замком настроек держал бы все правки панели и опросы агентов, пока
+        # отвечает (или висит до таймаута) headscale.
         async with settings_store.write_lock():
             # Назначение имени и токен могли измениться, пока загружался CSR.
-            node_id = await _node_may_ask(session, token, name)
+            node_id = await _node_may_ask(session, token, name, check_gone=False)
+            if node_id != checked_id:
+                # токен успел переехать на другую ноду - ее в headscale мы не
+                # проверяли; агент повторит на следующем цикле
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "нода изменилась, повторите запрос"
+                )
             row = await certs.issue(session, get_settings(), name, node_id, csr_der)
     except ValueError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
