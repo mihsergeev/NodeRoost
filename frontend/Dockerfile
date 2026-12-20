@@ -2,7 +2,12 @@ FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee8
 
 WORKDIR /build
 COPY package.json package-lock.json ./
-RUN npm ci
+# Нативный модуль rolldown (сборщик Vite) - опциональная зависимость под платформу.
+# Если npm не смог ее скачать, он молча продолжает (npm/cli#4828), слой с битым
+# node_modules попадает в кеш сборки, и дальше падает уже npm run build - на
+# каждом повторе. Проверка здесь роняет сам слой, и повтор ставит заново.
+RUN npm ci \
+    && node --input-type=module -e 'await import("rolldown")'
 COPY index.html tsconfig*.json vite.config.ts ./
 COPY scripts/copy-flags.mjs ./scripts/
 COPY public ./public

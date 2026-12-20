@@ -11,8 +11,9 @@ project follows [semantic versioning](https://semver.org/).
 
 - The backend image is built on Alpine (`python:3.15.3-alpine3.25`) instead of Debian. The Debian base kept High vulnerabilities without a fix from the distribution in glibc, libstdc++, SQLite and libacl, and these libraries cannot be removed from a Debian image. Python and all dependencies stay the same: every package from the lock file installs as a ready musl wheel with hash checks, and the image installs nothing from source. The user keeps uid and gid 10001, so existing data directories need no changes.
 
-### Security
+### Fixed
 
+- The frontend image build checks right after `npm ci` that the native module of the bundler loads. npm silently skips a platform package it failed to download, and the broken layer stayed in the build cache, so every retry of a local build (`install.sh --build`, `update.sh` without published images) failed the same way.
 - CI also runs the backend tests inside the built image, since the image runs on musl and the main test job runs on glibc.
 
 ## [0.26.2] - 2026-12-20
