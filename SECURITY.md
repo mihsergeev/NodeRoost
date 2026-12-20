@@ -97,3 +97,21 @@ proxy to it (`deploy/caddy-proxy.example.yml` shows both), and set
 the networks it is told about, so missing either half leaves the vhosts with no
 upstream (503). Verify afterwards from a container on the old shared network:
 the panel's hostname should no longer resolve at all.
+
+### IPv6 clients and Docker's userland proxy
+
+Docker publishes ports on IPv6 as well. When the container that owns them has
+no IPv6 address, Docker's userland proxy on the host accepts the IPv6
+connection and opens a new one to the container from the network's gateway
+(`172.x.0.1`). The allow-list, the login audit and the per-address rate limits
+then see the gateway instead of the client: with `private_ranges` in
+`NODEROOST_ALLOW_IPS` the panel is open to every IPv6 client, and all IPv6
+clients share one rate limit. We reproduced this on a server with IPv6.
+
+`compose.ipv6.yml` gives the container network IPv6, and Docker then forwards
+the port with ip6tables, keeping the source address. `ops/install.sh` and
+`ops/update.sh` turn it on when Docker can create such a network (Docker 27+
+with ip6tables) and warn otherwise. With caddy-docker-proxy the ports belong to
+the proxy, so create its networks with `--ipv6`. Prefer explicit subnets to
+`private_ranges` in `NODEROOST_ALLOW_IPS`: it also matches Docker's own
+addresses, including any other container on the host.

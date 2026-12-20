@@ -111,6 +111,25 @@ Leaving the variable empty closes the panel to everyone (`127.0.0.1` is
 substituted). That is deliberate: a forgotten setting must not publish an admin
 panel to the internet.
 
+**IPv6 clients.** Docker publishes Caddy's ports on IPv6 as well. If the
+container network has no IPv6, Docker's userland proxy on the host accepts an
+IPv6 connection and passes it to Caddy from the network's gateway address
+(`172.x.0.1`). The address list then checks that address instead of the client,
+`private_ranges` in it lets every IPv6 client in, and logins and agent requests
+of all IPv6 clients share one rate limit. So `ops/install.sh` and
+`ops/update.sh` add `compose.ipv6.yml` (IPv6 in the container network) to
+`COMPOSE_FILE` when Docker can create such a network: Docker 27 or newer with
+`ip6tables` on, which is the default. Switching an existing installation
+recreates the container network: the containers are removed and started again,
+the data stays. When Docker cannot do it, the network stays on IPv4 and the
+script warns about it. Then upgrade Docker, or keep the panel's domain without
+an AAAA record. A host firewall that rewrites ip6tables after Docker has started
+drops Docker's chains, and the network cannot be created either: restart Docker
+(`sudo systemctl restart docker`) and run `sudo ops/update.sh` again.
+`NODEROOST_IPV6=0` in `.env` keeps IPv6 off. To check:
+`docker network inspect <project>_internal --format '{{.EnableIPv6}}'` prints
+`true`.
+
 ---
 
 ## Firewall (optional, but worth it)
@@ -308,7 +327,8 @@ git clone https://github.com/mihsergeev/NodeRoost.git /opt/noderoost
 cd /opt/noderoost
 cp .env.example .env
 # fill in: domains, NODEROOST_ALLOW_IPS, secrets (openssl rand -hex 32),
-# NODEROOST_VERSION, COMPOSE_FILE=compose.yml:compose.tls.yml
+# NODEROOST_VERSION, COMPOSE_FILE=compose.yml:compose.tls.yml:compose.ipv6.yml
+# (without :compose.ipv6.yml on Docker older than 27, see "IPv6 clients")
 
 mkdir -p data/headscale/config
 sed -e "s|^server_url:.*|server_url: https://hs.example.com|" \
@@ -346,6 +366,10 @@ network, publish it with an override (`ports: ["127.0.0.1:8081:8080"]` for the
 If your proxy writes request headers to its logs, drop `X-Noderoost-Agent`
 there: it carries the node agent's token.
 For caddy-docker-proxy there is a ready override: `compose.caddy.yml`. The proxy network is usually shared with other projects, so only the frontend joins it and it accepts only requests carrying the `X-Noderoost-Edge` header with `NODEROOST_EDGE_SECRET` from `.env` (Caddy sets it through the labels; `ops/install.sh` and `ops/update.sh` create the value). headscale stays on the internal network: the control server's domain goes through the frontend on port 8081.
+Your own proxy publishes ports 80 and 443 itself, so the IPv6 note above is about
+its networks: create them with `--ipv6` (`docker network create --ipv6
+noderoost-edge`), otherwise the proxy sees every IPv6 client as the gateway
+address and `NODEROOST_ALLOW_IPS` checks that address.
 
 ---
 

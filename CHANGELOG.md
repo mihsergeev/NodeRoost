@@ -5,6 +5,13 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Clients coming over IPv6 reached the panel with the Docker network gateway address (`172.x.0.1`) instead of their own. Docker publishes Caddy's ports on `[::]` too, and while the container network has no IPv6, Docker's userland proxy passes such connections on from the gateway. `NODEROOST_ALLOW_IPS` checked that address, so with `private_ranges` in it the panel was open to every IPv6 client. The login audit recorded the gateway, and all IPv6 clients, node agents included, shared one rate limit. The new `compose.ipv6.yml` gives the container network IPv6, and Docker then keeps the client address. `ops/install.sh` and `ops/update.sh` add it to `COMPOSE_FILE` when Docker can create such a network (Docker 27+ with ip6tables), otherwise they stay on IPv4 and warn. The switch recreates the container network once: the panel containers are removed and started again, the data stays. `NODEROOST_IPV6=0` in `.env` keeps IPv6 off. With caddy-docker-proxy the ports belong to the proxy, so create its networks with `--ipv6` (see `deploy/caddy-proxy.example.yml`).
+- `ops/install.sh` warns that `private_ranges` in `--allow-ips` also matches Docker's own addresses, other containers on the server included.
+
 ## [0.28.0] - 2026-12-20
 
 ### Security

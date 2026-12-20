@@ -1,0 +1,20 @@
+# IPv6 в сети контейнеров: панель видит настоящий адрес клиента, пришедшего по IPv6.
+#
+# Docker публикует порты (80/443 у Caddy в compose.tls.yml, STUN 3478/udp у
+# headscale) и на IPv4, и на [::]. Если у контейнера нет адреса IPv6, соединение
+# по IPv6 принимает docker-proxy на хосте и открывает к контейнеру новое уже от
+# адреса шлюза сети (172.x.0.1). Тогда Caddy и backend видят этот адрес вместо
+# клиента: список NODEROOST_ALLOW_IPS проверяет не того, с private_ranges в нем
+# панель открыта любому IPv6-клиенту, вход и лимит запросов агентов считаются на
+# всех IPv6-клиентов разом. С IPv6 в сети Docker пробрасывает порт через ip6tables
+# (DNAT), и адрес источника сохраняется.
+#
+# Файл подключают ops/install.sh и ops/update.sh (через ops/ipv6-net.sh): они
+# дописывают его в COMPOSE_FILE в .env, если Docker умеет создать такую сеть
+# (Docker 27+ берет ULA-подсеть из своего пула), и пересоздают сеть сами
+# (docker compose down, затем up). Вручную: остановите стек (docker compose down),
+# добавьте :compose.ipv6.yml в COMPOSE_FILE и поднимите заново. Не включать:
+# NODEROOST_IPV6=0 в .env.
+networks:
+  internal:
+    enable_ipv6: true

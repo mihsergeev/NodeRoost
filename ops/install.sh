@@ -120,6 +120,11 @@ ALLOW_IPS="$(printf '%s' "$ALLOW_IPS" | tr ',\t\r\n' '    ' | tr -s ' ' | sed 's
 for a in $ALLOW_IPS; do
     ip="${a%/*}"
     if [ "$a" = private_ranges ]; then
+        # Это и адреса самого Docker: контейнеры этого сервера и клиенты по IPv6,
+        # если Docker не сохранит их адрес (см. compose.ipv6.yml), пройдут список.
+        warn "private_ranges also matches Docker's own addresses: other containers on this"
+        warn "server pass the list, and so does every IPv6 client if the container network"
+        warn "has no IPv6. List your LAN subnets instead, e.g. 192.168.1.0/24"
         continue
     elif is_ipv4 "$ip"; then
         max=32
@@ -302,6 +307,12 @@ fi
 ops/data-owner.sh >/dev/null || die "could not set the owner of ./data"
 
 # ── 4. Запуск ─────────────────────────────────────────────────────────────
+# IPv6 в сети контейнеров (compose.ipv6.yml) - до первого up: без него клиент по
+# IPv6 виден панели как адрес шлюза Docker. Помощник включает его, только если
+# Docker создает такую сеть, а на повторном запуске сам пересоздает сеть.
+say "Checking IPv6 for the container network"
+bash ops/ipv6-net.sh --en || die "could not switch the container network (see above)"
+
 say "Starting the containers"
 # Локальные образы (db и при BUILD=1 панель) без provenance-аттестации: тогда
 # update.sh, пересобирая их из кэша, получает тот же образ и не перезапускает Postgres.

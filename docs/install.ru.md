@@ -109,6 +109,24 @@ control-сервер продолжит работать — ноды это н�
 `127.0.0.1`). Это сделано намеренно: забытая настройка не должна открывать
 админку миру.
 
+**Клиенты по IPv6.** Docker публикует порты Caddy и на IPv6. Если у сети
+контейнеров нет IPv6, соединение по IPv6 принимает docker-proxy на хосте и
+передает его в Caddy от адреса шлюза сети (`172.x.0.1`). Тогда список адресов
+проверяет этот адрес вместо клиента, `private_ranges` в нем пускает любого
+клиента по IPv6, а входы и запросы агентов всех IPv6-клиентов делят один лимит.
+Поэтому `ops/install.sh` и `ops/update.sh` добавляют в `COMPOSE_FILE`
+`compose.ipv6.yml` (IPv6 в сети контейнеров), если Docker умеет создать такую
+сеть: Docker 27 или новее с включенным `ip6tables`, как по умолчанию. При
+переключении существующей установки сеть контейнеров пересоздается: контейнеры
+удаляются и запускаются заново, данные остаются. Если Docker не умеет, сеть
+остается на IPv4, и скрипт об этом предупреждает. Тогда обновите Docker или не
+заводите AAAA-запись для домена панели. Фаервол хоста, который переписывает
+ip6tables после запуска Docker, стирает цепочки Docker, и сеть тоже не
+создается: перезапустите Docker (`sudo systemctl restart docker`) и запустите
+`sudo ops/update.sh` снова. `NODEROOST_IPV6=0` в `.env` оставляет IPv6
+выключенным. Проверка: `docker network inspect <проект>_internal --format
+'{{.EnableIPv6}}'` печатает `true`.
+
 ---
 
 ## Фаервол (по желанию, но стоит)
@@ -305,7 +323,8 @@ git clone https://github.com/mihsergeev/NodeRoost.git /opt/noderoost
 cd /opt/noderoost
 cp .env.example .env
 # заполнить: домены, NODEROOST_ALLOW_IPS, пароли (openssl rand -hex 32),
-# NODEROOST_VERSION, COMPOSE_FILE=compose.yml:compose.tls.yml
+# NODEROOST_VERSION, COMPOSE_FILE=compose.yml:compose.tls.yml:compose.ipv6.yml
+# (без :compose.ipv6.yml на Docker старше 27, см. «Клиенты по IPv6»)
 
 mkdir -p data/headscale/config
 sed -e "s|^server_url:.*|server_url: https://hs.example.com|" \
@@ -343,6 +362,10 @@ control-сервера повторите правила из `deploy/Caddyfile`
 Если прокси пишет заголовки запросов в логи, уберите оттуда `X-Noderoost-Agent`:
 в нем токен агента ноды.
 Для caddy-docker-proxy готовый оверрей уже есть: `compose.caddy.yml`. Сеть прокси обычно общая с другими проектами, поэтому в нее входит только frontend, и он принимает лишь запросы с заголовком `X-Noderoost-Edge`, равным `NODEROOST_EDGE_SECRET` из `.env` (Caddy ставит его по меткам, значение создают `ops/install.sh` и `ops/update.sh`). headscale остается во внутренней сети: домен control-сервера идет через frontend на порт 8081.
+Порты 80 и 443 публикует сам ваш прокси, поэтому пункт про IPv6 выше относится к
+его сетям: создавайте их с `--ipv6` (`docker network create --ipv6
+noderoost-edge`), иначе прокси видит любого клиента по IPv6 с адресом шлюза, и
+`NODEROOST_ALLOW_IPS` проверяет этот адрес.
 
 ---
 
