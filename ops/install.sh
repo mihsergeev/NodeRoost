@@ -53,7 +53,8 @@ Optional:
   --dir PATH             where to install (default /opt/noderoost)
   --version TAG          image version (default: latest release)
   --build                build images from source instead of pulling
-  --ufw                  configure the firewall: allow only SSH, 80, 443, 3478/udp
+  --ufw                  configure the firewall: allow only SSH (the ports sshd
+                         listens on), 80, 443, 3478/udp
   --public-ip ADDRESS    public address for the embedded DERP
                          (detected automatically by default)
 
@@ -137,6 +138,18 @@ done
 if [ -n "$PUBLIC_IP" ]; then
     is_ipv4 "$PUBLIC_IP" || is_ipv6 "$PUBLIC_IP" || die "--public-ip is not an IP address: $PUBLIC_IP"
 fi
+# Каталог уходит в sed (помощники, systemd-юниты) и в пути юнитов, версия - в
+# .env и в тег образа. Символы | & \ и перевод строки ломали замену, пробел -
+# пути в юнитах systemd. Только абсолютный путь из обычных символов.
+DIR="${DIR%/}"
+[[ "$DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "/$DIR/" != */../* ]] \
+    || die "--dir must be an absolute path of letters, digits and . _ - / (got: ${DIR:-empty})"
+# Тег образа: формат тега Docker, ведущее «v» от имени тега git снимаем.
+is_version() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; }
+if [ -n "$VERSION" ]; then
+    VERSION="${VERSION#v}"
+    is_version "$VERSION" || die "--version is not a release tag: $VERSION"
+fi
 
 # ── 1. Docker ─────────────────────────────────────────────────────────────
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
@@ -186,6 +199,7 @@ if [ -z "$VERSION" ]; then
     VERSION="$(git tag -l 'v[0-9]*' | sed 's/^v//' | sort -V | tail -1)"
     [ -n "$VERSION" ] || VERSION="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env.example | head -1)"
     [ -n "$VERSION" ] || { VERSION="0.0.0-local"; BUILD=1; warn "no version found - building from source"; }
+    is_version "$VERSION" || die "unexpected release tag in the repository: $VERSION"
 fi
 
 # Работаем с ТЕГА релиза, а не с вершины main: на main лежат коммиты
@@ -212,7 +226,9 @@ if [ -z "$PUBLIC_IP" ]; then
         warn "api.ipify.org returned something that is not an IPv4 address - ignoring it"
         PUBLIC_IP=""
     fi
-    [ -n "$PUBLIC_IP" ] || PUBLIC_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p')"
+    # || true внутри: без маршрута ip завершается ошибкой, и под pipefail само
+    # присваивание обрывало скрипт молча, без подсказки про --public-ip ниже.
+    [ -n "$PUBLIC_IP" ] || PUBLIC_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' || true)"
 fi
 [ -n "$PUBLIC_IP" ] || die "could not detect the public IP, pass --public-ip"
 is_ipv4 "$PUBLIC_IP" || is_ipv6 "$PUBLIC_IP" || die "could not detect the public IP, pass --public-ip"
@@ -264,6 +280,15 @@ EOF
     ok ".env written"
 fi
 
+# Пропуск от caddy-docker-proxy попадает в регулярку nginx фронта: символы вроде
+# . + * ( | ослабили бы проверку или не дали nginx стартовать. В уже
+# существующем .env его могли вписать руками - проверяем до запуска.
+EDGE_CHECK="$(sed -n 's/^NODEROOST_EDGE_SECRET=//p' .env | tail -1 | tr -d "\r\"' ")"
+if [ -n "$EDGE_CHECK" ] && ! [[ "$EDGE_CHECK" =~ ^[A-Za-z0-9]{32,}$ ]]; then
+    die "NODEROOST_EDGE_SECRET in $DIR/.env must be letters and digits only, at least 32 of them. Replace it with the output of: openssl rand -hex 32"
+fi
+unset EDGE_CHECK
+
 if [ ! -f data/headscale/config/config.yaml ]; then
     say "Preparing the headscale config"
     sed -e "s|^server_url:.*|server_url: https://$HS_DOMAIN|" \
@@ -304,7 +329,8 @@ ops/data-owner.sh >/dev/null || die "could not set the owner of ./data"
 
 if ! grep -q '^NODEROOST_HEADSCALE_API_KEY=.\+' .env; then
     say "Creating a headscale API key for the panel"
-    KEY="$("${COMPOSE[@]}" exec -T headscale headscale apikeys create --expiration 3650d 2>/dev/null </dev/null | tail -1 | tr -d '\r')"
+    # || true: иначе упавший exec под pipefail завершал скрипт молча, без строки ниже.
+    KEY="$("${COMPOSE[@]}" exec -T headscale headscale apikeys create --expiration 3650d 2>/dev/null </dev/null | tail -1 | tr -d '\r' || true)"
     [ -n "$KEY" ] || die "could not create the API key"
     # Ключ уходит в sed и .env: тот же допустимый набор символов, что в restore.sh.
     case "$KEY" in
@@ -331,15 +357,25 @@ ok "the panel is answering"
 say "Installing the host helpers (DNS apply, headscale logs, watchdog)"
 install -d /lib65/noderoost
 sh ops/install-alert-helper.sh
+# Во временный файл рядом и переименование: запись поверх (sed > файл) меняла
+# байты под уже работающим root-скриптом (сторож из cron, hs-apply от systemd).
+put_helper() {  # приемник, затем команда, которая печатает содержимое
+    local dst="$1" tmp
+    shift
+    tmp="$(mktemp "${dst%/*}/.${dst##*/}.XXXXXX")" || return 1
+    if "$@" > "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
 for f in hs-apply.sh hs-logs.sh; do
-    sed "s|^APP_DIR=.*|APP_DIR=$DIR|" "ops/$f" > "/lib65/noderoost/$f"
-    chmod 755 "/lib65/noderoost/$f"
+    put_helper "/lib65/noderoost/$f" sed "s|^APP_DIR=.*|APP_DIR=$DIR|" "ops/$f"
 done
 # Сторож панели: единственный, кто заметит смерть самой панели — она не может
 # сообщить о ней своим же каналом. Путь к установке вписываем: скрипт лежит вне её.
-sed "s|^APP_ROOT=.*|APP_ROOT=\"\${NODEROOST_APP:-$DIR}\"|" \
-    ops/panel-watchdog.sh > /lib65/noderoost/panel-watchdog.sh
-chmod 755 /lib65/noderoost/panel-watchdog.sh
+put_helper /lib65/noderoost/panel-watchdog.sh \
+    sed "s|^APP_ROOT=.*|APP_ROOT=\"\${NODEROOST_APP:-$DIR}\"|" ops/panel-watchdog.sh
 echo '*/5 * * * * root /lib65/noderoost/panel-watchdog.sh' \
     > /etc/cron.d/noderoost-watchdog
 chmod 644 /etc/cron.d/noderoost-watchdog
@@ -347,9 +383,8 @@ chmod 644 /etc/cron.d/noderoost-watchdog
 # Раньше скрипт надо было ставить и прописывать в cron руками по комментарию
 # в его же шапке, и после переустановки выгрузка тихо пропадала.
 if [ -r /lib65/noderoost/offsite.env ]; then
-    sed "s|^APP_ROOT=.*|APP_ROOT=\"\${NODEROOST_APP:-$DIR}\"|" \
-        ops/backup-offsite.sh > /lib65/noderoost/backup-offsite.sh
-    chmod 755 /lib65/noderoost/backup-offsite.sh
+    put_helper /lib65/noderoost/backup-offsite.sh \
+        sed "s|^APP_ROOT=.*|APP_ROOT=\"\${NODEROOST_APP:-$DIR}\"|" ops/backup-offsite.sh
     if [ ! -f /etc/cron.d/noderoost-offsite ]; then
         echo '30 3 * * * root /lib65/noderoost/backup-offsite.sh' \
             > /etc/cron.d/noderoost-offsite
@@ -367,24 +402,56 @@ systemctl enable --now noderoost-hs-apply.path noderoost-hs-logs.path >/dev/null
 ok "helpers in /lib65/noderoost, systemd is watching for flags, watchdog every 5 min"
 
 # ── 6. Фаервол (по желанию) ───────────────────────────────────────────────
+# Порты SSH. Раньше открывался только профиль OpenSSH (22/tcp): при sshd на
+# другом порту ufw после enable отбрасывал новые SSH-подключения, и сервер
+# оставался доступен только через консоль хостера. Берем порты из конфига sshd
+# и те, на которых он реально слушает (их может быть несколько), плюс сокет
+# systemd (ssh.socket в Ubuntu 22.10+: там слушает systemd, а не sshd).
+ssh_ports() {
+    local sshd
+    sshd="$(command -v sshd 2>/dev/null || true)"
+    [ -n "$sshd" ] || [ ! -x /usr/sbin/sshd ] || sshd=/usr/sbin/sshd
+    {
+        [ -z "$sshd" ] || "$sshd" -T 2>/dev/null </dev/null | awk '/^port /{print $2}' || true
+        ss -Htlnp 2>/dev/null </dev/null | awk '/"sshd"/ {n = split($4, a, ":"); print a[n]}' || true
+        # только активный сокет: неактивный юнит показывает 22 по умолчанию
+        if systemctl is-active --quiet ssh.socket 2>/dev/null </dev/null; then
+            systemctl show -p Listen ssh.socket 2>/dev/null </dev/null \
+                | sed -n 's/^Listen=//p' | tr ' ' '\n' | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' || true
+        fi
+    } | awk '/^[0-9]+$/ && $1 >= 1 && $1 <= 65535 && !seen[$1]++'
+}
+
 if [ "$UFW" = 1 ]; then
     say "Configuring ufw"
-    command -v ufw >/dev/null 2>&1 || { apt-get update -qq </dev/null; apt-get install -y -qq ufw </dev/null; }
-    # Существующие правила НЕ сбрасываем: на сервере может быть уже что-то нужное.
-    ufw default deny incoming >/dev/null
-    ufw default allow outgoing >/dev/null
-    ufw allow OpenSSH >/dev/null 2>&1 || ufw allow 22/tcp >/dev/null
-    # Порты, опубликованные Docker, идут через FORWARD — нужен именно route allow,
-    # обычного allow мало.
-    ufw route allow 80/tcp  >/dev/null
-    ufw route allow 443/tcp >/dev/null
-    ufw route allow 3478/udp >/dev/null
-    ufw --force enable >/dev/null
-    ok "allowed SSH, 80, 443 and 3478/udp (STUN for the embedded DERP)"
+    SSH_PORTS="$(ssh_ports || true)"
+    if [ -z "$SSH_PORTS" ]; then
+        # Включать фаервол, не зная порта SSH, значит рисковать доступом к серверу.
+        warn "could not find the port sshd listens on - ufw left untouched"
+        warn "open SSH and the panel by hand: ufw allow <ssh port>/tcp; ufw route allow 80/tcp;"
+        warn "ufw route allow 443/tcp; ufw route allow 3478/udp; ufw default deny incoming; ufw enable"
+    else
+        command -v ufw >/dev/null 2>&1 || { apt-get update -qq </dev/null; apt-get install -y -qq ufw </dev/null; }
+        # Существующие правила НЕ сбрасываем: на сервере может быть уже что-то нужное.
+        # SSH разрешаем раньше запрета по умолчанию: на включенном ufw между ними
+        # не должно быть момента, когда SSH закрыт.
+        for p in $SSH_PORTS; do
+            ufw allow "$p/tcp" >/dev/null
+        done
+        ufw default deny incoming >/dev/null
+        ufw default allow outgoing >/dev/null
+        # Порты, опубликованные Docker, идут через FORWARD — нужен именно route allow,
+        # обычного allow мало.
+        ufw route allow 80/tcp  >/dev/null
+        ufw route allow 443/tcp >/dev/null
+        ufw route allow 3478/udp >/dev/null
+        ufw --force enable >/dev/null
+        ok "allowed SSH ($(echo $SSH_PORTS | tr ' ' ',')/tcp), 80, 443 and 3478/udp (STUN for the embedded DERP)"
+    fi
 fi
 
-ADMIN_USER="$(grep '^NODEROOST_ADMIN_USER=' .env | cut -d= -f2-)"
-ADMIN_PASS="$(grep '^NODEROOST_ADMIN_PASSWORD=' .env | cut -d= -f2-)"
+ADMIN_USER="$(grep '^NODEROOST_ADMIN_USER=' .env | cut -d= -f2- || true)"
+ADMIN_PASS="$(grep '^NODEROOST_ADMIN_PASSWORD=' .env | cut -d= -f2- || true)"
 cat <<EOF
 
   NodeRoost is installed.

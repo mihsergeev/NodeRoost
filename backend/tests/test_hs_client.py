@@ -119,3 +119,12 @@ async def test_timeout_says_it_timed_out(monkeypatch):
     with pytest.raises(HeadscaleError) as e:
         await HeadscaleClient("http://hs:8080", "key", timeout=7).get_nodes()
     assert "не ответил за 7 с" in str(e.value)
+
+
+async def test_json_that_is_not_an_object_is_a_headscale_error(monkeypatch):
+    """Регрессия (аудит 2): список вместо объекта давал AttributeError, коллектор
+    считал headscale живым, и алерт самоконтроля молчал."""
+    _mock_asyncclient(monkeypatch, lambda request: httpx.Response(200, json=[{"id": "1"}]))
+    client = HeadscaleClient("http://headscale:8080", "k")
+    with pytest.raises(HeadscaleError):
+        await client.get_nodes()

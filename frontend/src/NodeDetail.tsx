@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import {
   ApiError,
   expireNode,
@@ -73,11 +73,20 @@ export function NodeDetail({
   // ушли с карточки - удержание снимаем, иначе удаленная нода вернулась бы в список
   useEffect(() => () => onPin?.(null), [onPin])
 
+  // Истекшая сессия - на вход, как в остальных запросах карточки; прочие
+  // ошибки по-прежнему просто прячут блок агента.
+  const handleAgentError = useEffectEvent((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+    else setAgentCfg(null)
+  })
+
   useEffect(() => {
     let alive = true
     getAgent(node.id)
       .then((a) => alive && setAgentCfg(a))
-      .catch(() => alive && setAgentCfg(null))
+      .catch((err) => {
+        if (alive) handleAgentError(err)
+      })
     return () => {
       alive = false
     }
@@ -602,6 +611,7 @@ tailscale set --exit-node=`}</pre>
             setRoutesOpen(false)
             onChanged()
           }}
+          onChanged={onChanged}
           onUnauthorized={onUnauthorized}
         />
       )}

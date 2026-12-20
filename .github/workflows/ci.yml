@@ -30,6 +30,18 @@ jobs:
       # in production: a missing image tag, or an update button that never appears.
       - name: Version in sync, agent release signed
         run: python ops/check-consistency.py
+      # New nodes download this Tailscale build from pkgs.tailscale.com (or the
+      # panel mirror filled from it). A GitHub release can be ahead of the
+      # Linux and Windows packages there, and then every new node fails to join.
+      - name: Default Tailscale version is published for Linux and Windows
+        run: |
+          VER=$(sed -n 's/^ *tailscale_version: str = "\([0-9.]*\)".*/\1/p' backend/app/config.py)
+          test -n "$VER"
+          for f in tailscale_${VER}_amd64.tgz tailscale_${VER}_amd64.tgz.sha256 \
+                   tailscale_${VER}_arm64.tgz tailscale-setup-${VER}-amd64.msi; do
+            curl -fsSIL --retry 3 -o /dev/null "https://pkgs.tailscale.com/stable/$f" \
+              || { echo "::error::$f is not published on pkgs.tailscale.com/stable"; exit 1; }
+          done
 
   # The image runs on Alpine (musl) while the job above tests on glibc: run the
   # suite inside the image too. panel-watchdog.sh is a host script (GNU tools),

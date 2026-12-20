@@ -86,7 +86,9 @@ fail(){
 # restic ставится отдельно; без него скрипт свалился бы невнятной ошибкой sh
 command -v restic >/dev/null 2>&1 || fail "не найден restic - поставьте его (apt install restic)" "не найден restic"
 
-LOG=$(mktemp 2>/dev/null) || LOG="/tmp/noderoost-offsite.$$"
+# Без запасного предсказуемого /tmp/...$$: под root его заранее подложенный
+# симлинк направил бы вывод restic в любой файл хоста.
+LOG=$(mktemp 2>/dev/null) || fail "не удалось создать временный файл (mktemp) - проверьте /tmp" "не удалось создать временный файл"
 trap 'rm -f "$LOG"' EXIT INT TERM
 
 # init, если репозитория ещё нет (append-only rest-server допускает init)

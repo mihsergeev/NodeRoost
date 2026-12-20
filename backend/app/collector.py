@@ -51,6 +51,35 @@ async def _had_nodes(session_factory) -> bool:
     return bool(last)
 
 
+async def _drop_gone_gateways(session: AsyncSession, raw: list[dict]) -> bool:
+    """Шлюз удалили мимо панели (headscale nodes delete): снять ссылки на него.
+
+    Панель снимает их сама, только когда шлюз удаляют в ней. Иначе устройства с
+    принудительным выходом через него держали use_exit на пира, которого нет в
+    сети, и молча оставались без интернета. Шлюз, ожидающий переподключения,
+    не трогаем: его ссылки переведет на новый id claim_pending_meta.
+    """
+    import json
+
+    present = {str(n.get("id", "")) for n in raw}
+    pending_raw = await settings_store.get_raw(session, settings_store.PENDING_META_KEY)
+    pending = json.loads(pending_raw) if pending_raw else {}
+    waiting = {str(v.get("old_id") or "") for v in pending.values() if isinstance(v, dict)}
+    referenced: set[str] = set()
+    for entry in (await settings_store.get_node_meta(session)).values():
+        if not isinstance(entry, dict):
+            continue
+        referenced |= {str(i) for i in (entry.get("exit_via") or [])}
+        if entry.get("force_exit"):
+            referenced.add(str(entry["force_exit"]))
+    gone = sorted(referenced - present - waiting - {""})
+    for gateway_id in gone:
+        log.warning("шлюз выхода %s исчез из headscale - ссылки на него сняты", gateway_id)
+        for nid in await settings_store.drop_gateway(session, gateway_id):
+            await settings_store.set_agent_use_exit(session, nid, "")
+    return bool(gone)
+
+
 async def collect_once(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings
 ) -> int:
@@ -101,6 +130,8 @@ async def collect_once(
 
         # Привязки вступают в силу только после установки тега нового шлюза.
         if await settings_store.claim_pending_meta(session, raw, prepare_gateway):
+            await policy_apply.apply_policy(session, client, settings)
+        if raw and await _drop_gone_gateways(session, raw):
             await policy_apply.apply_policy(session, client, settings)
         meta = await settings_store.get_node_meta(session)
         # Список нод и настройки DNS читаем и публикуем под тем же замком,
@@ -291,9 +322,14 @@ async def _prune(
 async def collector_loop(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings
 ) -> None:
-    if settings.metrics_interval <= 0:
-        log.info("сбор метрик выключен (metrics_interval=0)")
-        return
+    interval = settings.metrics_interval
+    if interval <= 0:
+        # Раньше 0 останавливал цикл целиком: вместе с графиком пропадали алерты о
+        # падении нод, одобрение маршрутов агентов и перенос настроек нод при
+        # переподключении. Снимки метрик нужны и защите от пустого ответа
+        # headscale (_had_nodes), поэтому выключить можно только их хранение.
+        log.warning("metrics_interval=%s: опрос headscale нельзя выключить, интервал 60 с", interval)
+        interval = 60
     while True:
         hs_ok = True
         try:
@@ -311,4 +347,4 @@ async def collector_loop(
                 await alerts.reconcile_selfcheck(session, settings, hs_ok)
         except Exception:  # noqa: BLE001 — самоконтроль не должен ронять цикл
             log.exception("ошибка самоконтроля")
-        await asyncio.sleep(settings.metrics_interval)
+        await asyncio.sleep(interval)

@@ -227,6 +227,37 @@ async def test_no_exit_through_itself_and_no_forced_exit_on_a_gateway(client, mo
     assert again.status_code == 400, again.text
 
 
+async def test_exit_node_and_forced_exit_exclude_each_other(client, monkeypatch):
+    """Регрессия: сервер с принудительным выходом через шлюз можно было сделать
+    exit-нодой в окне маршрутов (и наоборот). tailscale отказывал, агент падал
+    каждую минуту, не применяя и маршруты."""
+    from app.api import agent as api_agent
+
+    hs, headers = await _policy_nodes(client, monkeypatch)
+    monkeypatch.setattr(api_agent, "get_client", lambda _: hs)
+    monkeypatch.setattr(api_agent, "require_hs", lambda _: None)
+    hs.nodes["74"] = {"id": "74", "ipAddresses": ["100.64.0.74"], "tags": ["tag:servers"]}
+    hs.nodes["75"] = {"id": "75", "ipAddresses": ["100.64.0.75"], "tags": ["tag:servers"]}
+    gw = await client.post("/api/nodes/75/meta", headers=headers, json={"exit_gateway": True})
+    assert gw.status_code == 200, gw.text
+
+    forced = await client.post("/api/nodes/74/meta", headers=headers, json={"force_exit": "75"})
+    assert forced.status_code == 200, forced.text
+    refused = await client.put("/api/agent/74", headers=headers, json={"routes": [], "exit_node": True})
+    assert refused.status_code == 400, refused.text
+    unforced = await client.post("/api/nodes/74/meta", headers=headers, json={"force_exit": ""})
+    assert unforced.status_code == 200, unforced.text
+
+    exit_on = await client.put(
+        "/api/agent/74", headers=headers,
+        json={"routes": ["10.9.0.0/24", "10.9.0.0/24"], "exit_node": True},
+    )
+    assert exit_on.status_code == 200, exit_on.text
+    assert exit_on.json()["routes"] == ["10.9.0.0/24"]
+    again = await client.post("/api/nodes/74/meta", headers=headers, json={"force_exit": "75"})
+    assert again.status_code == 400, again.text
+
+
 async def test_gateway_takes_over_a_manual_exit_approval(client, monkeypatch):
     """Регрессия: exit, одобренный вручную до галки шлюза, после снятия галки
     оставался одобренным - коллектор отзывает только одобренное панелью."""

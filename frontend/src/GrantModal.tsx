@@ -176,9 +176,10 @@ export function GrantModal({
               setPortTouched(true)
             }}
           >
+            {/* подписи пресетов - ключи словаря: «любой порт» иначе шел без перевода */}
             {PORT_OPTS.map(([v, label]) => (
               <option key={v} value={v}>
-                {label}
+                {t(label)}
               </option>
             ))}
             <option value="custom">{t('Свой…')}</option>

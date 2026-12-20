@@ -165,6 +165,7 @@ const EN: Record<string, string> = {
   'Через эту ноду ходить только на эти адреса (остальной трафик клиента — напрямую):':
     'Route only these addresses through this node (the rest of the client traffic goes direct):',
   'маршрутов нет': 'no routes',
+  'Новый маршрут: адрес, подсеть или домен': 'New route: address, subnet or domain',
   '+ Маршрут': '+ Route',
   'Нода применит изменения в течение минуты, одобрение произойдёт само.':
     'The node applies changes within a minute; approval happens on its own.',
@@ -225,6 +226,9 @@ const EN: Record<string, string> = {
   'ролей ещё нет — создайте ниже': 'no roles yet — create one below',
   'новая роль, напр. web': 'new role, e.g. web',
   '+ роль': '+ role',
+  'Новая роль': 'New role',
+  'Имя роли: латиница, цифры, точка, дефис и _, начинается с буквы или цифры':
+    'Role name: Latin letters, digits, dot, hyphen and _, starting with a letter or digit',
   'Роль = группа серверов. Доступ выдаётся на роль сразу для всех её серверов.':
     'A role is a group of servers. Grant access to a role for all its servers at once.',
 
@@ -432,7 +436,9 @@ const EN: Record<string, string> = {
   'все устройства': 'all devices',
   'отметить все': 'select all',
   'снять все': 'clear',
-  '{n} нод': '{n} nodes',
+  '{n} нода|{n} ноды|{n} нод': '{n} node|{n} nodes',
+  '{names} + еще {n}': '{names} + {n} more',
+  'еще {n}, уточните поиск': '{n} more, refine the search',
   'сайт (80 и 443)': 'website (80 and 443)',
   'только HTTPS (443)': 'HTTPS only (443)',
   'Чужие релеи': 'Third-party relays',
@@ -561,6 +567,9 @@ const EN: Record<string, string> = {
   'Галочка слева переключает имя между «внутрь сети» и «как снаружи» для всех нод. Имя внутри сети получат и ноды без доступа к указанному серверу. У них адрес перестанет открываться. Первая настройка имен и изменения маршрутов DNS требуют перезапуска headscale.':
     'The checkbox switches a name between internal and external resolution for all nodes. Nodes without access to the target server also receive the internal name and lose access to that address. The first setup and DNS route changes require a headscale restart.',
   'Вести внутрь сети': 'Point inside the network',
+  'Имя внутри сети': 'Name inside the network',
+  'Куда ведет имя': 'Where the name points',
+  'Адрес цели': 'Target address',
   'Сохранить имена? При первой настройке или изменении маршрутов DNS headscale перезапустится. На это время регистрация нод приостановится.':
     'Save these names? On first setup or when DNS routes change, headscale will restart. Node registration pauses during the restart.',
   'адрес вручную': 'address by hand',
@@ -607,8 +616,8 @@ const EN: Record<string, string> = {
   'Linux и macOS': 'Linux and macOS',
   'Скрипт печатает отпечаток поставленного сертификата — сверьте с тем, что выше. Android и iOS скриптом не научить: скачайте сертификат кнопкой, перенесите на устройство и включите полное доверие в настройках.':
     'The script prints the fingerprint of what it installed — compare it with the one above. Android and iOS cannot be scripted: download the certificate with the button, move it to the device and switch on full trust in settings.',
-  'любые внутренние имена, кроме {n} публичных доменов':
-    'any internal name except {n} public domains',
+  'любые внутренние имена, кроме {n} публичного домена|любые внутренние имена, кроме {n} публичных доменов|любые внутренние имена, кроме {n} публичных доменов':
+    'any internal name except {n} public domain|any internal name except {n} public domains',
   'только {zones} (CA старого образца)': 'only {zones} (CA of the older kind)',
   'что угодно (ограничений нет)': 'anything (no constraints)',
   'Не дойдут до цели, если берут DNS из меша (нет правила доступа): {nodes}. Выдайте им доступ в «Доступах» или выключите им DNS из меша — иначе имя заменит им внешний адрес на недоступный.':
@@ -646,7 +655,8 @@ const EN: Record<string, string> = {
   'нода не найдена': 'node not found',
   'Добавить имя': 'Add a name',
   'Сеть меша (IP-диапазон)': 'Mesh network (IP range)',
-  'получится: {n} адресов ({from} – {to})': 'result: {n} addresses ({from} – {to})',
+  'получится: {n} адрес ({from} – {to})|получится: {n} адреса ({from} – {to})|получится: {n} адресов ({from} – {to})':
+    'result: {n} address ({from} – {to})|result: {n} addresses ({from} – {to})',
   'Примеры:': 'Examples:',
 
   // --- переподключение ноды ---
@@ -678,8 +688,10 @@ const EN: Record<string, string> = {
   'Загрузка…': 'Downloading…',
   'Enroll-скрипты качают клиент с нашего сервера (hs-домен /pkgs), фолбэк — официальный pkgs.tailscale.com. Скачайте текущую версию в мирор, чтобы не зависеть от tailscale.com.':
     'Enroll scripts fetch the client from our server (hs domain /pkgs), falling back to the official pkgs.tailscale.com. Download the current version into the mirror to avoid depending on tailscale.com.',
-  'Мирор обновлён: {n} файлов': 'Mirror updated: {n} files',
+  'Мирор обновлён: {n} файл|Мирор обновлён: {n} файла|Мирор обновлён: {n} файлов':
+    'Mirror updated: {n} file|Mirror updated: {n} files',
   'Не скачались: {n}': 'Failed to download: {n}',
+  'Не удалось получить статус мирора: {error}': 'Could not get the mirror status: {error}',
   'нет': 'missing',
   'IPv4-диапазон (внутри 100.64.0.0/10)': 'IPv4 range (within 100.64.0.0/10)',
   'Распределение адресов': 'Address allocation',
@@ -722,6 +734,7 @@ const EN: Record<string, string> = {
   'выключено': 'disabled',
   'ч': 'h',
   'Хранить копий': 'Keep copies',
+  'Хранить копий: целое число от 1 до 365': 'Copies to keep: a whole number from 1 to 365',
   'Копии на сервере': 'Copies on the server',
   'Копий пока нет.': 'No copies yet.',
   'Файл': 'File',
@@ -738,8 +751,8 @@ const EN: Record<string, string> = {
   'использован': 'used',
 
   // --- 2FA ---
-  'Не спрашивать код на этом устройстве {days} дней':
-    'Do not ask for a code on this device for {days} days',
+  'Не спрашивать код на этом устройстве {days} день|Не спрашивать код на этом устройстве {days} дня|Не спрашивать код на этом устройстве {days} дней':
+    'Do not ask for a code on this device for {days} day|Do not ask for a code on this device for {days} days',
   'Запомненные устройства': 'Remembered devices',
   'Забыть все': 'Forget all',
   'Забыть': 'Forget',
@@ -751,6 +764,9 @@ const EN: Record<string, string> = {
     'A remembered device is not asked for the code; the password always is. Signing in from someone else\'s machine still needs the code.',
   'Код 2FA будут спрашивать на всех устройствах, включая это. Продолжить?':
     'The 2FA code will be asked on every device, including this one. Continue?',
+  'Число дней - целое от 0 до 365': 'Days must be a whole number from 0 to 365',
+  'С нулем код 2FA будут спрашивать всегда, а запомненные устройства, включая это, забудутся. Продолжить?':
+    'With zero the 2FA code will always be asked, and remembered devices, including this one, will be forgotten. Continue?',
   'Пока ни одного - отметьте галку при следующем входе.':
     'None yet - tick the box next time you sign in.',
   'Двухфакторная аутентификация': 'Two-factor authentication',
@@ -810,6 +826,38 @@ const I18nContext = createContext<Ctx>({
   t: (s) => s,
 })
 
+// Множественное число. Ключ - формы через «|» в порядке one|few|many для
+// русского («{n} нода|{n} ноды|{n} нод»), перевод - one|other для английского
+// («{n} node|{n} nodes»). Форму выбирает Intl.PluralRules по числу: параметр
+// count, а если его нет - n (count нужен, когда n передают уже отформатированной
+// строкой, например с разрядами). t() делает выбор сама, поэтому такие ключи
+// видит и проверка check-i18n, как обычные t('…').
+const PLURAL_RULES: Record<Lang, Intl.PluralRules> = {
+  ru: new Intl.PluralRules('ru'),
+  en: new Intl.PluralRules('en'),
+}
+const PLURAL_ORDER: Record<Lang, string[]> = {
+  ru: ['one', 'few', 'many'],
+  en: ['one', 'other'],
+}
+
+function pickPlural(lang: Lang, n: number, forms: string): string {
+  const list = forms.split('|')
+  if (list.length < 2) return forms
+  const cat = PLURAL_RULES[lang].select(n)
+  let i = PLURAL_ORDER[lang].indexOf(cat)
+  // в русском «other» бывает только у дробных (1,5 ноды) - ближе всего форма few
+  if (i < 0 && lang === 'ru' && cat === 'other') i = 1
+  return list[Math.min(i < 0 ? list.length - 1 : i, list.length - 1)]
+}
+
+function pluralCount(params?: Record<string, string | number>): number | null {
+  if (!params) return null
+  if (typeof params.count === 'number') return params.count
+  if (typeof params.n === 'number') return params.n
+  return null
+}
+
 function fill(s: string, params?: Record<string, string | number>): string {
   if (!params) return s
   return s.replace(/\{(\w+)\}/g, (_, k) =>
@@ -832,8 +880,14 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     document.documentElement.lang = lang
   }, [lang])
   const t = useCallback(
-    (s: string, params?: Record<string, string | number>) =>
-      fill(lang === 'en' ? EN[s] ?? s : s, params),
+    (s: string, params?: Record<string, string | number>) => {
+      const tr = lang === 'en' ? EN[s] : undefined
+      let text = tr ?? s
+      const count = text.includes('|') ? pluralCount(params) : null
+      // нет перевода - формы русские, и выбирать их надо по русским правилам
+      if (count !== null) text = pickPlural(tr !== undefined ? 'en' : 'ru', count, text)
+      return fill(text, params)
+    },
     [lang],
   )
   return (

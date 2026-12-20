@@ -27,6 +27,9 @@ type MetaPatch = Partial<Pick<Node,
 >>
 
 const bare = (t: string) => t.replace(/^tag:/, '')
+// Те же правила, что у бэкенда (_ROLE_RE в api/nodes.py): регистр он приводит
+// к нижнему, точку и подчеркивание принимает.
+const ROLE_RE = /^[a-z0-9][a-z0-9._-]*$/
 
 export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }: Props) {
   const { t } = useI18n()
@@ -53,6 +56,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
   const [subgroup, setSubgroup] = useState(node.subgroup ?? '')
   const [roles, setRoles] = useState<Set<string>>(() => new Set(node.forced_tags.map(bare)))
   const [newRole, setNewRole] = useState('')
+  const [roleErr, setRoleErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [partial, setPartial] = useState(false)
@@ -132,12 +136,18 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
     })
   }
 
+  // Раньше кнопка молча игнорировала имя с точкой или подчеркиванием, хотя
+  // бэкенд такие принимает, а про неподходящее имя ничего не говорила.
   function addRole() {
-    const r = bare(newRole.trim())
-    if (r && /^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(r)) {
-      setRoles((prev) => new Set(prev).add(r))
-      setNewRole('')
+    const r = bare(newRole.trim()).toLowerCase()
+    if (!r) return
+    if (!ROLE_RE.test(r)) {
+      setRoleErr(t('Имя роли: латиница, цифры, точка, дефис и _, начинается с буквы или цифры'))
+      return
     }
+    setRoleErr(null)
+    setRoles((prev) => new Set(prev).add(r))
+    setNewRole('')
   }
 
   const suggestion = suggestNodeName(name)
@@ -500,7 +510,12 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
           <div className="role-add">
             <input
               value={newRole}
-              onChange={(e) => setNewRole(e.target.value)}
+              aria-label={t('Новая роль')}
+              aria-invalid={roleErr ? true : undefined}
+              onChange={(e) => {
+                setNewRole(e.target.value)
+                setRoleErr(null)
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault()
@@ -513,6 +528,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
               {t('+ роль')}
             </button>
           </div>
+          {roleErr && <span className="form-error small">{roleErr}</span>}
           <span className="muted small">
             {t('Роль = группа серверов. Доступ выдаётся на роль сразу для всех её серверов.')}
           </span>

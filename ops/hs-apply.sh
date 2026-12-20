@@ -66,7 +66,22 @@ for d in "$APP_DIR/data/headscale" "$APP_DIR/data/headscale/config" \
     fi
 done
 REVISION=$(timeout 10 sha256sum "$CONFIG")
-docker compose run --rm --no-deps --pull never headscale configtest
+# Проверка конфига - с таймаутом. Файл, на который ссылается конфиг (имена
+# внутри сети, политика), лежит там, куда пишет бэкенд: FIFO вместо него
+# повесил бы configtest, а с ним и этот замок (restore.sh ждет его же).
+# timeout убивает только клиент compose, сам контейнер остался бы висеть -
+# поэтому имя задаем явно и удаляем контейнер сами.
+CT_NAME="noderoost-hs-configtest-$$"
+CT_RC=0
+timeout -k 10 120 docker compose run --rm --no-deps --pull never --name "$CT_NAME" \
+    headscale configtest || CT_RC=$?
+if [ "$CT_RC" != 0 ]; then
+    docker rm -f "$CT_NAME" >/dev/null 2>&1 || true
+    if [ "$CT_RC" = 124 ] || [ "$CT_RC" = 137 ]; then
+        echo "hs-apply: проверка конфига headscale не уложилась в 120 с - перезапуск отменен" >&2
+    fi
+    exit "$CT_RC"
+fi
 [ "$REVISION" = "$(timeout 10 sha256sum "$CONFIG")" ] || exit 0
 
 # docker compose сам подхватывает ./.env (COMPOSE_FILE=compose.yml:compose.caddy.yml)

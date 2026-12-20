@@ -77,9 +77,15 @@ class HeadscaleClient:
         if not resp.content:
             return {}
         try:
-            return resp.json()
+            data = resp.json()
         except ValueError as exc:
             raise HeadscaleError(f"headscale вернул не-JSON: {exc}") from exc
+        # Список или строка вместо объекта (прокси, смена схемы) иначе падали бы
+        # AttributeError на .get(): коллектор считал headscale живым, и алерт
+        # самоконтроля молчал.
+        if not isinstance(data, dict):
+            raise HeadscaleError("headscale вернул JSON не-объект")
+        return data
 
     async def _get(self, path: str) -> dict:
         return await self._request("GET", path)

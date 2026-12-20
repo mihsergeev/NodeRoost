@@ -122,8 +122,9 @@ export function LoginPage({ onLogin }: Props) {
               onChange={(e) => setRemember(e.target.checked)}
             />
             <span>
-              {t('Не спрашивать код на этом устройстве {days} дней', {
+              {t('Не спрашивать код на этом устройстве {days} день|Не спрашивать код на этом устройстве {days} дня|Не спрашивать код на этом устройстве {days} дней', {
                 days: trustDays,
+                count: trustDays,
               })}
             </span>
           </label>

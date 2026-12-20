@@ -249,17 +249,37 @@ async def login(
             if not body.otp:
                 attempt.release()
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "2fa_required")
+            # Счетчик кодов на учетную запись, а не только на источник: тот, кто
+            # уже знает пароль, перебирал бы код с каждой /64 своего префикса.
+            code_attempt = ratelimit.reserve(f"2fa:{user.username}")
+            if code_attempt is None:
+                attempt.release()
+                if ratelimit.note_blocked(f"2fa:{user.username}"):
+                    await audit.record(session, user.username, "login_blocked", key, "2fa-limited")
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "Слишком много неверных кодов 2FA — подождите несколько минут",
+                )
             # отвергаем неверный код И уже использованный (защита от replay)
             try:
                 code_ok = await _consume_totp(session, user, body.otp)
             except BaseException:
                 attempt.release()
+                code_attempt.release()
                 raise
             if not code_ok:
                 await _failed_attempt(
                     session, settings, attempt, key, body.username, "login_2fa_fail"
                 )
+                if code_attempt.locks:
+                    await alerts.security_alert(
+                        session, settings,
+                        f"🚨 NodeRoost: {ratelimit.MAX_FAILURES} неверных кодов 2FA для "
+                        f"{user.username} с разных адресов — ввод кода временно "
+                        "заблокирован. Пароль этой учетной записи известен постороннему: смените его.",
+                    )
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "2fa_invalid")
+            code_attempt.release()
     # Просьбу запомнить устройство выполняем только после пройденной 2FA: иначе
     # доверие выдавалось бы тем же знанием пароля, которое оно и подстраховывает.
     if user.totp_enabled and not trusted:

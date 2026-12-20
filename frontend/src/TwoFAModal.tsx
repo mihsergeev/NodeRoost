@@ -39,9 +39,17 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
   const [daysInput, setDaysInput] = useState('')
   const [devBusy, setDevBusy] = useState(false)
 
-  const handleLoadError = useEffectEvent((err: unknown) => {
+  // Истекшая сессия - выход на вход, а не ошибка в окне. Неверный пароль или
+  // код бэкенд отдает 400, так что 401 здесь значит только сессию.
+  function fail(err: unknown, fallback = t('Ошибка')) {
     if (err instanceof ApiError && err.status === 401) onUnauthorized()
-    else setError(err instanceof Error ? err.message : t('Ошибка'))
+    else setError(err instanceof Error ? err.message : fallback)
+  }
+
+  const handleLoadError = useEffectEvent((err: unknown) => fail(err))
+  const handleTrustedError = useEffectEvent((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+    else setTrusted(null)
   })
 
   useEffect(() => {
@@ -63,19 +71,38 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
         setTrusted(d)
         setDaysInput(String(d.trust_days))
       })
-      .catch(() => setTrusted(null))
+      .catch((err) => handleTrustedError(err))
   }, [enabled])
 
+  // Пустое поле - не значение: Number('') дает 0, и «Сохранить» молча
+  // выключал запоминание и забывал все устройства. Пустое не сохраняем, число
+  // вне 0..365 или дробное - показываем ошибку, 0 - только после подтверждения.
+  const daysText = daysInput.trim()
+  const daysValue = Number(daysText)
+  const daysValid =
+    daysText !== '' && Number.isInteger(daysValue) && daysValue >= 0 && daysValue <= 365
+  const daysError = daysText !== '' && !daysValid ? t('Число дней - целое от 0 до 365') : null
+
   async function applyDays() {
-    const days = Number(daysInput)
-    if (!Number.isInteger(days) || days < 0 || days > 365) return
+    if (!daysValid) return
+    const days = daysValue
+    if (
+      days === 0 &&
+      trusted &&
+      trusted.devices.length > 0 &&
+      !window.confirm(
+        t('С нулем код 2FA будут спрашивать всегда, а запомненные устройства, включая это, забудутся. Продолжить?'),
+      )
+    ) {
+      return
+    }
     setDevBusy(true)
     try {
       const d = await setTrustDays(days)
       setTrusted(d)
       setDaysInput(String(d.trust_days))
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('Ошибка'))
+      fail(err)
     } finally {
       setDevBusy(false)
     }
@@ -87,7 +114,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
       await forgetDevice(id)
       setTrusted(await getTrustedDevices())
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('Ошибка'))
+      fail(err)
     } finally {
       setDevBusy(false)
     }
@@ -102,7 +129,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
       await forgetAllDevices()
       setTrusted(await getTrustedDevices())
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('Ошибка'))
+      fail(err)
     } finally {
       setDevBusy(false)
     }
@@ -129,7 +156,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
       setSetup(await setup2FA(password))
       setOtp('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('Ошибка'))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -145,7 +172,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
       setOtp('')
       setPassword('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('Неверный код'))
+      fail(err, t('Неверный код'))
     } finally {
       setBusy(false)
     }
@@ -160,7 +187,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
       setOtp('')
       setPassword('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('Неверный код'))
+      fail(err, t('Неверный код'))
     } finally {
       setBusy(false)
     }
@@ -209,15 +236,19 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
                     min={0}
                     max={365}
                     value={daysInput}
+                    aria-invalid={daysError ? true : undefined}
                     onChange={(e) => setDaysInput(e.target.value)}
                   />
                   <button
                     onClick={applyDays}
-                    disabled={devBusy || daysInput === String(trusted?.trust_days ?? '')}
+                    disabled={
+                      devBusy || !daysValid || daysText === String(trusted?.trust_days ?? '')
+                    }
                   >
                     {t('Сохранить')}
                   </button>
                 </div>
+                {daysError && <span className="form-error small">{daysError}</span>}
               </label>
               {trusted && trusted.devices.length > 0 ? (
                 <ul className="trusted-list">

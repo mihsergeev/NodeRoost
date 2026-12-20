@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     # Версия панели. Двигается вместе с pyproject.toml, frontend/package.json
     # и NODEROOST_VERSION в .env.example (последний задаёт теги образов) —
     # иначе панель показывает не ту версию, что установлена.
-    version: str = "0.27.0"
+    version: str = "0.28.0"
     debug: bool = False
 
     db_url: str = "sqlite+aiosqlite:///./data/panel.db"
@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     # пиновая версия официального клиента Tailscale в скриптах подключения,
     # срок жизни одноразового ключа подключения (минуты).
     default_user: str = "default"
-    tailscale_version: str = "1.106.7"
+    tailscale_version: str = "1.106.6"
     enroll_key_ttl_minutes: int = 60
 
     # Внешний IP панели — для информации/скриптов
@@ -63,7 +63,9 @@ class Settings(BaseSettings):
     # так не будят. 0 = сразу, как раньше. Значение из панели важнее этого.
     alert_down_delay_minutes: int = 0
 
-    # Сбор метрик: интервал опроса headscale (сек, 0 = выключить), хранение (дни)
+    # Опрос headscale (сек) и хранение снимков метрик (дни). Тот же цикл шлет
+    # алерты, одобряет маршруты и чинит ACL, поэтому 0 его не выключает, а
+    # означает минуту, как по умолчанию.
     metrics_interval: int = 60
     metrics_retention_days: int = 90
     # За сколько дней до истечения ключа ноды слать предупреждение (0 = выключить)

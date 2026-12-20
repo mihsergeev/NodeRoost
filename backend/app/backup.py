@@ -12,6 +12,7 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import sys
 import tarfile
 import tempfile
 import time
@@ -300,3 +301,48 @@ async def write_backup(
         archive = await build_archive(session, settings)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     return await asyncio.to_thread(_publish_backup, d, archive, stamp, keep)
+
+
+# Строка, по которой ops/update.sh узнает путь к архиву. У версий без этой точки
+# входа `python -m app.backup` молча выходит с кодом 0, и по отсутствию строки
+# скрипт отличает «команды нет» от «бэкап упал».
+CLI_MARKER = "NODEROOST_BACKUP="
+
+
+async def _run_cli() -> int:
+    # Импорт здесь: модуль импортируют API и автобэкап, им это не нужно.
+    from app import settings_store
+    from app.config import get_settings
+    from app.db import create_engine_and_factory
+
+    settings = get_settings()
+    engine, session_factory = create_engine_and_factory(settings.db_url)
+    try:
+        # Ротация как у автобэкапа: тот же keep из настроек панели, иначе
+        # бэкап перед обновлением удалил бы больше архивов, чем админ оставил.
+        async with session_factory() as session:
+            cfg = await settings_store.get_backup_config(session, settings)
+        path, size, problems = await write_backup(session_factory, settings, cfg["keep"])
+    finally:
+        await engine.dispose()
+    if problems:
+        print("бэкап не сохранен, self-тест НЕ пройден: " + "; ".join(problems), file=sys.stderr)
+        return 1
+    print(f"{CLI_MARKER}{path}")
+    print(f"бэкап записан ({size} байт), self-тест пройден", file=sys.stderr)
+    return 0
+
+
+def main() -> int:
+    """Разовый бэкап тем же кодом, что автобэкап: `python -m app.backup`.
+
+    Код выхода 0 - архив записан и перечитан; иначе 1 и причина в stderr."""
+    try:
+        return asyncio.run(_run_cli())
+    except Exception as exc:  # noqa: BLE001 - причину печатаем, код выхода ненулевой
+        print(f"бэкап не создан: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

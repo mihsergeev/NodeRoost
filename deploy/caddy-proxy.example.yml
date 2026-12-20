@@ -3,7 +3,10 @@
 # контейнер работает сейчас; добавлена только вторая ingress-сеть.
 services:
   caddy:
-    image: lucaslorentz/caddy-docker-proxy:2.13.1
+    # Закреплен дайджестом (multi-arch index): тег на Docker Hub можно
+    # перезаписать. Внутри Caddy 2.11.4. Вышла новая версия caddy-docker-proxy
+    # (или Caddy с исправлениями безопасности) - обновите тег и дайджест.
+    image: lucaslorentz/caddy-docker-proxy:2.13.1@sha256:4c14f2ddb9c259903c464ac0423c936b10757bda7c57f8eb34b93efa903c8b8d
     restart: always
     environment:
       # Прокси видит контейнеры ТОЛЬКО в перечисленных сетях. Отдельная сеть под

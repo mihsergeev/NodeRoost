@@ -474,11 +474,14 @@ _CA_BLOCKS = {
 
 def ca_block(os_name: str, ca_pem: str) -> str:
     """Кусок скрипта, ставящий корень панели в доверенные (пусто — если корня нет)."""
+    from app.ca import canonical_pem
+
+    # Сырую строку из БД в heredoc не вставляем: только пересобранный PEM, в
+    # котором не может оказаться ни маркера конца heredoc, ни строки '@.
+    ca_pem = canonical_pem(ca_pem)
     if not ca_pem:
         return ""
     tpl = _CA_BLOCKS.get(os_name, _CA_LINUX)
-    if not ca_pem.endswith("\n"):
-        ca_pem += "\n"
     return tpl.replace("@@CAPEM@@", ca_pem)
 
 

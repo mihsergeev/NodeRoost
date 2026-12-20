@@ -7,4 +7,9 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
+# Oneshot без предела ждал бы вечно: подвисший запуск держал бы замок
+# /run/noderoost-hs-apply.lock, и с ним restore.sh. Сам скрипт укладывается
+# в ~5 минут даже в худшем случае (пауза, configtest 120 с, перезапуск,
+# 12 проверок здоровья), предел - с запасом.
+TimeoutStartSec=10min
 ExecStart=/lib65/noderoost/hs-apply.sh

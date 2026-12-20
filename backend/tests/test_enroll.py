@@ -251,7 +251,10 @@ def test_join_script_installs_the_root():
     а «сразу и без проблем» — это чтобы имя открылось с первой минуты."""
     from app import enroll as e
 
-    pem = "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n"
+    from app import ca
+
+    # настоящий корень: в скрипт идет только пересобранный из DER сертификат
+    pem = ca.build_root("NodeRoost internal CA", 1)[1]
     lin = e.build_script("linux", Settings(), "KEY", "n1", ca_pem=pem)
     assert "update-ca-certificates" in lin and pem in lin
     win = e.build_script("windows", Settings(), "KEY", "n1", ca_pem=pem)
@@ -294,7 +297,10 @@ def test_old_roots_are_replaced_not_stacked():
     копились бы мёртвые «NodeRoost internal CA», которым машина всё ещё верит."""
     from app import enroll as e
 
-    pem = "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n"
+    from app import ca
+
+    # настоящий корень: в скрипт идет только пересобранный из DER сертификат
+    pem = ca.build_root("NodeRoost internal CA", 1)[1]
     win = e.build_script("windows", _S, "KEY", "n1", ca_pem=pem)
     assert "NodeRoost internal CA" in win and "Remove-Item" in win
     mac = e.build_script("macos", _S, "KEY", "n1", ca_pem=pem)

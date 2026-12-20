@@ -120,6 +120,11 @@ async def backup_loop(session_factory, settings: Settings) -> None:
                 await _report(session_factory, settings, False, msg)
 
             last_attempt = loop.time()
+            if not ok:
+                # Неудачу повторяем через час, а не через полный интервал: при
+                # суточном расписании место освободили утром, а архив появился бы
+                # только завтра. Алерт уходит только на смене состояния.
+                last_attempt -= max(0, interval * 3600 - 3600)
         except Exception:  # noqa: BLE001
             log.exception("ошибка цикла автобэкапа")
             await _wait_for_config(3600)

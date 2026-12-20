@@ -71,6 +71,17 @@ if ! grep -q '^NODEROOST_EDGE_SECRET=..*' .env; then
     unset EDGE_SECRET
     echo ">> в .env добавлен NODEROOST_EDGE_SECRET (пропуск от caddy-docker-proxy)"
 fi
+# Секрет попадает в регулярку nginx фронта (map в frontend/nginx.conf): символ
+# вроде . + * ( | ослабил бы проверку пропуска или не дал nginx стартовать.
+# Значение, вписанное руками, проверяем до любых изменений.
+EDGE_CHECK="$(sed -n 's/^NODEROOST_EDGE_SECRET=//p' .env | tail -1 | tr -d "\r\"' ")"
+if [ -n "$EDGE_CHECK" ] && ! [[ "$EDGE_CHECK" =~ ^[A-Za-z0-9]{32,}$ ]]; then
+    echo "NODEROOST_EDGE_SECRET в .env неверного формата: нужны только буквы и цифры, не короче 32." >&2
+    echo "Удалите строку NODEROOST_EDGE_SECRET из $APP/.env и запустите обновление снова -" >&2
+    echo "скрипт создаст новый секрет (или впишите результат: openssl rand -hex 32)." >&2
+    exit 1
+fi
+unset EDGE_CHECK
 
 NEW="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env.example | head -1)"
 CUR="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env | head -1)"
@@ -82,6 +93,28 @@ else
     echo ">> версия та же ($CUR) — обновляю на месте"
 fi
 
+# Образ headscale, закрепленный в .env, обновление не трогает: оно переносит
+# только NODEROOST_VERSION. Строка из старого .env.example (cp .env.example .env)
+# навсегда оставляла установку на прежнем headscale. Только предупреждаем:
+# менять версию headscale (его миграции назад не откатываются) решает админ.
+HS_DEFAULT="$(sed -n 's/.*\${NODEROOST_HEADSCALE_IMAGE:-\([^}]*\)}.*/\1/p' compose.yml | head -1)"
+HS_PIN="$(sed -n 's/^NODEROOST_HEADSCALE_IMAGE=//p' .env | tail -1 | tr -d "\r\"' ")"
+if [ -n "$HS_PIN" ] && [ -n "$HS_DEFAULT" ] && [ "$HS_PIN" != "$HS_DEFAULT" ]; then
+    case "$HS_PIN" in
+        headscale/headscale:*|docker.io/headscale/headscale:*)
+            echo "   ! в .env закреплен образ headscale: $HS_PIN" >&2
+            echo "     релиз ставит: $HS_DEFAULT" >&2
+            echo "     Чтобы брать headscale из релиза, удалите строку NODEROOST_HEADSCALE_IMAGE" >&2
+            echo "     из $APP/.env (или впишите новое значение) и запустите обновление снова." >&2
+            ;;
+        *)
+            # Свой образ (local/... из deploy/headscale) ставят сознательно.
+            echo "   headscale из своего образа ($HS_PIN), в релизе: $HS_DEFAULT"
+            ;;
+    esac
+fi
+unset HS_DEFAULT HS_PIN
+
 # Без служебной provenance-аттестации повторная сборка из кэша дает тот же образ:
 # с ней ID менялся при каждом запуске, и compose без нужды перезапускал Postgres.
 # Локальные образы никуда не публикуются, аттестация им не нужна.
@@ -92,7 +125,7 @@ export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 # Тянем только образы панели. Headscale может стоять из локальной сборки
 # (deploy/headscale, NODEROOST_HEADSCALE_IMAGE=local/...), которой в реестре нет:
 # общий pull на ней падал, и скрипт пересобирал backend и frontend на месте поверх
-# релизных образов. Недостающий образ headscale подтянет docker compose up.
+# релизных образов. Недостающие образы headscale и caddy тянет шаг ниже.
 #
 # Собираем на месте ТОЛЬКО если реестр ответил, что такого образа нет. Раньше
 # любой сбой pull (сеть, 429, DNS) молча вел к сборке релизных образов на
@@ -100,8 +133,11 @@ export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 # проверен и подписан в релизе. NODEROOST_UPDATE_BUILD=1 - собрать на месте
 # явно, без реестра.
 echo ">> тяну образы…"
+PULL_ERR=""
+BACKUP_ERR=""
+trap 'rm -f "$PULL_ERR" "$BACKUP_ERR"' EXIT
 PULL_ERR="$(mktemp)"
-trap 'rm -f "$PULL_ERR"' EXIT
+BACKUP_ERR="$(mktemp)"
 if [ "${NODEROOST_UPDATE_BUILD:-0}" = 1 ]; then
     echo "   NODEROOST_UPDATE_BUILD=1 — собираю на месте"
     docker compose build </dev/null
@@ -120,11 +156,72 @@ else
     exit 1
 fi
 
+# Остальные образы новой версии (headscale из релиза, caddy у compose.tls.yml)
+# раньше тянул только up -d - уже после правки .env: сбой реестра оставлял .env
+# на новой версии при старых контейнерах. Тянем их здесь, до правки .env, и только
+# отсутствующие: свой образ headscale (local/...) уже лежит локально, в реестр за
+# ним не ходим. Образы со сборкой (панель, db) готовы выше. Старый docker compose
+# без pull --policy - как раньше, недостающее подтянет up -d.
+if [ "${NODEROOST_UPDATE_BUILD:-0}" != 1 ]; then
+    PULL_HELP="$(docker compose pull --help </dev/null 2>/dev/null || true)"
+    if [[ "$PULL_HELP" == *--policy* && "$PULL_HELP" == *--ignore-buildable* ]]; then
+        if ! docker compose pull --quiet --policy missing --ignore-buildable </dev/null 2>"$PULL_ERR"; then
+            sed 's/^/   /' "$PULL_ERR" >&2
+            echo "Не удалось скачать образы новой версии (headscale, caddy) — обновление остановлено," >&2
+            echo "работающие контейнеры и .env не тронуты. Повторите позже: sudo ops/update.sh" >&2
+            exit 1
+        fi
+    else
+        echo "   docker compose без pull --policy: недостающие образы подтянет запуск стека"
+    fi
+    unset PULL_HELP
+fi
+
 # Каталоги под ./data на установках до 0.20 созданы от root, а бэкенд теперь
 # работает от uid 10001. Без этого шага панель поднимется, но писать бэкапы и
 # править конфиг headscale не сможет - и скажет об этом только в логе.
 echo ">> проверяю владельца каталогов данных…"
 ops/data-owner.sh
+
+# Бэкап перед сменой версии - штатным кодом панели (python -m app.backup), пока
+# работает СТАРЫЙ backend: миграции новой версии назад не откатываются, и без
+# свежего архива откат упирался в автобэкап многочасовой давности. У версий без
+# этой команды `python -m app.backup` молча выходит с 0 и без строки
+# NODEROOST_BACKUP= - тогда только предупреждаем. Упавший бэкап останавливает
+# обновление до правки .env. NODEROOST_UPDATE_SKIP_BACKUP=1 - пропустить явно.
+BACKUP_FILE=""
+if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
+    RUNNING=$'\n'"$(docker compose ps --status running --services </dev/null 2>/dev/null || true)"$'\n'
+    if [ "${NODEROOST_UPDATE_SKIP_BACKUP:-0}" = 1 ]; then
+        echo ">> бэкап перед обновлением пропущен (NODEROOST_UPDATE_SKIP_BACKUP=1)"
+    elif [[ "$RUNNING" != *$'\n'backend$'\n'* ]]; then
+        echo "   ! backend не запущен — бэкап перед обновлением не сделан," >&2
+        echo "     последние архивы автобэкапа: $APP/data/backups" >&2
+    else
+        echo ">> бэкап перед обновлением…"
+        BACKUP_RC=0
+        BACKUP_OUT="$(docker compose exec -T backend python -m app.backup </dev/null 2>"$BACKUP_ERR")" \
+            || BACKUP_RC=$?
+        if [ "$BACKUP_RC" = 0 ] && [[ "$BACKUP_OUT" == *NODEROOST_BACKUP=* ]]; then
+            BACKUP_FILE="$(printf '%s\n' "$BACKUP_OUT" | sed -n 's|^NODEROOST_BACKUP=.*/||p' | tail -1)"
+            case "$BACKUP_FILE" in
+                noderoost-backup-*.tar.gz) ;;
+                *) BACKUP_FILE="" ;;
+            esac
+            echo "   архив: $APP/data/backups/${BACKUP_FILE:-<см. data/backups>}"
+        elif [ "$BACKUP_RC" = 0 ] || grep -q 'No module named .\{0,1\}app\.backup' "$BACKUP_ERR"; then
+            echo "   ! в работающей версии нет команды бэкапа — бэкап перед обновлением не сделан," >&2
+            echo "     последние архивы автобэкапа: $APP/data/backups" >&2
+        else
+            sed 's/^/   /' "$BACKUP_ERR" >&2
+            echo "Бэкап перед обновлением не удался — обновление остановлено, работающие" >&2
+            echo "контейнеры и .env не тронуты. Проверьте место на диске и data/backups." >&2
+            echo "Обновить без бэкапа: sudo env NODEROOST_UPDATE_SKIP_BACKUP=1 ops/update.sh" >&2
+            exit 1
+        fi
+        unset BACKUP_OUT BACKUP_RC
+    fi
+fi
 
 if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
     if grep -q '^NODEROOST_VERSION=' .env; then
@@ -141,19 +238,31 @@ docker compose up -d </dev/null
 # тем, у кого их не было: на установках 0.1.x помощников не существовало, и после
 # обновления панель писала «headscale перезапускается», хотя перезапускать его
 # было некому — правка DNS ложилась в конфиг и не вступала в силу.
+#
+# Скрипт кладем во временный файл рядом и переименовываем: запись поверх
+# (sed > файл) меняла байты под уже работающим root-скриптом (сторож из cron,
+# hs-apply от systemd), и sh дочитывал смесь старой и новой версии.
+put_helper() {  # приемник, затем команда, которая печатает содержимое
+    local dst="$1" tmp
+    shift
+    tmp="$(mktemp "${dst%/*}/.${dst##*/}.XXXXXX")" || return 1
+    if "$@" > "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
 if mkdir -p /lib65/noderoost 2>/dev/null; then
     echo ">> ставлю/обновляю помощники в /lib65/noderoost…"
     sh ops/install-alert-helper.sh
     for f in hs-apply.sh hs-logs.sh; do
-        sed "s|^APP_DIR=.*|APP_DIR=$APP|" "ops/$f" > "/lib65/noderoost/$f"
-        chmod 755 "/lib65/noderoost/$f"
+        put_helper "/lib65/noderoost/$f" sed "s|^APP_DIR=.*|APP_DIR=$APP|" "ops/$f"
     done
     # Сторож ставим и тем, у кого его ещё не было: на установках старше 0.2.2 его
     # просто не существовало, а обновление — единственный момент, когда он там
     # появится.
-    sed "s|^APP_ROOT=.*|APP_ROOT=\"\${NODEROOST_APP:-$APP}\"|" \
-        ops/panel-watchdog.sh > /lib65/noderoost/panel-watchdog.sh
-    chmod 755 /lib65/noderoost/panel-watchdog.sh
+    put_helper /lib65/noderoost/panel-watchdog.sh \
+        sed "s|^APP_ROOT=.*|APP_ROOT=\"\${NODEROOST_APP:-$APP}\"|" ops/panel-watchdog.sh
     if [ ! -f /etc/cron.d/noderoost-watchdog ]; then
         echo '*/5 * * * * root /lib65/noderoost/panel-watchdog.sh' \
             > /etc/cron.d/noderoost-watchdog
@@ -163,9 +272,8 @@ if mkdir -p /lib65/noderoost 2>/dev/null; then
     # реквизиты. Сам скрипт обновляем всегда: в нем правки релиза, а живет
     # он вне каталога панели и сам не обновится.
     if [ -r /lib65/noderoost/offsite.env ]; then
-        sed "s|^APP_ROOT=.*|APP_ROOT=\"\${NODEROOST_APP:-$APP}\"|" \
-            ops/backup-offsite.sh > /lib65/noderoost/backup-offsite.sh
-        chmod 755 /lib65/noderoost/backup-offsite.sh
+        put_helper /lib65/noderoost/backup-offsite.sh \
+            sed "s|^APP_ROOT=.*|APP_ROOT=\"\${NODEROOST_APP:-$APP}\"|" ops/backup-offsite.sh
         if [ ! -f /etc/cron.d/noderoost-offsite ]; then
             echo '30 3 * * * root /lib65/noderoost/backup-offsite.sh' \
                 > /etc/cron.d/noderoost-offsite
@@ -199,7 +307,12 @@ until docker compose exec -T backend python -c "import urllib.request;urllib.req
         [ -z "$PREV_DESC" ] || echo "  git -C $APP checkout $PREV_DESC" >&2
         echo "  в $APP/.env: NODEROOST_VERSION=${CUR:-<прежняя>}, затем docker compose up -d" >&2
         echo "Если миграция базы успела пройти, старая версия с ней может не подняться -" >&2
-        echo "тогда восстановление из бэкапа: sudo ops/restore.sh data/backups/<архив>" >&2
+        if [ -n "$BACKUP_FILE" ]; then
+            echo "тогда восстановление из бэкапа, снятого перед обновлением:" >&2
+            echo "  sudo ops/restore.sh data/backups/$BACKUP_FILE" >&2
+        else
+            echo "тогда восстановление из бэкапа: sudo ops/restore.sh data/backups/<архив>" >&2
+        fi
         exit 1
     fi
     sleep 3

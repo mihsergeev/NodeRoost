@@ -817,12 +817,15 @@ export function NodesPage({
 
       {routesNode && (
         <RoutesModal
-          node={routesNode}
+          // окно живет, пока правят маршруты: берем свежую ноду из списка, иначе
+          // отметки «активен» оставались бы такими, какими были при открытии
+          node={nodes?.find((n) => n.id === routesNode.id) ?? routesNode}
           onClose={() => setRoutesNode(null)}
           onSaved={() => {
             setRoutesNode(null)
             load()
           }}
+          onChanged={load}
           onUnauthorized={onUnauthorized}
         />
       )}

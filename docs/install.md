@@ -72,7 +72,7 @@ but leaves passwords, the database and issued certificates alone.
 | `--hs-domain DOMAIN` | The control server's name. Required. |
 | `--allow-ips "LIST"` | Space-separated addresses and subnets allowed into the panel. Required unless `--open-to-world` is given. Nodes are not affected: the control server stays reachable from anywhere. |
 | `--open-to-world` | Let anyone reach the login page instead of `--allow-ips`. Then a password is all that stands between the internet and the control plane. |
-| `--ufw` | Configure the firewall: deny everything except SSH, 80, 443 and 3478/udp. |
+| `--ufw` | Configure the firewall: deny everything except SSH, 80, 443 and 3478/udp. The SSH ports come from the sshd config and from where it listens; if none are found, the firewall is left off and the script says what to do by hand. |
 | `--dir PATH` | Where to install. `/opt/noderoost` by default. |
 | `--version TAG` | Image version. Latest release by default. |
 | `--build` | Build the images from source instead of pulling them. |
@@ -118,9 +118,9 @@ panel to the internet.
 `--ufw` at install time does this for you. By hand:
 
 ```bash
+sudo ufw allow OpenSSH    # SSH not on 22: sudo ufw allow <port>/tcp
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
-sudo ufw allow OpenSSH
 sudo ufw route allow 80/tcp
 sudo ufw route allow 443/tcp
 sudo ufw route allow 3478/udp
@@ -538,8 +538,14 @@ command after that.
 cd /opt/noderoost && sudo ops/update.sh
 ```
 
-It fetches the new code, carries the version number into `.env` and brings the
-stack up. A plain `git pull` is not enough: image tags come from
+It fetches the new code, pulls the new version's images up front, takes a backup
+with the panel's own code when the version changes (`data/backups`; the archive's
+path is printed and appears in the rollback hint), carries the version number into
+`.env` and brings the stack up. If the images cannot be pulled or the backup fails,
+the update stops before `.env` is touched. To update without the backup:
+`sudo env NODEROOST_UPDATE_SKIP_BACKUP=1 ops/update.sh`. A Headscale image pinned
+in `.env` (`NODEROOST_HEADSCALE_IMAGE`) is left as it is, with a warning when it
+lags behind the release. A plain `git pull` is not enough: image tags come from
 `NODEROOST_VERSION` in `.env`, which is yours and git leaves it alone — every
 command succeeds and the panel stays on the old build.
 

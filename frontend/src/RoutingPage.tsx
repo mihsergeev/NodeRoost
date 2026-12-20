@@ -21,6 +21,10 @@ type Props = { onUnauthorized: () => void }
 // сервис», а не про административный доступ. Нестандартный порт — вручную.
 const PORT_PRESETS = ['*', '80,443', '443']
 
+// Сколько имен источников показывать в заголовке группы, остальные - «+ еще N»
+// (полный список в подсказке).
+const SRC_SHOWN = 3
+
 export function RoutingPage({ onUnauthorized }: Props) {
   const { t } = useI18n()
   const [dirs, setDirs] = useState<Direction[]>([])
@@ -109,14 +113,21 @@ export function RoutingPage({ onUnauthorized }: Props) {
   // машину пользователя; бэкенд это тоже проверяет, здесь просто не показываем
   // ноду-выход из источников убирает и бэкенд, но в списке её лучше сразу гасить
   const exits = nodes.filter((n) => n.kind === 'server')
-  const srcLabel = (d: Direction) =>
+  // Источники направления по именам: «N нод» не говорило, какие именно ноды
+  // ходят. Длинный список обрезаем, полный - в title (srcFull).
+  const srcFull = (d: Direction) =>
     d.src_kind === 'devices'
       ? t('все устройства')
       : d.src_kind === 'servers'
         ? t('все серверы')
-        : d.src.length === 1
-          ? nodeName(d.src[0])
-          : t('{n} нод', { n: d.src.length })
+        : d.src.map(nodeName).join(', ')
+  const srcLabel = (d: Direction) =>
+    d.src_kind !== 'node' || d.src.length <= SRC_SHOWN
+      ? srcFull(d)
+      : t('{names} + еще {n}', {
+          names: d.src.slice(0, SRC_SHOWN).map(nodeName).join(', '),
+          n: d.src.length - SRC_SHOWN,
+        })
   // ноду-выход в источники не предлагаем: бэкенд её оттуда всё равно выкинет
   const pickable = (() => {
     const q = srcSearch.trim().toLowerCase()
@@ -125,17 +136,20 @@ export function RoutingPage({ onUnauthorized }: Props) {
   })()
   const shown = filter.trim()
     ? dirs.filter((d) =>
-        `${srcLabel(d)} ${d.dst} ${nodeName(d.via)}`
+        `${srcFull(d)} ${d.dst} ${nodeName(d.via)}`
           .toLowerCase()
           .includes(filter.trim().toLowerCase()),
       )
     : dirs
+  // Группируем по набору источников, а не по подписи: у разных наборов подпись
+  // могла совпасть («3 нод»), и их направления сливались в одну группу.
   const grouped = (() => {
-    const map = new Map<string, Direction[]>()
+    const map = new Map<string, { label: string; title: string; rows: Direction[] }>()
     for (const d of shown) {
-      const k = srcLabel(d)
-      const list = map.get(k)
-      list ? list.push(d) : map.set(k, [d])
+      const k = `${d.src_kind}:${[...d.src].sort().join(',')}`
+      const g = map.get(k)
+      if (g) g.rows.push(d)
+      else map.set(k, { label: srcLabel(d), title: srcFull(d), rows: [d] })
     }
     return [...map.entries()]
   })()
@@ -150,12 +164,14 @@ export function RoutingPage({ onUnauthorized }: Props) {
         ? t('все серверы')
         : src.length <= 3
           ? src.map(nodeName).join(', ')
-          : t('{n} нод', { n: src.length })
+          : t('{n} нода|{n} ноды|{n} нод', { n: src.length })
   const dstSummary = dst.trim()
   const portSummary = portText(ports === 'custom' ? customPort.trim() || '…' : ports)
   const viaSummary = via ? nodeName(via) : ''
 
   async function add() {
+    // Enter в поле повторял отправку, пока первая еще шла, - выходил дубликат
+    if (busy) return
     if ((srcKind === 'node' && !src.length) || !dst.trim() || !via) return
     setBusy(true)
     setError(null)
@@ -212,8 +228,13 @@ export function RoutingPage({ onUnauthorized }: Props) {
   async function recheck() {
     setBusy(true)
     setError(null)
+    // Новое поколение: ответ опроса, стартовавшего до проверки, иначе пришел бы
+    // позже и вернул на экран старые статусы.
+    const seq = ++loadSeq.current
     try {
-      setDirs((await refreshDirections()).directions)
+      const r = await refreshDirections()
+      if (seq !== loadSeq.current) return
+      setDirs(r.directions)
     } catch (err) {
       handle(err)
     } finally {
@@ -313,6 +334,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
           <div className="dir-mode-body">
             <input
               value={dst}
+              disabled={busy}
               onChange={(e) => setDst(e.target.value)}
               placeholder={t('домен, IP или подсеть')}
               onKeyDown={(e) => e.key === 'Enter' && add()}
@@ -331,6 +353,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
                 <input
                   className="dir-port"
                   value={customPort}
+                  disabled={busy}
                   onChange={(e) => setCustomPort(e.target.value)}
                   placeholder="5432"
                   onKeyDown={(e) => e.key === 'Enter' && add()}
@@ -389,13 +412,13 @@ export function RoutingPage({ onUnauthorized }: Props) {
         <p className="muted small">{t('Под фильтр ничего не подошло.')}</p>
       ) : (
         <div className="dir-groups">
-          {grouped.map(([who, rows]) => {
-            const open = !folded.has(who)
+          {grouped.map(([key, { label, title, rows }]) => {
+            const open = !folded.has(key)
             return (
-              <div key={who} className="dir-group">
-                <button className="node-group-head" onClick={() => toggleFold(who)}>
+              <div key={key} className="dir-group">
+                <button className="node-group-head" onClick={() => toggleFold(key)} title={title}>
                   <span className="node-group-caret">{open ? '▾' : '▸'}</span>
-                  <span className="node-group-name">{who}</span>
+                  <span className="node-group-name">{label}</span>
                   <span className="muted small">{rows.length}</span>
                 </button>
                 {open && (

@@ -65,6 +65,8 @@ def _sanitize_setting(key: str, value: str) -> str | None:
         return value
     if key == "node_agent":
         return _sanitize_agents(value)
+    if key == "dns_records":
+        return _sanitize_dns_records(value)
     if key != "alerts":
         return value
     try:
@@ -122,6 +124,46 @@ def _sanitize_agents(value: str) -> str:
         if "update" in cfg and type(cfg["update"]) is not int:
             cfg.pop("update")  # заказ обновления - номер релиза
     return json.dumps(data, ensure_ascii=False)
+
+
+def _sanitize_dns_records(value: str) -> str:
+    """Имена раздаются нодам (строка cert= агенту, файл записей headscale):
+    запись из архива проходит ту же модель, что и в API, неверная отбрасывается."""
+    from app.schemas import DnsRecordIn  # тяжелый импорт - только при восстановлении
+
+    try:
+        data = json.loads(value or "[]")
+    except (ValueError, TypeError):
+        raise ValueError("Неверный формат настроек dns_records в panel.json") from None
+    if not isinstance(data, list):
+        raise ValueError("Неверный формат настроек dns_records в panel.json")
+    kept = []
+    for record in data:
+        try:
+            fields = {k: record[k] for k in DnsRecordIn.model_fields if k in record}
+            if type(fields.get("node_id")) is int:
+                fields["node_id"] = str(fields["node_id"])  # старые записи
+            checked = DnsRecordIn.model_validate(fields)
+        except (ValueError, TypeError, KeyError):
+            log.warning("DNS-запись из архива отброшена: неверный формат")
+            continue
+        kept.append(checked.model_dump())
+    return json.dumps(kept, ensure_ascii=False)
+
+
+def _sanitize_ca(rows: list[dict]) -> list[dict]:
+    """Корень CA ставится на новые машины скриптом подключения от root. Пару
+    сертификат/ключ из архива берем только целиком и только если это
+    действительно CA с ключом от него; иначе текущий корень остается."""
+    from app.ca import CA_CERT, CA_KEY, valid_pair
+
+    values = {row["key"]: row.get("value", "") for row in rows if row["key"] in (CA_CERT, CA_KEY)}
+    if not values:
+        return rows
+    if valid_pair(values.get(CA_CERT, ""), values.get(CA_KEY, "")):
+        return rows
+    log.warning("корень CA из архива отброшен: неполная или неверная пара сертификат/ключ")
+    return [row for row in rows if row["key"] not in (CA_CERT, CA_KEY)]
 
 
 def _is_network(value: object) -> bool:
@@ -187,7 +229,7 @@ def _read_panel_dump(path: str) -> dict:
             row["value"] = value
             kept_settings.append(row)
     if "app_settings" in data:
-        data["app_settings"] = kept_settings
+        data["app_settings"] = _sanitize_ca(kept_settings)
     for user in data.get("users", []):
         enabled = user.get("totp_enabled", False)
         secret = user.get("totp_secret", "")

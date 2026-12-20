@@ -359,6 +359,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                   checked={r.enabled}
                   disabled={busy}
                   title={t('Вести внутрь сети')}
+                  aria-label={t('Вести внутрь сети')}
                   onChange={(e) => update(i, { enabled: e.target.checked })}
                 />
                 <input
@@ -366,6 +367,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                   className="dns-rec-name mono"
                   value={r.name}
                   disabled={busy}
+                  aria-label={t('Имя внутри сети')}
                   placeholder="panel.example.com"
                   onChange={(e) => update(i, { name: e.target.value })}
                 />
@@ -375,6 +377,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                 <select
                   value={r.node_id || 'ip'}
                   disabled={busy}
+                  aria-label={t('Куда ведет имя')}
                   onChange={(e) =>
                     update(
                       i,
@@ -416,6 +419,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                     className="mono"
                     value={r.ip}
                     disabled={busy}
+                    aria-label={t('Адрес цели')}
                     placeholder="192.168.1.10"
                     onChange={(e) => update(i, { ip: e.target.value })}
                   />
@@ -442,6 +446,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                 <button
                   className="dns-rec-drop"
                   title={t('Убрать')}
+                  aria-label={t('Убрать')}
                   disabled={busy}
                   onClick={() => setRows(rows.filter((_, j) => j !== i))}
                 >
@@ -534,7 +539,8 @@ export function DnsPage({ onUnauthorized }: Props) {
                     const info = await setCa({ auto })
                     setRecs((prev) => prev && { ...prev, ca: info })
                   } catch (err) {
-                    setCaErr(err instanceof Error ? err.message : t('Ошибка'))
+                    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+                    else setCaErr(err instanceof Error ? err.message : t('Ошибка'))
                   } finally {
                     setCaBusy(false)
                   }
@@ -551,7 +557,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                       zones: recs.ca.suffixes.join(', '),
                     })
                   : recs.ca.blocked
-                    ? t('любые внутренние имена, кроме {n} публичных доменов', {
+                    ? t('любые внутренние имена, кроме {n} публичного домена|любые внутренние имена, кроме {n} публичных доменов|любые внутренние имена, кроме {n} публичных доменов', {
                         n: recs.ca.blocked,
                       })
                     : t('что угодно (ограничений нет)')}
@@ -624,7 +630,8 @@ export function DnsPage({ onUnauthorized }: Props) {
                         setRecs((prev) => prev && { ...prev, ca: info })
                         setRotOpen(false)
                       } catch (err) {
-                        setCaErr(err instanceof Error ? err.message : t('Ошибка'))
+                        if (err instanceof ApiError && err.status === 401) onUnauthorized()
+                        else setCaErr(err instanceof Error ? err.message : t('Ошибка'))
                       } finally {
                         setCaBusy(false)
                       }

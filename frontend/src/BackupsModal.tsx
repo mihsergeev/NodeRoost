@@ -24,12 +24,18 @@ type Props = {
   onUnauthorized: () => void
 }
 
+// Пресеты интервала автобэкапа, часы (0 - выключено).
+const INTERVAL_OPTIONS = [0, 6, 12, 24, 72]
+
 export function BackupsModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
   const dismiss = useModalDismiss(onClose)
   const [files, setFiles] = useState<BackupFile[] | 'error' | null>(null)
   const [cfg, setCfg] = useState<BackupConfig | null>(null)
+  // «Хранить копий» правим строкой: числом поле нельзя было очистить, чтобы
+  // вписать новое значение, - пустое сразу превращалось в 1. Проверяем при сохранении.
+  const [keepInput, setKeepInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -59,7 +65,11 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
     let active = true
     void loadInitialFiles()
     getBackupConfig()
-      .then((next) => { if (active) setCfg(next) })
+      .then((next) => {
+        if (!active) return
+        setCfg(next)
+        setKeepInput(String(next.keep))
+      })
       .catch((err) => { if (active) handleLoadError(err) })
     return () => {
       active = false
@@ -88,11 +98,18 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
 
   async function saveCfg() {
     if (!cfg) return
-    setSaving(true)
     setError(null)
     setMsg(null)
+    const keep = Number(keepInput.trim())
+    if (!keepInput.trim() || !Number.isInteger(keep) || keep < 1 || keep > 365) {
+      setError(t('Хранить копий: целое число от 1 до 365'))
+      return
+    }
+    setSaving(true)
     try {
-      setCfg(await putBackupConfig(cfg))
+      const saved = await putBackupConfig({ ...cfg, keep })
+      setCfg(saved)
+      setKeepInput(String(saved.keep))
       setMsg(t('Сохранено.'))
     } catch (err) {
       handle(err)
@@ -155,11 +172,17 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
                     setCfg({ ...cfg, interval_hours: Number(e.target.value) })
                   }
                 >
-                  <option value={0}>{t('выключено')}</option>
-                  <option value={6}>6 {t('ч')}</option>
-                  <option value={12}>12 {t('ч')}</option>
-                  <option value={24}>24 {t('ч')}</option>
-                  <option value={72}>72 {t('ч')}</option>
+                  {/* Значение не из пресетов (задано через API или старой версией)
+                      добавляем в список, как в AlertsModal: иначе select показывал
+                      первую опцию - «выключено», хотя автобэкап работал. */}
+                  {(INTERVAL_OPTIONS.includes(cfg.interval_hours)
+                    ? INTERVAL_OPTIONS
+                    : [...INTERVAL_OPTIONS, cfg.interval_hours].sort((a, b) => a - b)
+                  ).map((h) => (
+                    <option key={h} value={h}>
+                      {h === 0 ? t('выключено') : `${h} ${t('ч')}`}
+                    </option>
+                  ))}
                 </select>
               </label>
               <label className="field-inline">
@@ -170,10 +193,8 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
                   min={1}
                   max={365}
                   style={{ width: '5rem' }}
-                  value={cfg.keep}
-                  onChange={(e) =>
-                    setCfg({ ...cfg, keep: Number(e.target.value) || 1 })
-                  }
+                  value={keepInput}
+                  onChange={(e) => setKeepInput(e.target.value)}
                 />
               </label>
               <button className="ghost" onClick={saveCfg} disabled={busy || saving}>

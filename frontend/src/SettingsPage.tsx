@@ -50,6 +50,9 @@ function cidrInfo(cidr: string): { count: number; first: string; last: string } 
   return { count: size, first: toIp(net), last: toIp(last) }
 }
 
+// Сколько неудачных опросов статуса мирора подряд терпим, прежде чем показать ошибку.
+const MIRROR_MAX_FAILS = 5
+
 const CIDR_EXAMPLES = ['100.64.0.0/10', '100.80.0.0/12', '100.100.0.0/16', '100.64.7.0/24']
 
 // Доля в процентах, без дробей и без выхода за 100: длина ответа иногда врёт.
@@ -69,7 +72,7 @@ export function SettingsPage({
   onCompanyNameChange,
   onUnauthorized,
 }: SettingsPageProps) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const [companyDraft, setCompanyDraft] = useState<string | null>(null)
   const [companyBusy, setCompanyBusy] = useState(false)
   const [companySaved, setCompanySaved] = useState(false)
@@ -306,6 +309,11 @@ export function SettingsPage({
     let active = true
     let timer: number | undefined
     let controller: AbortController | null = null
+    // Подряд неудачные опросы: при постоянной ошибке (панель недоступна, 5xx)
+    // опрос шел раз в секунду бесконечно. Теперь пауза растет 1 → 2 → 4 → 8 с,
+    // а после MIRROR_MAX_FAILS подряд опрос останавливается и показывает ошибку.
+    // Возобновит его новая загрузка в мирор или повторное открытие страницы.
+    let failures = 0
 
     async function poll() {
       controller = new AbortController()
@@ -315,6 +323,7 @@ export function SettingsPage({
           signal: controller.signal,
         })
         if (!active || controller.signal.aborted) return
+        failures = 0
         setMirror(r)
         if (!r.running) {
           if (wasRunning) {
@@ -322,7 +331,11 @@ export function SettingsPage({
             if (bad.length) {
               setTsErr(t('Не скачались: {n}', { n: bad.map((f) => f.name).join(', ') }))
             } else {
-              setTsMsg(t('Мирор обновлён: {n} файлов', { n: r.files.length }))
+              setTsMsg(
+                t('Мирор обновлён: {n} файл|Мирор обновлён: {n} файла|Мирор обновлён: {n} файлов', {
+                  n: r.files.length,
+                }),
+              )
             }
           }
           return
@@ -333,9 +346,18 @@ export function SettingsPage({
           onUnauthorized()
           return
         }
+        failures += 1
+        if (failures >= MIRROR_MAX_FAILS) {
+          setTsErr(
+            t('Не удалось получить статус мирора: {error}', {
+              error: err instanceof Error ? err.message : t('Ошибка'),
+            }),
+          )
+          return
+        }
       }
       // После сетевого сбоя пробуем снова, без параллельных запросов.
-      if (active) timer = window.setTimeout(poll, 1000)
+      if (active) timer = window.setTimeout(poll, Math.min(1000 * 2 ** failures, 8000))
     }
 
     if (wasRunning) timer = window.setTimeout(poll, 1000)
@@ -716,8 +738,9 @@ export function SettingsPage({
               const info = cidrInfo(netV4)
               return info ? (
                 <span className="muted small">
-                  {t('получится: {n} адресов ({from} – {to})', {
-                    n: info.count.toLocaleString('ru-RU'),
+                  {t('получится: {n} адрес ({from} – {to})|получится: {n} адреса ({from} – {to})|получится: {n} адресов ({from} – {to})', {
+                    count: info.count,
+                    n: info.count.toLocaleString(lang),
                     from: info.first,
                     to: info.last,
                   })}
@@ -738,7 +761,7 @@ export function SettingsPage({
                   onClick={() => setNetV4(ex)}
                   title={info ? `${info.first} – ${info.last}` : ex}
                 >
-                  {ex} · {info ? info.count.toLocaleString('ru-RU') : '—'}
+                  {ex} · {info ? info.count.toLocaleString(lang) : '—'}
                 </button>
               )
             })}

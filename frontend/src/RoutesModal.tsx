@@ -9,6 +9,7 @@ import {
   type AgentCfg,
   type Node,
 } from './api'
+import { canonCidr } from './cidr'
 import { useI18n } from './i18n'
 import { useHostResolution } from './useHostResolution'
 import { useModalDismiss } from './useModalDismiss'
@@ -16,13 +17,17 @@ import { useModalDismiss } from './useModalDismiss'
 type Props = {
   node: Node
   onClose: () => void
+  // одобрения сохранены - родитель перечитывает данные и закрывает окно
   onSaved: () => void
+  // маршруты агента или Exit-node изменились - родитель только перечитывает
+  // данные: окно остается открытым, чтобы добавить или убрать следующий маршрут
+  onChanged: () => void
   onUnauthorized: () => void
 }
 
 const EXIT = ['0.0.0.0/0', '::/0']
 
-export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
+export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
   const { close, resolve } = useHostResolution(onClose)
@@ -84,15 +89,20 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
     else setError(err instanceof Error ? err.message : t('Ошибка'))
   }
 
-  async function saveAgent(routes: string[], exitNode: boolean) {
+  // true - сохранено; ошибку показывает сама, чтобы addRoute не стирал ввод
+  async function saveAgent(routes: string[], exitNode: boolean): Promise<boolean> {
     setBusy(true)
     setError(null)
     try {
       loadSeq.current += 1  // ответ на сохранение свежее любого поллинга
       setAgentCfg(await setAgent(node.id, routes, exitNode))
-      onSaved()
+      // Окно не закрываем: раньше оно закрывалось после каждого маршрута
+      // и переключения Exit-node, и для второго маршрута открывали его заново.
+      onChanged()
+      return true
     } catch (err) {
       handle(err)
+      return false
     } finally {
       setBusy(false)
     }
@@ -114,14 +124,14 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
         if (!r.ips.length) throw new Error(r.note || t('не удалось определить адрес'))
         addrs = r.ips
       }
-      const added = [...new Set(addrs.map((a) => (a.includes('/') ? a : `${a}/${a.includes(':') ? 128 : 32}`)))]
-        .filter((cidr) => !agent.routes.includes(cidr))
+      // сравниваем канонический вид: 10.0.0.1/24 и 10.0.0.0/24 - одна подсеть
+      const existing = new Set(agent.routes.map(canonCidr))
+      const added = [...new Set(addrs.map(canonCidr))].filter((cidr) => !existing.has(cidr))
       if (!added.length) {
         setDest('')
         return
       }
-      await saveAgent([...agent.routes, ...added], agent.exit_node)
-      setDest('')
+      if (await saveAgent([...agent.routes, ...added], agent.exit_node)) setDest('')
     } catch (err) {
       handle(err)
     } finally {
@@ -295,8 +305,10 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
               <p className="muted small">{t('маршрутов нет')}</p>
             ) : (
               <div className="ent-chips">
-                {agent.routes.map((r) => (
-                  <span key={r} className="ent-chip mono">
+                {/* ключ с номером: в старых настройках одна строка могла
+                    повторяться, а одинаковые ключи React путает */}
+                {agent.routes.map((r, i) => (
+                  <span key={`${i}:${r}`} className="ent-chip mono">
                     {r}
                     {node.subnet_routes.includes(r) && <span className="tag-chip">{t('активен')}</span>}
                     <button
@@ -315,6 +327,7 @@ export function RoutesModal({ node, onClose, onSaved, onUnauthorized }: Props) {
               <input
                 value={dest}
                 disabled={busy}
+                aria-label={t('Новый маршрут: адрес, подсеть или домен')}
                 onChange={(e) => setDest(e.target.value)}
                 placeholder="203.0.113.7, 10.0.0.0/24, service.example.com"
                 onKeyDown={(e) => e.key === 'Enter' && addRoute()}

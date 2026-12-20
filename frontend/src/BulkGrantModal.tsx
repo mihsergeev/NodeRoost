@@ -5,6 +5,9 @@ import { useI18n } from './i18n'
 import { useHostResolution } from './useHostResolution'
 import { useModalDismiss } from './useModalDismiss'
 
+// Сколько целей показывать в списке без уточняющего поиска.
+const TGT_LIMIT = 80
+
 // Массовая выдача: мультивыбор «кому» (юзеры/ноды/любой) × мультивыбор серверов × порт.
 export function BulkGrantModal({
   nodes,
@@ -161,8 +164,12 @@ export function BulkGrantModal({
         .map((n) => ({ key: `node:${n.id}`, label: n.name, kind: 'node' as const })),
     ]
     const q = tgtSearch.trim().toLowerCase()
-    return (q ? opts.filter((o) => o.label.toLowerCase().includes(q)) : opts).slice(0, 80)
+    return q ? opts.filter((o) => o.label.toLowerCase().includes(q)) : opts
   }, [nodes, roles, tgtSearch])
+  // Длинный список режем, но не молча: раньше сервер за 80-й строкой просто
+  // не находился, и казалось, что его нет вовсе.
+  const tgtShown = tgtOptions.slice(0, TGT_LIMIT)
+  const tgtHidden = tgtOptions.length - tgtShown.length
 
   function tog(set: Set<string>, key: string, upd: (s: Set<string>) => void) {
     const next = new Set(set)
@@ -293,7 +300,7 @@ export function BulkGrantModal({
                   placeholder={t('поиск сервера…')}
                 />
                 <div className="pick-list">
-                  {tgtOptions.map((o) => (
+                  {tgtShown.map((o) => (
                     <label key={o.key} className="pick-row">
                       <input
                         type="checkbox"
@@ -304,6 +311,11 @@ export function BulkGrantModal({
                       <span className="pick-label">{o.label}</span>
                     </label>
                   ))}
+                  {tgtHidden > 0 && (
+                    <p className="muted small">
+                      {t('еще {n}, уточните поиск', { n: tgtHidden })}
+                    </p>
+                  )}
                 </div>
               </>
             )}
@@ -350,9 +362,10 @@ export function BulkGrantModal({
               setPortTouched(true)
             }}
           >
+            {/* подписи пресетов - ключи словаря: «любой порт» иначе шел без перевода */}
             {PORT_OPTS.map(([v, label]) => (
               <option key={v} value={v}>
-                {label}
+                {t(label)}
               </option>
             ))}
             <option value="custom">{t('Свой…')}</option>

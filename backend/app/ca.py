@@ -232,6 +232,41 @@ async def root_cert(session: AsyncSession) -> str:
     return await settings_store.get_raw(session, CA_CERT) or ""
 
 
+def canonical_pem(cert_pem: str) -> str:
+    """Сертификат, пересобранный из разобранного DER: ровно один PEM-блок.
+
+    Строка из БД вставляется в скрипты подключения внутри heredoc, которые нода
+    выполняет от root. Подложенное значение (архив при восстановлении) с
+    маркером конца heredoc превратило бы хвост «сертификата» в команды, поэтому
+    наружу отдаём только то, что заново сериализовал cryptography. Пусто — если
+    разобрать не удалось.
+    """
+    try:
+        cert = x509.load_pem_x509_certificate((cert_pem or "").encode())
+    except ValueError:
+        return ""
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def valid_pair(cert_pem: str, key_pem: str) -> bool:
+    """Корень и ключ из архива: один PEM-блок сертификата CA без лишнего текста
+    и незашифрованный ключ именно от него."""
+    canon = canonical_pem(cert_pem)
+    if not canon or canon.strip() != (cert_pem or "").strip():
+        return False
+    try:
+        cert = x509.load_pem_x509_certificate(canon.encode())
+        key = serialization.load_pem_private_key((key_pem or "").encode(), password=None)
+        basic = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+    except (ValueError, TypeError, x509.ExtensionNotFound):
+        return False
+    pub = serialization.PublicFormat.SubjectPublicKeyInfo
+    return basic.ca and (
+        key.public_key().public_bytes(serialization.Encoding.DER, pub)
+        == cert.public_key().public_bytes(serialization.Encoding.DER, pub)
+    )
+
+
 def fingerprint(cert_pem: str) -> str:
     """sha256 корня в нижнем регистре без разделителей — им сверяется нода."""
     if not cert_pem:

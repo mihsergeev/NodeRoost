@@ -267,6 +267,38 @@ async def test_password_change_with_2fa_requires_a_one_time_code(auth_client):
     assert r.status_code == 400
 
 
+async def test_2fa_codes_are_limited_per_account_not_only_per_source(auth_client, monkeypatch):
+    """Регрессия (аудит 2): тот, кто знает пароль, перебирал код 2FA с каждой /64
+    своего префикса - счетчик был только на источник."""
+    from app.api import auth as auth_api
+
+    h = await _admin_headers(auth_client)
+    secret = (await auth_client.post(
+        "/api/auth/2fa/setup", json={"password": ADMIN_PASSWORD}, headers=h,
+    )).json()["secret"]
+    assert (await auth_client.post("/api/auth/2fa/enable", headers=h, json={
+        "password": ADMIN_PASSWORD, "otp": totp._hotp(secret, COUNTER - 1),
+    })).status_code == 200
+    sent: list[str] = []
+
+    async def alert(session, settings, text):
+        sent.append(text)
+
+    monkeypatch.setattr(auth_api.alerts, "security_alert", alert)
+    monkeypatch.setattr(ratelimit, "MAX_FAILURES", 3)
+    nets = iter(f"2001:db8:{i:x}::1" for i in range(1, 100))
+    monkeypatch.setattr(auth_api, "client_ip", lambda request: next(nets))
+    valid = {totp._hotp(secret, COUNTER + d) for d in (-1, 0, 1)}
+    wrong = next(f"{n:06d}" for n in range(9) if f"{n:06d}" not in valid)
+    for _ in range(3):
+        r = await auth_client.post("/api/auth/login", json={**LOGIN, "otp": wrong})
+        assert r.status_code == 401 and r.json()["detail"] == "2fa_invalid"
+    assert len(sent) == 1 and "2FA" in sent[0]
+    # даже верный код с нового адреса не принимается, пока действует блокировка
+    r = await auth_client.post("/api/auth/login", json={**LOGIN, "otp": totp._hotp(secret, COUNTER)})
+    assert r.status_code == 429
+
+
 # --- 6. перенос записи агента на новый id не теряет рабочий токен ------------
 
 

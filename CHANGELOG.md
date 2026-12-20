@@ -5,6 +5,52 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.28.0] - 2026-12-20
+
+### Security
+
+- A backup archive can no longer carry commands into the join scripts through the CA root. The certificate went into the scripts (and into `/ca/install.sh`) as stored, inside a heredoc, so a doctored `ca_cert` in `panel.json` could close the heredoc and run its tail as root on every new machine. The scripts now get only a certificate re-serialized from its parsed form, and a restore keeps the archive's CA only as a matching certificate and key pair of a real CA. DNS names from an archive go through the same checks as in the API.
+- 2FA codes are also limited per account: 10 wrong codes in 5 minutes block code entry for that account for 15 minutes from every address, and an alert says that the password is known to someone else. Before, the limit counted only sources, and whoever knew the password could try codes from every /64 of their prefix.
+- `ops/install.sh --ufw` now allows the ports sshd actually uses (from `sshd -T`, its listening sockets and an active `ssh.socket`) instead of only 22/tcp, and opens them before the default deny. With SSH on another port the firewall used to cut off new SSH sessions. If no SSH port can be found, ufw is left untouched and the script prints the commands to run by hand.
+- `ops/data-owner.sh` also removes group and world write access from a service directory (`data/postgres`, `data/caddy`, `data/headscale/lib`, `data/headscale/run`) after taking it back from the backend user.
+- `ops/restore.sh` extracts only the files a NodeRoost backup contains (`panel.json`, the Headscale database, config, extra records and keys) instead of the whole archive.
+- `ops/update.sh` and `ops/install.sh` check that `NODEROOST_EDGE_SECRET` has letters and digits only and is at least 32 characters long, since the value ends up in an nginx regular expression.
+- `ops/backup-offsite.sh` stops when it cannot create a temporary file instead of writing to a predictable path in `/tmp`.
+
+### Changed
+
+- `ops/update.sh` takes a backup with the panel's own code (`python -m app.backup`) before it switches to a new version and stops before touching `.env` if the backup fails. The archive's path is shown in the rollback hint. Versions without this command (including 0.27.0, which you update from now) only get a warning. `NODEROOST_UPDATE_SKIP_BACKUP=1` skips the backup.
+- `ops/update.sh` pulls all missing images of the new version (Headscale, Caddy) before it changes `.env`. A registry failure used to leave `.env` on the new version with the old containers running.
+- `.env.example` no longer pins the Headscale image, so manual installations follow the release. `ops/update.sh` warns when `.env` pins a registry Headscale image that differs from the release default. A locally built image (`local/...`) gets a short note only.
+- `deploy/caddy-proxy.example.yml` pins `caddy-docker-proxy` 2.13.1 by digest.
+- New nodes get Tailscale 1.106.6. Version 1.106.7 from 0.26.0 is published on pkgs.tailscale.com only for macOS and Android, so joining a new Linux or Windows node with the default version failed with a 404. CI now checks that the default version is published for Linux and Windows. Installations with the version set in the panel are not affected.
+- `NODEROOST_METRICS_INTERVAL=0` no longer stops the whole collector: the same loop sends node alerts, approves agent routes and moves node settings on reconnect. Zero now means the default minute.
+- Agent release 15.
+
+### Fixed
+
+- An agent no longer switches IP forwarding off for the whole machine when a node stops routing. It remembers the values from before the first change and restores them, leaves them alone when there is no such record, and never switches forwarding off on a host with Docker, containerd or CNI. Before, removing the last route or the exit node cut off the network of the containers on that host. Removing the agent also removes the forwarding pinned by the panel.
+- A node can no longer be an exit node and use a forced exit through a gateway at the same time, in either order. Tailscale refuses that, and the agent failed every minute without applying its routes either.
+- When a gateway is deleted outside the panel (`headscale nodes delete`), the collector removes the references to it, so devices with a forced exit through it are not left without internet.
+- A failed automatic backup is retried after an hour instead of a full interval.
+- A JSON reply from Headscale that is not an object counts as a Headscale error, so the self-check alert fires.
+- Duplicate agent routes are saved once.
+- Host helpers in `/lib65/noderoost` are replaced through a temporary file and a rename instead of being rewritten under a running script.
+- The Headscale config check in `ops/hs-apply.sh` and `ops/restore.sh` has a time limit and removes a hung container. `ops/restore.sh` waits for the helper's lock for at most 5 minutes, and both systemd units have `TimeoutStartSec`.
+- The frontend accepts API requests up to 3 MB, so saving a large ACL policy no longer fails with nginx's default 1 MB limit.
+- `ops/install.sh` no longer exits silently under `pipefail` when the public IP cannot be detected or the Headscale API key cannot be created. `--dir` and `--version` are checked for allowed characters.
+- Frontend:
+  - directions with several sources show their names and are grouped by the actual set of sources, not by "3 nodes";
+  - the "Routes" window stays open while you add or remove routes, and the same subnet written differently is not added twice;
+  - a repeated Enter no longer creates a duplicate direction, and "Check addresses" is not overwritten by an older poll;
+  - an empty "remember device" field is no longer saved as 0 (which forgot all devices), and 0 asks for confirmation;
+  - an expired session leads to the sign-in screen in the 2FA, CA and agent views too;
+  - the Tailscale mirror status poll backs off and stops after repeated errors;
+  - plural forms in Russian and English, the "any port" label in English, numbers in the interface language;
+  - a backup interval outside the presets is shown as is, and "Copies to keep" can be cleared while typing;
+  - the "+ role" button accepts the same names as the backend and explains a refusal;
+  - the access target list says how many entries are hidden, DNS rows and the route field have accessible labels.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed

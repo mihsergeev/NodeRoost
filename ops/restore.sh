@@ -70,10 +70,22 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # Распаковываем ДО остановки контейнеров: битый файл не должен ронять живую
 # панель. Своё сообщение — вместо «gzip: stdin: not in gzip format».
-if ! tar -xzf "$ARCHIVE" --no-same-owner -C "$TMP" 2>/dev/null; then
+# Достаем только то, что скрипт использует дальше (и что кладет в архив
+# backend/app/backup.py): архив пишет контейнер панели, а распаковывает root, и
+# лишнее - тысячи файлов, огромные файлы, странные пути - не должно попадать на
+# диск хоста вовсе. Имена берем из оглавления архива точным совпадением.
+if ! tar -tzf "$ARCHIVE" > "$TMP/.list" 2>/dev/null; then
     echo "не читается как архив бэкапа: $ARCHIVE (повреждён или это не .tar.gz)" >&2
     exit 1
 fi
+grep -xE 'panel\.json|headscale/(db\.sqlite|config\.yaml|extra-records\.json)|headscale/lib/[A-Za-z0-9._-]+\.key' \
+    "$TMP/.list" | sort -u > "$TMP/.members" || true
+if [ -s "$TMP/.members" ] \
+   && ! tar -xzf "$ARCHIVE" --no-same-owner -C "$TMP" -T "$TMP/.members" 2>/dev/null; then
+    echo "не читается как архив бэкапа: $ARCHIVE (повреждён или это не .tar.gz)" >&2
+    exit 1
+fi
+rm -f "$TMP/.list" "$TMP/.members"
 
 # Архив пишет контейнер панели, а разворачиваем мы его под root и копируем из
 # него в каталоги, которые панель потом читает. Обычный cp идёт ПО симлинку в
@@ -143,8 +155,14 @@ for d in "$APP/data" "$HS_DATA" "$HS_DATA/lib" "$HS_DATA/config"; do
 done
 
 # Не даем хостовому помощнику перезапустить Headscale посреди восстановления.
+# Ждем не вечно: помощник сам ограничен по времени (hs-apply.sh, юнит
+# TimeoutStartSec), и замок, занятый дольше 5 минут, - уже сбой.
 exec 9>/run/noderoost-hs-apply.lock
-flock 9
+if ! flock -w 300 9; then
+    echo "замок /run/noderoost-hs-apply.lock занят дольше 5 минут (применение конфига headscale?)." >&2
+    echo "Посмотрите: systemctl status noderoost-hs-apply.service ; затем запустите восстановление снова" >&2
+    exit 1
+fi
 
 echo ">> останавливаю backend + headscale (db оставляю для импорта)…"
 STOPPED=1
@@ -210,7 +228,14 @@ done
 "$APP/ops/data-owner.sh" >/dev/null
 
 echo ">> прогоняю миграции (на случай пустой БД) + импортирую panel.json в Postgres…"
-docker compose run -T --rm --no-deps --pull never headscale configtest
+# С таймаутом и явным именем: см. hs-apply.sh (FIFO в каталоге бэкенда).
+CT_NAME="noderoost-restore-configtest-$$"
+if ! timeout -k 10 120 docker compose run -T --rm --no-deps --pull never --name "$CT_NAME" \
+        headscale configtest; then
+    docker rm -f "$CT_NAME" >/dev/null 2>&1 || true
+    echo "проверка восстановленного конфига headscale не прошла (или не уложилась в 120 с)" >&2
+    exit 1
+fi
 docker compose run --rm --no-deps backend alembic upgrade head
 docker compose run -T --rm --no-deps backend python -m app.restore_panel - < "$TMP/panel.json"
 # После коммита panel.json оставляем восстановленную пару баз. При ошибке

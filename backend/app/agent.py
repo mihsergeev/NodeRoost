@@ -448,6 +448,21 @@ if [ -n "\$CERTS" ]; then
   fi
   set -e
 fi
+# Значения форвардинга, которые были до панели. Нет записи (файл ставил скрипт
+# подключения или прежний агент) - не трогаем ничего: лишнее включение уйдет с
+# перезагрузкой, а выключение на хосте с контейнерами обрывает их сеть сразу.
+restore_forwarding() {
+  if [ -f "$DIR/forward.prev" ] && read -r V4 V6 < "$DIR/forward.prev"; then
+    # Docker и K8s могли появиться уже после записи: им форвардинг нужен.
+    if [ -e /sys/class/net/docker0 ] || [ -e /sys/class/net/cni0 ] \
+       || [ -S /var/run/docker.sock ] || [ -S /run/containerd/containerd.sock ]; then
+      V4=; V6=
+    fi
+    case "\$V4" in 0|1) sysctl -w net.ipv4.ip_forward="\$V4" >/dev/null 2>&1 || true ;; esac
+    case "\$V6" in 0|1) sysctl -w net.ipv6.conf.all.forwarding="\$V6" >/dev/null 2>&1 || true ;; esac
+  fi
+  rm -f "$DIR/forward.prev"
+}
 # Состояние без строк cert=: только оно сравнивается, сохраняется и хешируется.
 grep -v -e '^cert=' -e '^script=' -e '^update=' -e '^ca=' "\$TMP" > "\$TMPD/core" || true
 
@@ -459,17 +474,22 @@ if cmp -s "\$TMPD/core" "$DIR/state"; then rm -f "\$TMP" "\$TMPD/core"; exit 0; 
 # Форвардинг нужен любому узлу, раздающему маршруты (subnet-роутер) — без ip_forward
 # пакеты молча дропаются. Закрепляем в sysctl.d, чтобы пережило ребут.
 if [ "\$WANT_EXIT" = "true" ] || [ -n "\$ROUTES" ]; then
+  # Что было до нас, запоминаем перед первой записью: на хосте с Docker или K8s
+  # форвардинг включен и без панели, и выключать его, когда роль снята, нельзя.
+  if [ ! -f /etc/sysctl.d/99-noderoost-exit.conf ] && [ ! -f "$DIR/forward.prev" ]; then
+    printf '%s %s\n' "\$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" \
+      "\$(sysctl -n net.ipv6.conf.all.forwarding 2>/dev/null)" > "$DIR/forward.prev"
+  fi
   printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n' \
     > /etc/sysctl.d/99-noderoost-exit.conf
   sysctl -p /etc/sysctl.d/99-noderoost-exit.conf >/dev/null 2>&1 || true
 elif [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
-  # Маршрутов и выхода больше нет - снимаем и форвардинг. Раньше файл оставался
+  # Маршрутов и выхода больше нет - снимаем закрепление. Раньше файл оставался
   # навсегда: нода, переставшая быть роутером, продолжала маршрутизировать после
   # каждой перезагрузки, в том числе IPv6, которого в этой сети нет вовсе.
   # Рядом, при выключении, так же убираются корень панели и правила разметки.
   rm -f /etc/sysctl.d/99-noderoost-exit.conf
-  sysctl -w net.ipv4.ip_forward=0 >/dev/null 2>&1 || true
-  sysctl -w net.ipv6.conf.all.forwarding=0 >/dev/null 2>&1 || true
+  restore_forwarding
 fi
 if [ "\$WANT_EXIT" = "true" ]; then
   tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node
@@ -581,6 +601,19 @@ while iptables -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j
 for d in /usr/local/share/ca-certificates /etc/pki/ca-trust/source/anchors; do
   [ -f "$d/noderoost-ca.crt" ] && rm -f "$d/noderoost-ca.crt"
 done
+# Закрепленный панелью форвардинг тоже снимаем, возвращая значения, которые были
+# до нее (без записи о них текущие не трогаем - см. apply.sh).
+if [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
+  rm -f /etc/sysctl.d/99-noderoost-exit.conf
+  if read -r V4 V6 < /lib65/noderoost-agent/forward.prev; then
+    if [ -e /sys/class/net/docker0 ] || [ -e /sys/class/net/cni0 ] \
+       || [ -S /var/run/docker.sock ] || [ -S /run/containerd/containerd.sock ]; then
+      V4=; V6=
+    fi
+    case "$V4" in 0|1) sysctl -w net.ipv4.ip_forward="$V4" >/dev/null 2>&1 ;; esac
+    case "$V6" in 0|1) sysctl -w net.ipv6.conf.all.forwarding="$V6" >/dev/null 2>&1 ;; esac
+  fi 2>/dev/null
+fi
 update-ca-certificates >/dev/null 2>&1 || update-ca-trust extract >/dev/null 2>&1
 rm -rf /lib65/noderoost-agent
 echo "NodeRoost: агент снят, сертификат CA панели убран из доверенных."

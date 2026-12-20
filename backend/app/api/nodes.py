@@ -330,6 +330,14 @@ async def set_meta(
                         "Шлюз выхода сам не выходит через другой шлюз. "
                         "Сначала снимите принудительный выход у этой ноды.",
                     )
+                if final_force and not gateway and (
+                    (await settings_store.get_agent_all(session)).get(str(node_id), {}).get("exit")
+                ):
+                    raise HTTPException(
+                        status.HTTP_400_BAD_REQUEST,
+                        "Нода сама раздает выход в интернет (окно «Маршруты») и не может "
+                        "выходить через шлюз. Сначала снимите у нее Exit-node.",
+                    )
 
                 await settings_store.set_node_meta(
                     session, node_id, body.description, body.kind, body.admin,

@@ -265,12 +265,22 @@ async def put_agent(
                 "Маршруты и выход в интернет раздает только сервер. "
                 "Задайте ноде тип «Сервер» или «Авто».",
             )
+        # tailscale не дает раздавать выход и пользоваться чужим одновременно:
+        # агент падал бы на каждом цикле, не применяя и маршруты.
+        if body.exit_node and meta.get("force_exit"):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Нода выходит в интернет через шлюз и сама выход раздавать не может. "
+                "Сначала снимите принудительный выход в карточке ноды.",
+            )
         all_cfg = await settings_store.get_agent_all(session)
         cfg = all_cfg.get(node_id, {})
         if not cfg.get("token"):
             cfg["token"] = secrets.token_urlsafe(16)
             cfg["token_at"] = _now_iso()
-        cfg["routes"] = [r.strip() for r in body.routes if r.strip()]
+        # Один и тот же маршрут дважды (после канонизации) - лишний чип в окне и
+        # лишняя строка в журнале.
+        cfg["routes"] = list(dict.fromkeys(r.strip() for r in body.routes if r.strip()))
         cfg["exit"] = body.exit_node
         all_cfg[node_id] = cfg
         await settings_store.set_agent_all(session, all_cfg)
@@ -354,10 +364,13 @@ async def _wanted_hash(session, node_id: str, cfg: dict) -> str:
     что агент кладёт в файл и хеширует у себя."""
     import hashlib
 
+    want_exit = bool(cfg.get("exit", False))
     body = agent.state_body(
         await _wanted_routes(session, node_id, cfg),
-        bool(cfg.get("exit", False)),
-        str(cfg.get("use_exit") or ""),
+        want_exit,
+        # Записи, сохраненные до проверки в API: раздающая выход нода чужим не
+        # пользуется, иначе ее агент не применяет ничего.
+        "" if want_exit else str(cfg.get("use_exit") or ""),
         "true",
     )
     return hashlib.sha256(body.encode()).hexdigest()
