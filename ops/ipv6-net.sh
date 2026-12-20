@@ -56,8 +56,8 @@ case ":$CF:" in *":$OVR:"*) HAVE=1 ;; *) HAVE=0 ;; esac
 PROJ="$(docker compose config 2>/dev/null </dev/null | sed -n 's/^name: *//p' | head -1 || true)"
 [ -n "$PROJ" ] || PROJ="${COMPOSE_PROJECT_NAME:-$(envval COMPOSE_PROJECT_NAME)}"
 [ -n "$PROJ" ] || PROJ="$(basename "$PWD" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-')"
-NET="$(docker network ls -q --filter "label=com.docker.compose.project=$PROJ" \
-    --filter label=com.docker.compose.network=internal </dev/null 2>/dev/null | head -1 || true)"
+NET="$(docker network ls --filter "label=com.docker.compose.project=$PROJ" \
+    --filter label=com.docker.compose.network=internal --format '{{.Name}}' </dev/null 2>/dev/null | head -1 || true)"
 if [ -z "$NET" ] && docker network inspect "${PROJ}_internal" >/dev/null 2>&1 </dev/null; then
     NET="${PROJ}_internal"
 fi
