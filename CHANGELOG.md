@@ -5,7 +5,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.28.1] - 2026-12-21
 
 ### Security
 
