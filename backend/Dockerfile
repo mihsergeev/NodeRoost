@@ -1,18 +1,16 @@
 # база пинуется по дайджесту: плавающий тег переносит сборку на другой образ
 # незаметно для нас — и то, что проверено, перестаёт быть тем, что выкачено
-FROM python:3.15.3-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
+# Alpine (musl): в базе Debian оставались High без исправления у дистрибутива в
+# glibc, libstdc++, sqlite и libacl, которые не убрать из образа. Все колеса
+# из lock-файла есть под musllinux, Python тот же.
+FROM python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 
-# DSA-6613-1: require Debian's security fix for the runtime zlib package.
-# OpenSSL 3.5.10-1~deb13u1 from Debian security: the base image ships 3.5.9,
-# flagged by the image scan with fixed High findings.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
-       openssl libssl3t64 openssl-provider-legacy \
-    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge 1:1.3.dfsg+really1.3.1-1+deb13u1 \
-    && for p in openssl libssl3t64 openssl-provider-legacy; do \
-         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$p")" ge 3.5.10-1~deb13u1 || exit 1; \
-       done \
-    && rm -rf /var/lib/apt/lists/*
+# Исправления базы из репозитория Alpine: upgrade подтягивает все вышедшие (сборка
+# выпуска идет без кеша слоев), нижние границы - те, что закрывают известные High.
+# Нижняя граница, а не точная версия: Alpine держит только последнюю сборку пакета.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache 'busybox>=1.38.0-r13' 'busybox-binsh>=1.38.0-r13' \
+       'ssl_client>=1.38.0-r13' 'sqlite-libs>=3.54.1-r1'
 
 WORKDIR /srv
 
@@ -20,7 +18,9 @@ COPY pyproject.toml requirements.lock ./
 # Зависимости — строго из lock-файла и только с совпавшими хешами: без него дерево
 # зависимостей резолвилось на прод-хосте в момент сборки, то есть выкатывалось
 # что-то, чего никто не проверял (и что мог подменить кто угодно на пути к PyPI).
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+# --only-binary: только готовые колеса (сборочных инструментов в образе нет, а
+# сборка из исходников на месте - это код, которого никто не проверял).
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock
 COPY app ./app
 # Пакет не собираем: сборка wheel тянула бы с PyPI сборщик (hatchling) последней
 # версии и без хешей, то есть ровно то, от чего защищает lock-файл выше. Код
@@ -34,24 +34,17 @@ COPY alembic ./alembic
 # возможностями по умолчанию и правом писать в каталог, который потом читает
 # помощник на хосте. Каталог данных монтируется снаружи, поэтому его владельца
 # выставляем здесь же - на уже существующих установках файлы могли быть от root.
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin noderoost
+# uid и gid 10001 - как раньше: ops/data-owner.sh дает бэкенду запись в data/
+# через группу 10001.
+RUN addgroup -S -g 10001 noderoost \
+    && adduser -S -D -u 10001 -G noderoost -h /home/noderoost -s /sbin/nologin noderoost
 # Байткод складываем на этапе сборки, пока есть root: иначе первый импорт от
 # 10001 упирается в недоступный для записи /srv, __pycache__ не создается, и
 # каждый старт заново компилирует весь пакет.
-RUN python -m compileall -q /srv/app
-# Последний шаг от root: убираем из образа пакеты, которые приложению не нужны,
-# но приносят уязвимости без исправления у Debian (perl-base - Critical в
-# Module::Load, утилиты util-linux - High). Backend не запускает внешних
-# программ: Python, его библиотеки и sh для CMD. Ни один оставшийся пакет от
-# этих не зависит (иначе dpkg отказал бы без --force-depends), dpkg --audit -
-# проверка, что база пакетов цела; список пакетов честный, сканер видит
-# ровно то, что лежит в образе. libuuid1 остается: на нем модуль uuid.
-RUN dpkg --purge --force-remove-essential --force-remove-protected \
-        perl-base util-linux mount login bsdutils ncurses-bin \
-        libmount1 libblkid1 libsmartcols1 liblastlog2-2 \
-    && [ -z "$(dpkg --audit)" ] \
-    && ! command -v perl \
-    && python -c "import uuid, sqlite3, ssl, app.main"
+# Импорт приложения и модулей на C-расширениях - проверка, что колеса под musl
+# встали: ошибка здесь лучше, чем падение контейнера после выкатки.
+RUN python -m compileall -q /srv/app \
+    && python -c "import sqlite3, ssl, zoneinfo, asyncpg, bcrypt, cryptography, greenlet, uvloop, httptools, app.main"
 USER 10001
 
 EXPOSE 8000

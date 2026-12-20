@@ -31,6 +31,25 @@ jobs:
       - name: Version in sync, agent release signed
         run: python ops/check-consistency.py
 
+  # The image runs on Alpine (musl) while the job above tests on glibc: run the
+  # suite inside the image too. panel-watchdog.sh is a host script (GNU tools),
+  # it never runs in the container.
+  backend-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build backend image
+        run: docker build --tag noderoost-backend:ci ./backend
+      - name: Tests inside the image
+        run: >
+          docker run --rm --user 0 -v "$PWD:/repo:ro" -e PYTHONPATH=/repo/backend
+          --entrypoint sh noderoost-backend:ci -c
+          'pip install -q --root-user-action=ignore pytest pytest-asyncio aiosqlite
+          && cd /repo/backend
+          && python -m pytest -q -p no:cacheprovider --ignore=tests/test_panel_watchdog.py tests'
+
   frontend:
     runs-on: ubuntu-latest
     steps:

@@ -5,6 +5,16 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.27.0] - 2026-12-20
+
+### Changed
+
+- The backend image is built on Alpine (`python:3.15.3-alpine3.25`) instead of Debian. The Debian base kept High vulnerabilities without a fix from the distribution in glibc, libstdc++, SQLite and libacl, and these libraries cannot be removed from a Debian image. Python and all dependencies stay the same: every package from the lock file installs as a ready musl wheel with hash checks, and the image installs nothing from source. The user keeps uid and gid 10001, so existing data directories need no changes.
+
+### Security
+
+- CI also runs the backend tests inside the built image, since the image runs on musl and the main test job runs on glibc.
+
 ## [0.26.2] - 2026-12-20
 
 ### Security
