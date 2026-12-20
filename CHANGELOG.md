@@ -5,6 +5,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.26.1] - 2026-12-20
+
+### Security
+
+- With `compose.caddy.yml` the proxy network is usually shared with other projects, and any container on it could reach the panel past `NODEROOST_ALLOW_IPS`, send its own `X-Forwarded-For` (and so pick the key of the login rate limit) and call the headscale management API that is closed from the outside. Now only the frontend is on that network, and it drops every request without the `X-Noderoost-Edge` header that Caddy sets from `NODEROOST_EDGE_SECRET` in `.env`. headscale stays on the internal network: the control server's domain goes through the frontend on port 8081, which blocks `/api/v1` and `/swagger` again. `ops/update.sh` creates the secret on existing installations, `ops/install.sh` on new ones.
+
 ## [0.26.0] - 2026-12-20
 
 ### Security

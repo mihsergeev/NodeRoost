@@ -345,7 +345,7 @@ network, publish it with an override (`ports: ["127.0.0.1:8081:8080"]` for the
 `headscale` service) and proxy to that port.
 If your proxy writes request headers to its logs, drop `X-Noderoost-Agent`
 there: it carries the node agent's token.
-For caddy-docker-proxy there is a ready override: `compose.caddy.yml`.
+For caddy-docker-proxy there is a ready override: `compose.caddy.yml`. The proxy network is usually shared with other projects, so only the frontend joins it and it accepts only requests carrying the `X-Noderoost-Edge` header with `NODEROOST_EDGE_SECRET` from `.env` (Caddy sets it through the labels; `ops/install.sh` and `ops/update.sh` create the value). headscale stays on the internal network: the control server's domain goes through the frontend on port 8081.
 
 ---
 

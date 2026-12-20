@@ -342,7 +342,7 @@ control-сервера повторите правила из `deploy/Caddyfile`
 `headscale`) и проксируйте туда.
 Если прокси пишет заголовки запросов в логи, уберите оттуда `X-Noderoost-Agent`:
 в нем токен агента ноды.
-Для caddy-docker-proxy готовый оверрей уже есть: `compose.caddy.yml`.
+Для caddy-docker-proxy готовый оверрей уже есть: `compose.caddy.yml`. Сеть прокси обычно общая с другими проектами, поэтому в нее входит только frontend, и он принимает лишь запросы с заголовком `X-Noderoost-Edge`, равным `NODEROOST_EDGE_SECRET` из `.env` (Caddy ставит его по меткам, значение создают `ops/install.sh` и `ops/update.sh`). headscale остается во внутренней сети: домен control-сервера идет через frontend на порт 8081.
 
 ---
 

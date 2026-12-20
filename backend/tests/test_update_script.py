@@ -136,6 +136,30 @@ class TestUpdateScript(unittest.TestCase):
             (app / ".env").read_text(encoding="utf-8").splitlines(),
         )
 
+    def test_edge_secret_created_once(self):
+        # compose.caddy.yml без NODEROOST_EDGE_SECRET не стартует: update.sh
+        # создает его до первого вызова compose и дальше не меняет.
+        app = self.plain_install()
+        self.run_update(app)
+        first = [l for l in (app / ".env").read_text(encoding="utf-8").splitlines()
+                 if l.startswith("NODEROOST_EDGE_SECRET=")]
+        self.assertEqual(len(first), 1)
+        self.assertRegex(first[0], r"^NODEROOST_EDGE_SECRET=[0-9a-f]{64}$")
+        self.run_update(app)
+        again = [l for l in (app / ".env").read_text(encoding="utf-8").splitlines()
+                 if l.startswith("NODEROOST_EDGE_SECRET=")]
+        self.assertEqual(again, first)
+
+    def test_empty_edge_secret_is_filled(self):
+        app = self.plain_install()
+        with (app / ".env").open("a", encoding="utf-8") as fh:
+            fh.write("NODEROOST_EDGE_SECRET=\n")
+        self.run_update(app)
+        lines = [l for l in (app / ".env").read_text(encoding="utf-8").splitlines()
+                 if l.startswith("NODEROOST_EDGE_SECRET=")]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"^NODEROOST_EDGE_SECRET=[0-9a-f]{64}$")
+
     def test_no_release_images_builds_locally(self):
         app = self.plain_install()
         _, calls = self.run_update(app, TEST_REGISTRY_EMPTY="1")

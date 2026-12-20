@@ -57,6 +57,21 @@ if [ -z "${NODEROOST_UPDATE_REEXEC:-}" ] && [ "$(cksum < ops/update.sh)" != "$SE
     NODEROOST_UPDATE_REEXEC=1 NODEROOST_UPDATE_PREV="$PREV_REF" exec bash ops/update.sh "$@"
 fi
 
+# Пропуск между caddy-docker-proxy и nginx фронта (compose.caddy.yml): без него
+# compose в этом режиме не стартует. Создаем один раз до первого вызова compose,
+# дальше значение не меняется. С compose.tls.yml он лежит в .env без дела.
+if ! grep -q '^NODEROOST_EDGE_SECRET=..*' .env; then
+    EDGE_SECRET="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+    [ "${#EDGE_SECRET}" -eq 64 ] || { echo "не удалось создать NODEROOST_EDGE_SECRET"; exit 1; }
+    if grep -q '^NODEROOST_EDGE_SECRET=' .env; then
+        sed -i "s|^NODEROOST_EDGE_SECRET=.*|NODEROOST_EDGE_SECRET=$EDGE_SECRET|" .env
+    else
+        printf '\n# Пропуск от caddy-docker-proxy к фронту (compose.caddy.yml), создан ops/update.sh\nNODEROOST_EDGE_SECRET=%s\n' "$EDGE_SECRET" >> .env
+    fi
+    unset EDGE_SECRET
+    echo ">> в .env добавлен NODEROOST_EDGE_SECRET (пропуск от caddy-docker-proxy)"
+fi
+
 NEW="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env.example | head -1)"
 CUR="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env | head -1)"
 if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then

@@ -16,6 +16,15 @@ RUN apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'zlib>=1.4-r
     'libxml2>=2.13.9-r5' 'libexpat>=2.11.0-r0' \
     'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32'
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+# nginx.conf - шаблон: при старте контейнера штатный entrypoint образа nginx
+# подставляет в него NODEROOST_EDGE_SECRET (пропуск от caddy-docker-proxy, см.
+# compose.caddy.yml) и пишет /etc/nginx/conf.d/default.conf. Фильтр - только
+# переменные NODEROOST_*, переменные самого nginx ($host и прочие) не трогаются.
+# Пустой секрет = проверки нет (свой Caddy в compose.tls.yml, свой прокси).
+ENV NGINX_ENVSUBST_FILTER=^NODEROOST_ \
+    NODEROOST_EDGE_SECRET=
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY nginx.conf /etc/nginx/templates/default.conf.template
+COPY nginx-public.conf /etc/nginx/noderoost/public.conf
 COPY --from=build /build/dist /usr/share/nginx/html
-EXPOSE 80
+EXPOSE 80 8081
