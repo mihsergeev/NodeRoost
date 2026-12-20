@@ -39,6 +39,19 @@ RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin noderoost
 # 10001 упирается в недоступный для записи /srv, __pycache__ не создается, и
 # каждый старт заново компилирует весь пакет.
 RUN python -m compileall -q /srv/app
+# Последний шаг от root: убираем из образа пакеты, которые приложению не нужны,
+# но приносят уязвимости без исправления у Debian (perl-base - Critical в
+# Module::Load, утилиты util-linux - High). Backend не запускает внешних
+# программ: Python, его библиотеки и sh для CMD. Ни один оставшийся пакет от
+# этих не зависит (иначе dpkg отказал бы без --force-depends), dpkg --audit -
+# проверка, что база пакетов цела; список пакетов честный, сканер видит
+# ровно то, что лежит в образе. libuuid1 остается: на нем модуль uuid.
+RUN dpkg --purge --force-remove-essential --force-remove-protected \
+        perl-base util-linux mount login bsdutils ncurses-bin \
+        libmount1 libblkid1 libsmartcols1 liblastlog2-2 \
+    && [ -z "$(dpkg --audit)" ] \
+    && ! command -v perl \
+    && python -c "import uuid, sqlite3, ssl, app.main"
 USER 10001
 
 EXPOSE 8000

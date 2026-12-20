@@ -5,6 +5,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.26.2] - 2026-12-20
+
+### Security
+
+- The backend image no longer contains `perl-base`, the `util-linux` tools (`mount`, `login`, `bsdutils` and their libraries) and `ncurses-bin`. The backend does not run external programs, and these packages carried vulnerabilities that Debian does not fix (two Critical ones in Perl's Module::Load). The packages are removed in the last build step, the package database stays consistent, and image scanners see exactly what is in the image.
+
 ## [0.26.1] - 2026-12-20
 
 ### Security
