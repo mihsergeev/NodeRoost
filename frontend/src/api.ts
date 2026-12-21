@@ -472,10 +472,15 @@ export function listApiKeys(): Promise<ApiKey[]> {
   return api<ApiKey[]>('/api/apikeys')
 }
 
-export function createApiKey(expiration_days: number): Promise<ApiKeyCreated> {
+// Нужен текущий пароль, при включенной 2FA и код (иначе 400 «otp_required»).
+export function createApiKey(
+  expiration_days: number,
+  password: string,
+  otp?: string,
+): Promise<ApiKeyCreated> {
   return api<ApiKeyCreated>('/api/apikeys', {
     method: 'POST',
-    body: JSON.stringify({ expiration_days }),
+    body: JSON.stringify(otp ? { expiration_days, password, otp } : { expiration_days, password }),
   })
 }
 
@@ -733,14 +738,22 @@ export function putBackupConfig(cfg: BackupConfig): Promise<BackupConfig> {
   })
 }
 
-// Скачивание бинарного архива: fetch с Bearer → blob → <a download>
-export async function downloadBackup(name: string): Promise<void> {
+// Скачивание бинарного архива: POST с паролем (и кодом 2FA) → blob → <a download>.
+// Архив дает доступ ко всей сети, одного токена сессии сервер для него не принимает.
+export async function downloadBackup(name: string, password: string, otp?: string): Promise<void> {
   const token = getToken()
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) headers['Authorization'] = `Bearer ${token}`
   const res = await fetch(`/api/backup/file/${encodeURIComponent(name)}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    method: 'POST',
+    headers,
+    body: JSON.stringify(otp ? { password, otp } : { password }),
   })
   if (res.status === 401) await checkUnauthorized(token)
-  if (!res.ok) throw new ApiError(tr('Не удалось скачать бэкап'), res.status)
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new ApiError(body ? errorText(body, res.status) : tr('Не удалось скачать бэкап'), res.status)
+  }
   const blob = await res.blob()
   checkSession(token)
   saveBlob(blob, name)

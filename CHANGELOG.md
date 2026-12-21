@@ -5,6 +5,16 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.29.0] - 2026-12-21
+
+### Security
+
+- Downloading a backup and creating a Headscale API key now ask for the current password, and for a 2FA code when 2FA is on, the same as changing the password. The archive holds the Headscale database, the CA key and the panel settings, and an API key gives full access to Headscale past the panel. Before, a stolen session token was enough for either. A downloaded archive is also recorded in the audit log.
+
+### Changed
+
+- The backup download is `POST /api/backup/file/{name}` with `{"password": ..., "otp": ...}` in the body instead of `GET`. `POST /api/apikeys` takes the same `password` and `otp` fields. Without a code while 2FA is on, both answer 400 `otp_required`.
+
 ## [0.28.1] - 2026-12-21
 
 ### Security

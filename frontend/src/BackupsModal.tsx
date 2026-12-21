@@ -11,6 +11,7 @@ import {
   type BackupFile,
 } from './api'
 import { useI18n } from './i18n'
+import { StepUpModal } from './StepUpModal'
 import { useModalDismiss } from './useModalDismiss'
 
 function fmtSize(n: number): string {
@@ -41,6 +42,8 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const listSequence = useRef(0)
+  // Архив, для которого спрашиваем пароль перед скачиванием.
+  const [pending, setPending] = useState<string | null>(null)
 
   function handle(err: unknown) {
     if (err instanceof ApiError && err.status === 401) onUnauthorized()
@@ -118,15 +121,13 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
     }
   }
 
-  async function dl(name: string) {
-    try {
-      await downloadBackup(name)
-    } catch (err) {
-      handle(err)
-    }
+  function dl(name: string) {
+    setError(null)
+    setPending(name)
   }
 
   return (
+    <>
     <div className="modal-backdrop" onClick={dismiss}>
       <div
         className="card modal modal-wide"
@@ -256,5 +257,16 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
         </p>
       </div>
     </div>
+    {pending && (
+      <StepUpModal
+        title={t('Скачать бэкап')}
+        hint={t('В архиве база headscale, ключ CA и настройки панели — с ним доступна вся сеть. Подтвердите паролем.')}
+        action={t('Скачать')}
+        onConfirm={(password, otp) => downloadBackup(pending, password, otp)}
+        onClose={() => setPending(null)}
+        onUnauthorized={onUnauthorized}
+      />
+    )}
+    </>
   )
 }

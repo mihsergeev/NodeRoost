@@ -36,6 +36,7 @@ const ACTIONS: Record<string, string> = {
   user_delete: 'Удалён пользователь',
   preauthkey_expire: 'Истёк ключ подключения',
   backup_run: 'Бэкап',
+  backup_download: 'Скачан бэкап',
   login_fail: 'Неверный пароль',
   login_2fa_fail: 'Неверный код 2FA',
   login_lockout: 'Вход заблокирован после неудач',

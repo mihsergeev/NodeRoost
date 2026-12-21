@@ -22,6 +22,7 @@ import {
   type TsMirror,
 } from './api'
 import { useI18n } from './i18n'
+import { StepUpModal } from './StepUpModal'
 import { useHeadscaleRestart } from './useHeadscaleRestart'
 
 function fmtDate(iso: string | null): string {
@@ -83,6 +84,7 @@ export function SettingsPage({
   const [info, setInfo] = useState<HsInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showCreate, setShowCreate] = useState(false)
+  const [confirmCreate, setConfirmCreate] = useState(false)
   const [days, setDays] = useState(90)
   const [creating, setCreating] = useState(false)
   const [newKey, setNewKey] = useState<ApiKeyCreated | null>(null)
@@ -397,16 +399,15 @@ export function SettingsPage({
     }
   }
 
-  async function create() {
+  // Ключ создается после подтверждения паролем (окно StepUpModal): ошибки
+  // запроса разбирает окно, здесь только результат.
+  async function create(password: string, otp?: string) {
     setCreating(true)
     setError(null)
     try {
-      setNewKey(await createApiKey(days))
+      setNewKey(await createApiKey(days, password, otp))
       setShowCreate(false)
       loadKeys()
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) onUnauthorized()
-      else setError(err instanceof Error ? err.message : t('Ошибка'))
     } finally {
       setCreating(false)
     }
@@ -514,10 +515,21 @@ export function SettingsPage({
                 <option value={3650}>10 {t('лет')}</option>
               </select>
             </label>
-            <button onClick={create} disabled={creating}>
+            <button onClick={() => setConfirmCreate(true)} disabled={creating}>
               {creating ? t('Создание…') : t('Создать')}
             </button>
           </div>
+        )}
+
+        {confirmCreate && (
+          <StepUpModal
+            title={t('Новый API-ключ')}
+            hint={t('Ключ дает полный доступ к API headscale в обход панели. Подтвердите паролем.')}
+            action={t('Создать')}
+            onConfirm={create}
+            onClose={() => setConfirmCreate(false)}
+            onUnauthorized={onUnauthorized}
+          />
         )}
 
         {newKey && (

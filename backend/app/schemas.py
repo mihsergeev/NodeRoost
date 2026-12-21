@@ -625,7 +625,14 @@ class ApiKeyOut(BaseModel):
     is_panel: bool = False  # ключ, которым ходит сама панель (не истекать!)
 
 
-class ApiKeyCreateIn(RequestModel):
+class StepUpIn(RequestModel):
+    """Текущий пароль и, при включенной 2FA, код - для выдачи бэкапа или ключа."""
+
+    password: str = Field(min_length=1, max_length=128)
+    otp: str | None = Field(None, max_length=16)
+
+
+class ApiKeyCreateIn(StepUpIn):
     expiration_days: int = Field(default=90, ge=1, le=3650)
 
 

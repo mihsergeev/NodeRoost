@@ -7,7 +7,8 @@ from fastapi.responses import FileResponse
 from app import audit, autobackup, backup, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
-from app.schemas import BackupConfig, BackupFileInfo, BackupRunResult
+from app.api.auth import require_step_up
+from app.schemas import BackupConfig, BackupFileInfo, BackupRunResult, StepUpIn
 
 log = logging.getLogger("noderoost.backup")
 
@@ -58,8 +59,12 @@ async def run_backup(
     )
 
 
-@router.get("/file/{name}")
-async def download_backup(name: str, _: CurrentUser) -> Response:
+# POST с паролем, а не GET: в архиве база headscale, ключ CA и настройки панели,
+# то есть полный доступ к сети. Одного токена сессии для этого мало.
+@router.post("/file/{name}")
+async def download_backup(
+    name: str, body: StepUpIn, request: Request, user: CurrentUser, session: SessionDep
+) -> Response:
     settings = get_settings()
     if not backup.is_backup_name(name):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Некорректное имя файла")
@@ -68,6 +73,8 @@ async def download_backup(name: str, _: CurrentUser) -> Response:
     # анти-traversal: итоговый путь обязан лежать внутри каталога бэкапов
     if os.path.dirname(os.path.abspath(path)) != os.path.abspath(d) or not os.path.isfile(path):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл не найден")
+    await require_step_up(session, request, user, body.password, body.otp)
+    await audit.record(session, user.username, "backup_download", name)
     # Отдаём потоком: архив вместе с базой control-сервера бывает в десятки
     # мегабайт, и читать его целиком в память на каждое скачивание ни к чему.
     return FileResponse(

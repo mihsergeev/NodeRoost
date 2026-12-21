@@ -74,6 +74,25 @@ async def _require_password(request: Request, user: User, password: str) -> None
     ratelimit.clear(key)
 
 
+async def require_step_up(
+    session: AsyncSession, request: Request, user: User, password: str, otp: str | None,
+) -> None:
+    """Повторная проверка перед выдачей того, что дает полный доступ без входа:
+    архива бэкапа (база headscale, ключ CA, настройки панели) и API-ключа headscale.
+
+    Угнанного токена для этого мало: нужен текущий пароль, а при включенной 2FA и
+    одноразовый код - как при смене пароля. Без кода ответ 400 «otp_required»,
+    по нему интерфейс показывает поле кода.
+    """
+    await _require_password(request, user, password)
+    if not user.totp_enabled:
+        return
+    if not otp:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "otp_required")
+    await _consume_stepup_totp(session, request, user, otp)
+    await session.commit()
+
+
 async def _update_auth_user(
     session: AsyncSession, user: User, *, consume_counter: int | None = None, **values,
 ) -> bool:

@@ -304,6 +304,7 @@ const EN: Record<string, string> = {
   'Удалён пользователь': 'User deleted',
   'Истёк ключ подключения': 'Pre-auth key expired',
   'Бэкап': 'Backup',
+  'Скачан бэкап': 'Backup downloaded',
   'Добавить сервер': 'Add server',
   'Добавить устройство': 'Add device',
 
@@ -787,6 +788,12 @@ const EN: Record<string, string> = {
 
   // --- смена пароля ---
   'Текущий пароль': 'Current password',
+  'Скачать бэкап': 'Download backup',
+  'В архиве база headscale, ключ CA и настройки панели — с ним доступна вся сеть. Подтвердите паролем.':
+    'The archive holds the headscale database, the CA key and the panel settings: whoever has it has the whole network. Confirm with your password.',
+  'Новый API-ключ': 'New API key',
+  'Ключ дает полный доступ к API headscale в обход панели. Подтвердите паролем.':
+    'The key gives full access to the headscale API, bypassing the panel. Confirm with your password.',
   'Новый пароль (мин. 8 символов)': 'New password (min. 8 characters)',
   'Повторите новый пароль': 'Repeat new password',
   'Пароль изменён. Все прежние сессии завершены.':

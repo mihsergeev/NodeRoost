@@ -13,6 +13,7 @@ import yaml
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app import audit, ca, certs, dnsreach, dnsrecords, policy_apply, settings_store, tsmirror
+from app.api.auth import require_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.hs_client import get_client
@@ -118,6 +119,9 @@ async def create_apikey(
 ) -> ApiKeyCreatedOut:
     settings = get_settings()
     require_hs(settings)
+    # Ключ дает полный доступ к API headscale в обход панели: угнанного токена
+    # сессии для него мало (см. require_step_up).
+    await require_step_up(session, request, user, body.password, body.otp)
     client = get_client(settings)
     exp = datetime.now(timezone.utc) + timedelta(days=body.expiration_days)
     exp_iso = exp.isoformat().replace("+00:00", "Z")
