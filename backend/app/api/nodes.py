@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
 
-from app import aclgen, audit, ca, enroll, exitvia, geoip, hostinfo, routing, settings_store
+from app import aclgen, audit, ca, enroll, exitvia, geoip, hostinfo, noderefs, routing, settings_store
 from app.clientip import client_ip
 from app.config import get_settings
 from app.api.auth import confirm_step_up
@@ -333,7 +333,13 @@ async def set_meta(
         # политики, а он здесь взят, так что прочитанное не устареет до записи.
         meta = await settings_store.get_node_meta(session)
         stored = meta.get(node_id) or {}
-        if body.admin and not stored.get("admin") and not stepped_up:
+        # Флаг от прежней машины с тем же id (headscale отдал id другой) новой
+        # машине не принадлежит: политика его и так не выдает (noderefs), и
+        # «оставить» его без пароля тоже нельзя.
+        was_admin = bool(stored.get("admin")) and node_id not in noderefs.stale_ids(
+            [node], await noderefs.load(session)
+        )
+        if body.admin and not was_admin and not stepped_up:
             # На входе нода была админской, а флаг сняли, пока запрос ждал
             # замка: тогда это новая выдача, и без пароля она не проходит.
             await confirm_step_up(session, request, user, body.password, body.otp)

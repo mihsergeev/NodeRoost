@@ -6,6 +6,7 @@ import socket
 
 from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import ValidationError
 
 from app import audit, policy_apply, settings_store
 from app.api.auth import confirm_step_up
@@ -102,8 +103,25 @@ def grants_more(new: list[dict], old: list[dict]) -> bool:
     когда появляется новое или измененное правило: снять лишний доступ должно
     быть можно быстро и без лишних вопросов.
     """
-    known = {_rule_key(r) for r in old}
+    known = {_rule_key(r) for r in _as_submitted(old)}
     return any(_rule_key(r) not in known for r in new)
+
+
+def _as_submitted(rules: list[dict]) -> list[dict]:
+    """Сохраненные правила в том виде, в каком их отдала бы схема запроса.
+
+    Новые правила проходят через AclRule (роль - в нижнем регистре и т.п.), а
+    сохраненные раньше могли остаться как ввели («Web»). Без приведения такое
+    правило считалось новым, и пароль спрашивали даже при удалении другого.
+    Правило, которое схема уже не примет, пропускаем: совпасть с новым оно не может.
+    """
+    out: list[dict] = []
+    for r in rules:
+        try:
+            out.append(AclRule.model_validate(r).model_dump())
+        except ValidationError:
+            continue
+    return out
 
 
 @router.get("/rules", response_model=AclRulesOut)

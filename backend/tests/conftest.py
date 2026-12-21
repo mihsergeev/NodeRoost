@@ -27,18 +27,23 @@ ADMIN_PASSWORD = "fakepass-conftest"
 
 @pytest.fixture(autouse=True)
 def _fresh_write_locks(monkeypatch):
-    """Свои замки политики и настроек на каждый тест.
+    """Свои замки политики, настроек, DNS и слоты bcrypt на каждый тест.
 
-    У каждого теста свой цикл событий, а asyncio.Lock, на котором однажды
-    ждали, привязывается к циклу: следующий тест, где замок снова занят
+    У каждого теста свой цикл событий, а asyncio.Lock или Semaphore, на котором
+    однажды ждали, привязывается к циклу: следующий тест, где замок снова занят
     параллельным запросом, падал бы с «bound to a different event loop».
     """
     import asyncio
 
     from app import policy_apply, settings_store
+    from app.api import auth as auth_api
+    from app.api import settings as settings_api
 
     monkeypatch.setattr(policy_apply, "_write_lock", asyncio.Lock())
     monkeypatch.setattr(settings_store, "_write_lock", asyncio.Lock())
+    monkeypatch.setattr(settings_api, "_dns_write_lock", asyncio.Lock())
+    # столько же слотов, сколько в app/api/auth.py
+    monkeypatch.setattr(auth_api, "_BCRYPT_SLOTS", asyncio.Semaphore(2))
 
 
 @pytest_asyncio.fixture

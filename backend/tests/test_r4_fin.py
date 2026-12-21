@@ -358,3 +358,74 @@ async def test_admin_flag_password_is_checked_once(session, monkeypatch):
     # уже админская нода: подтверждение не нужно
     await _set_meta(session, "6", admin=True)
     assert checked == ["secret"]
+
+
+async def test_admin_flag_of_a_reused_node_id_needs_step_up(session, monkeypatch):
+    """headscale отдал id другой машине: флаг admin прежней машины не дает
+    новой оставить его себе без пароля."""
+    from app import noderefs
+    from app.api import nodes as api_nodes
+
+    hs = _Control([{"id": "6", "ipAddresses": ["100.64.0.6"], "tags": [],
+                    "machineKey": "mkey:new"}])
+    _patch(monkeypatch, api_nodes, hs)
+    await settings_store.set_node_meta(session, "6", kind="device", admin=True)
+    await settings_store.set_raw(
+        session, noderefs.IDENT_KEY, json.dumps({"fp": {"6": {"mkey": "old"}}})
+    )
+    with pytest.raises(HTTPException) as e:
+        await _set_meta(session, "6", admin=True)
+    assert e.value.status_code == 400 and e.value.detail == "stepup_required"
+    assert hs.pushes == 0
+
+    # та же машина (отпечаток совпадает) - флаг уже ее, пароль не нужен
+    await settings_store.set_raw(
+        session, noderefs.IDENT_KEY, json.dumps({"fp": {"6": {"mkey": "new"}}})
+    )
+    out = await _set_meta(session, "6", admin=True)
+    assert out.admin
+
+
+# --- подтверждение правил: сохраненные правила в виде схемы ------------------------
+
+
+def test_stored_rule_in_old_case_is_not_a_new_grant():
+    from app.api.policy import grants_more
+    from app.schemas import AclRule
+
+    web = {"src": {"kind": "tag", "value": "Web"}, "dst": {"kind": "servers", "value": ""},
+           "ports": "22"}
+    db = {"src": {"kind": "tag", "value": "db"}, "dst": {"kind": "servers", "value": ""},
+          "ports": "5432"}
+    broken = {"src": {"kind": "tag", "value": "a b"}, "dst": {"kind": "any"}, "ports": "*"}
+    stored = [web, db, broken]
+    # клиент прислал набор без db: «Web» пришел через схему уже как «web»
+    sent = [AclRule.model_validate(web).model_dump()]
+    assert sent[0]["src"]["value"] == "web"
+    assert not grants_more(sent, stored)
+    # новое правило по-прежнему требует пароля
+    sent.append({"src": {"kind": "tag", "value": "ops"}, "dst": {"kind": "servers", "value": ""},
+                 "ports": "*"})
+    assert grants_more(sent, stored)
+
+
+async def test_removing_a_rule_next_to_an_old_case_rule_needs_no_password(
+    session, monkeypatch
+):
+    from app.api import policy as api_policy
+    from app.api.policy import _rules_revision
+
+    hs = _Control(_servers("5", "6"))
+    _patch(monkeypatch, api_policy, hs)
+    stored = [
+        {"src": {"kind": "tag", "value": "Servers"}, "dst": {"kind": "node", "value": "5"},
+         "ports": "22"},
+        _rule("443"),
+    ]
+    await settings_store.set_acl_rules(session, stored)
+    from app.api.policy import put_rules
+    from app.schemas import AclRulesIn
+
+    body = AclRulesIn(rules=[stored[0]], revision=_rules_revision(stored))
+    out = await put_rules(body, None, USER, session)  # без пароля
+    assert [r.src.value for r in out.rules] == ["servers"]
