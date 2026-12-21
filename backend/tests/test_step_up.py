@@ -24,6 +24,7 @@ def _code(secret: str, step: int = 0) -> str:
 
 async def _headers(client):
     r = await client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
+    assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
@@ -47,22 +48,23 @@ async def test_backup_download_needs_the_password_and_the_2fa_code(client, tmp_p
     setup = await client.post("/api/auth/2fa/setup", json={"password": ADMIN_PASSWORD}, headers=h)
     secret = setup.json()["secret"]
     enable = await client.post(
-        "/api/auth/2fa/enable", json={"otp": _code(secret), "password": ADMIN_PASSWORD}, headers=h
+        "/api/auth/2fa/enable", json={"otp": _code(secret, -1), "password": ADMIN_PASSWORD}, headers=h
     )
     assert enable.status_code == 200
     try:
         no_code = await client.post(url, json={"password": ADMIN_PASSWORD}, headers=h)
         assert no_code.status_code == 400 and no_code.json()["detail"] == "otp_required"
-        code = _code(secret, 1)
+        code = _code(secret)
         with_code = await client.post(url, json={"password": ADMIN_PASSWORD, "otp": code}, headers=h)
         assert with_code.status_code == 200 and with_code.content == b"archive-bytes"
         # Код одноразовый: подсмотренный не годится для второго скачивания.
         again = await client.post(url, json={"password": ADMIN_PASSWORD, "otp": code}, headers=h)
         assert again.status_code == 400
     finally:
-        # База у тестов общая - возвращаем учетку без 2FA.
+        # База у тестов общая - возвращаем учетку без 2FA. Коды -1, 0, +1 шаг:
+        # сервер принимает окно в один шаг, а каждый код годится один раз.
         off = await client.post(
-            "/api/auth/2fa/disable", json={"otp": _code(secret, 2), "password": ADMIN_PASSWORD}, headers=h
+            "/api/auth/2fa/disable", json={"otp": _code(secret, 1), "password": ADMIN_PASSWORD}, headers=h
         )
         assert off.status_code == 200
         get_settings.cache_clear()
