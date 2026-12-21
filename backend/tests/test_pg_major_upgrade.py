@@ -36,7 +36,7 @@ frontend
     "compose start db")
         [ "${TEST_NO_DB_CONTAINER:-0}" = 1 ] && { echo "no container found for project" >&2; exit 1; }
         exit 0 ;;
-    "compose exec -T db pg_isready -q") exit 0 ;;
+    "compose exec -T db sh -c"*"pg_isready"*) exit 0 ;;
     "compose exec -T db sh -c"*"printenv PG_MAJOR") echo "${TEST_RUN_MAJOR:-18}"; exit 0 ;;
     "compose exec -T db sh -c"*"pg_dump"*)
         [ "${TEST_DUMP:-ok}" = ok ] || { echo "pg_dump: error: connection lost" >&2; exit 1; }
@@ -50,7 +50,7 @@ frontend
         echo "${TEST_IMAGE_MAJOR:-19}" > "data/postgres/$pgdata/PG_VERSION"
         touch "$TEST_STATE.ct"
         exit 0 ;;
-    "exec "*"pg_isready -h 127.0.0.1 -q") exit 0 ;;
+    "exec -i "*"pg_isready -h 127.0.0.1"*) exit 0 ;;
     "inspect -f {{.State.Running}} "*) echo true; exit 0 ;;
     "inspect -f {{.State.ExitCode}} "*) echo 0; exit 0 ;;
     "inspect "*) [ -e "$TEST_STATE.ct" ]; exit ;;

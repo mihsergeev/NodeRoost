@@ -150,7 +150,7 @@ if [ "$WAS_DB" = 0 ]; then
     STARTED_DB=1
 fi
 deadline=$((SECONDS + 120))
-until docker compose exec -T db pg_isready -q </dev/null >/dev/null 2>&1; do
+until old_sh 'exec pg_isready -q -U "$U" -d "$D"' </dev/null >/dev/null 2>&1; do
     [ "$SECONDS" -lt "$deadline" ] || fail "Postgres $OLD не ответил за 2 минуты: docker compose logs db"
     sleep 2
 done
@@ -186,8 +186,9 @@ echo "   создаю кластер Postgres $NEW и загружаю дамп�
 docker compose run -d --no-deps --name "$CT" \
     -e "PGDATA=/var/lib/postgresql/.nr-upgrade-$NEW/docker" db </dev/null >/dev/null
 # Во время initdb сервер слушает только сокет: готов тот, кто отвечает по TCP.
+# Роль явно: без -U pg_isready ходит от root, и в логе базы остается FATAL.
 deadline=$((SECONDS + 180))
-until docker exec "$CT" pg_isready -h 127.0.0.1 -q >/dev/null 2>&1; do
+until new_sh 'exec pg_isready -h 127.0.0.1 -q -U "$U" -d "$D"' </dev/null >/dev/null 2>&1; do
     [ "$(docker inspect -f '{{.State.Running}}' "$CT" 2>/dev/null)" = true ] \
         || fail "Postgres $NEW не запустился."
     [ "$SECONDS" -lt "$deadline" ] || fail "Postgres $NEW не ответил за 3 минуты."
