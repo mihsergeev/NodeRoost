@@ -40,10 +40,13 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
   const [devBusy, setDevBusy] = useState(false)
 
   // Истекшая сессия - выход на вход, а не ошибка в окне. Неверный пароль или
-  // код бэкенд отдает 400, так что 401 здесь значит только сессию.
+  // код бэкенд отдает 400, так что 401 здесь значит только сессию. Отказы
+  // сервера приходят по-русски, известные переводим: «Неверный текущий пароль»,
+  // «Неверный код», «Код уже использован — дождитесь следующего»,
+  // «Слишком много неверных попыток — подождите немного.».
   function fail(err: unknown, fallback = t('Ошибка')) {
     if (err instanceof ApiError && err.status === 401) onUnauthorized()
-    else setError(err instanceof Error ? err.message : fallback)
+    else setError(err instanceof Error ? t(err.message) : fallback)
   }
 
   const handleLoadError = useEffectEvent((err: unknown) => fail(err))

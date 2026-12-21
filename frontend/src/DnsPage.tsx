@@ -833,6 +833,7 @@ export function DnsPage({ onUnauthorized }: Props) {
           onApply={(next) => void applyGrant(next)}
         />
       )}
+      {acl.stepUpModal}
     </>
   )
 }

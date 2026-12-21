@@ -11,6 +11,7 @@ import {
 } from './api'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 
 type Props = {
   node: Node
@@ -23,6 +24,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
   const { t } = useI18n()
   const titleId = useId()
   const dismiss = useModalDismiss(onClose)
+  const stepUp = useStepUp(onUnauthorized)
   const [os, setOs] = useState<NodeOs>('linux')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -78,8 +80,20 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
     setBusy(true)
     setError(null)
     try {
-      setResult(await reconnectNode(node.id, os))
+      // Новый ключ подключения выдается только после пароля (и кода 2FA).
+      // Отмена окна - запись ноды не тронута.
+      setResult(
+        await stepUp.ask(
+          {
+            title: t('Переподключение ноды'),
+            hint: t('Скрипт содержит ключ, которым любая машина подключится к сети с ролями этой ноды. Подтвердите паролем.'),
+            action: t('Получить скрипт'),
+          },
+          (s) => reconnectNode(node.id, os, s),
+        ),
+      )
     } catch (err) {
+      if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
         return
@@ -102,6 +116,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
   }
 
   return (
+    <>
     <div className="modal-backdrop" onClick={dismiss}>
       <div
         className="card modal modal-wide"
@@ -178,5 +193,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
         )}
       </div>
     </div>
+    {stepUp.modal}
+    </>
   )
 }

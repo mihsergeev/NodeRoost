@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { ApiError, get2FA } from './api'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { ApiError, get2FA, type StepUp } from './api'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 
@@ -16,7 +16,8 @@ type Props = {
 }
 
 // Подтверждение паролем (и кодом 2FA, если она включена) перед выдачей того, что
-// дает доступ без входа в панель: архива бэкапа и API-ключа headscale.
+// дает доступ без входа в панель (архив бэкапа, API-ключ headscale), выпускает
+// машину в сеть (ключ подключения) или расширяет доступ (правило, флаг «админ»).
 export function StepUpModal({ title, hint, action, onConfirm, onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
@@ -151,4 +152,78 @@ export function StepUpModal({ title, hint, action, onConfirm, onClose, onUnautho
       </form>
     </div>
   )
+}
+
+// Окно подтверждения закрыли без выполнения: вызывающему показывать нечего.
+export class StepUpCancelled extends Error {
+  constructor() {
+    super('step-up cancelled')
+    this.name = 'StepUpCancelled'
+  }
+}
+
+// Сервер просит подтверждение у операции, где пароль необязателен (например,
+// правка доступов без нового правила его не требует).
+export function isStepUpRequired(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 400 && err.message === 'stepup_required'
+}
+
+type StepUpTexts = { title: string; hint: string; action: string }
+type PendingStepUp = StepUpTexts & {
+  run: (stepUp: StepUp) => Promise<void>
+  finish: (done: boolean) => void
+}
+
+// Подтверждение как обещание: ask(тексты, run) открывает окно, выполняет run с
+// паролем и кодом и отдает его результат. Ошибки run (неверный пароль, нужен
+// код) окно показывает само и ждет новой попытки. Отмена - StepUpCancelled, и
+// run тогда не выполнен ни разу успешно. Окно (modal) рендерит вызывающий.
+export function useStepUp(onUnauthorized: () => void): {
+  ask: <T>(texts: StepUpTexts, run: (stepUp: StepUp) => Promise<T>) => Promise<T>
+  modal: ReactNode
+} {
+  const [pending, setPending] = useState<PendingStepUp | null>(null)
+  const current = useRef<PendingStepUp | null>(null)
+
+  const ask = useCallback(
+    <T,>(texts: StepUpTexts, run: (stepUp: StepUp) => Promise<T>) =>
+      new Promise<T>((resolve, reject) => {
+        let result: { value: T } | null = null
+        const entry: PendingStepUp = {
+          ...texts,
+          run: async (stepUp) => {
+            result = { value: await run(stepUp) }
+          },
+          finish: (done) => {
+            if (current.current !== entry) return
+            current.current = null
+            setPending(null)
+            if (done && result) resolve(result.value)
+            else reject(new StepUpCancelled())
+          },
+        }
+        current.current?.finish(false)
+        current.current = entry
+        setPending(entry)
+      }),
+    [],
+  )
+
+  // Окно убрали вместе с родителем: ожидающий вызов не должен висеть вечно.
+  useEffect(() => () => current.current?.finish(false), [])
+
+  const modal = pending && (
+    <StepUpModal
+      title={pending.title}
+      hint={pending.hint}
+      action={pending.action}
+      onConfirm={(password, otp) => pending.run(otp ? { password, otp } : { password })}
+      onClose={() => pending.finish(true)}
+      onUnauthorized={() => {
+        pending.finish(false)
+        onUnauthorized()
+      }}
+    />
+  )
+  return { ask, modal }
 }

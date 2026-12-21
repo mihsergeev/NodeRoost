@@ -13,6 +13,7 @@ import {
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 import { NODE_NAME_RE, suggestNodeName } from './nodename'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 
 type Props = {
   kind: 'server' | 'device'
@@ -25,6 +26,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
   const { t } = useI18n()
   const titleId = useId()
   const dismiss = useModalDismiss(onClose)
+  const stepUp = useStepUp(onUnauthorized)
   const [name, setName] = useState('')
   // Имя ноды становится её именем в сети, поэтому латиница, цифры и дефис.
   // Человек об этом не знает и пишет «corp o8 терминал»; вместо отказа показываем
@@ -108,8 +110,20 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
     setBusy(true)
     setError(null)
     try {
-      setResult(await enrollNode(name, os))
+      // Ключ подключения - это новая машина в сети: сервер выдает его только
+      // после пароля (и кода 2FA). Отмена окна - ничего не создано.
+      setResult(
+        await stepUp.ask(
+          {
+            title: t('Подключение ноды'),
+            hint: t('Скрипт содержит ключ, которым любая машина подключится к сети. Подтвердите паролем.'),
+            action: t('Получить скрипт'),
+          },
+          (s) => enrollNode(name, os, s),
+        ),
+      )
     } catch (err) {
+      if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
         return
@@ -143,6 +157,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
   }
 
   return (
+    <>
     <div className="modal-backdrop" onClick={dismiss}>
       <div
         className="card modal modal-wide"
@@ -330,5 +345,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         )}
       </div>
     </div>
+    {stepUp.modal}
+    </>
   )
 }
