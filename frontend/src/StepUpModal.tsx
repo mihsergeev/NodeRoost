@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ApiError, get2FA } from './api'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
@@ -8,8 +8,9 @@ type Props = {
   hint: string
   action: string
   // Запрос с паролем и кодом. Ошибку бросает как есть: окно разберет 401,
-  // «otp_required» и неверный пароль само.
-  onConfirm: (password: string, otp?: string) => Promise<void>
+  // «otp_required» и неверный пароль само. signal прерывается, если окно
+  // убрали во время запроса (выход, закрытие родителя): архив тогда не сохраняется.
+  onConfirm: (password: string, otp: string | undefined, signal: AbortSignal) => Promise<void>
   onClose: () => void
   onUnauthorized: () => void
 }
@@ -19,12 +20,21 @@ type Props = {
 export function StepUpModal({ title, hint, action, onConfirm, onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
-  const dismiss = useModalDismiss(onClose)
+  // Пока запрос идет, окно не закрывается: иначе архив все равно скачается,
+  // а созданный API-ключ никто не увидит.
+  const busyRef = useRef(false)
+  const abortRef = useRef<AbortController | null>(null)
+  const close = () => {
+    if (!busyRef.current) onClose()
+  }
+  const dismiss = useModalDismiss(close)
   const [password, setPassword] = useState('')
   const [needOtp, setNeedOtp] = useState(false)
   const [otp, setOtp] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // поле кода появилось после ответа сервера - фокус в него
+  const [otpPrompted, setOtpPrompted] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -37,31 +47,47 @@ export function StepUpModal({ title, hint, action, onConfirm, onClose, onUnautho
       })
     return () => controller.abort()
   }, [])
+  useEffect(() => () => abortRef.current?.abort(), [])
 
-  const canSubmit = !!password && (!needOtp || !!otp.trim()) && !busy
+  // Приложения показывают код группами («123 456»).
+  const code = otp.replace(/\s+/g, '')
+
+  const canSubmit = !!password && (!needOtp || !!code) && !busy
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (!canSubmit) return
+    const controller = new AbortController()
+    abortRef.current = controller
+    busyRef.current = true
     setBusy(true)
     setError(null)
     try {
-      await onConfirm(password, needOtp ? otp.trim() : undefined)
+      await onConfirm(password, needOtp ? code : undefined, controller.signal)
+      if (controller.signal.aborted) return
+      busyRef.current = false
       onClose()
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
         return
       }
+      if (controller.signal.aborted) return
       if (err instanceof ApiError && err.status === 400 && err.message === 'otp_required') {
         setNeedOtp(true)
+        setOtpPrompted(true)
         setError(t('Введите код из приложения-аутентификатора'))
         return
       }
       // Код одноразовый: после отказа нужен новый.
       setOtp('')
-      setError(err instanceof Error ? err.message : t('Ошибка'))
+      // Отказы сервера приходят по-русски, в английском интерфейсе переводим
+      // известные: «Неверный текущий пароль», «Неверный код», «Файл не найден»,
+      // «Слишком много неверных попыток — подождите немного.»,
+      // «Слишком много неверных кодов 2FA — подождите несколько минут».
+      setError(err instanceof Error ? t(err.message) : t('Ошибка'))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -78,7 +104,7 @@ export function StepUpModal({ title, hint, action, onConfirm, onClose, onUnautho
       >
         <div className="clients-head">
           <h3 id={titleId}>{title}</h3>
-          <button type="button" className="ghost" onClick={onClose}>
+          <button type="button" className="ghost" onClick={close} disabled={busy}>
             {t('Закрыть')}
           </button>
         </div>
@@ -90,6 +116,7 @@ export function StepUpModal({ title, hint, action, onConfirm, onClose, onUnautho
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="current-password"
+            maxLength={128}
             autoFocus
           />
         </label>
@@ -102,12 +129,18 @@ export function StepUpModal({ title, hint, action, onConfirm, onClose, onUnautho
               inputMode="numeric"
               autoComplete="one-time-code"
               placeholder="123456"
+              maxLength={16}
+              autoFocus={otpPrompted}
             />
           </label>
         )}
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
         <div className="modal-actions">
-          <button type="button" className="ghost" onClick={onClose}>
+          <button type="button" className="ghost" onClick={close} disabled={busy}>
             {t('Отмена')}
           </button>
           <button type="submit" disabled={!canSubmit}>

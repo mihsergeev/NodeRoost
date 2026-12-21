@@ -29,7 +29,8 @@ def verify(
     """Проверяет код с допуском ±window шагов по 30с (клок-дрейф)."""
     if not secret_b32 or not code:
         return False
-    code = code.strip()
+    # Приложения показывают код группами («123 456»), его так и вводят.
+    code = "".join(code.split())
     if not code.isdigit():
         return False
     step = int((time.time() if now is None else now) // 30)
@@ -52,7 +53,8 @@ def matched_counter(
     """
     if not secret_b32 or not code:
         return None
-    code = code.strip()
+    # Приложения показывают код группами («123 456»), его так и вводят.
+    code = "".join(code.split())
     if not code.isdigit():
         return None
     step = int((time.time() if now is None else now) // 30)

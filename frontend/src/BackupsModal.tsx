@@ -262,7 +262,20 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
         title={t('Скачать бэкап')}
         hint={t('В архиве база headscale, ключ CA и настройки панели — с ним доступна вся сеть. Подтвердите паролем.')}
         action={t('Скачать')}
-        onConfirm={(password, otp) => downloadBackup(pending, password, otp)}
+        onConfirm={async (password, otp, signal) => {
+          try {
+            await downloadBackup(pending, password, otp, signal)
+          } catch (err) {
+            // архив успели удалить ротацией: пароль тут не поможет, обновляем список
+            if (err instanceof ApiError && err.status === 404) {
+              setPending(null)
+              setError(t('Файл не найден'))
+              void load()
+              return
+            }
+            throw err
+          }
+        }}
         onClose={() => setPending(null)}
         onUnauthorized={onUnauthorized}
       />

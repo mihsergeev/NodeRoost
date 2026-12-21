@@ -21,6 +21,10 @@ MSI_ARCHES = ("amd64", "arm64", "x86")
 # Шесть файлов по 35 МБ с другого континента качаются минуты, и всё это время
 # вместо прогресса была надпись «Загрузка…» - непонятно, идёт ли дело вообще.
 _state: dict = {"running": False, "version": "", "files": {}}
+# Сильные ссылки на фоновые задачи: цикл событий держит задачу только слабой
+# ссылкой, и без своей ссылки сборщик мусора мог прибрать загрузку на полпути -
+# тогда "running" так и оставался бы True до перезапуска панели.
+_tasks: set[asyncio.Task] = set()
 
 
 def _total(files: dict) -> int:
@@ -168,7 +172,9 @@ async def start_download(data_dir: str, version: str) -> bool:
         finally:
             _state["running"] = False
 
-    asyncio.create_task(run())
+    task = asyncio.create_task(run())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
     return True
 
 

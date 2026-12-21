@@ -51,6 +51,24 @@ async def write_lock():
             _held.reset(token)
 
 
+def _expects_nodes(rules: list[dict], meta: dict, directions: dict) -> bool:
+    """Ссылается ли состояние панели на конкретные ноды.
+
+    Свежая установка без нод с правилами вида «роль -> роль» - законное
+    состояние, и пушить его надо. А правило на ноду, заметка о ноде или
+    направление через ноду значат, что ноды были, и пустой список - сбой.
+    """
+    for r in rules:
+        for side in ("src", "dst"):
+            if (r.get(side) or {}).get("kind") == "node":
+                return True
+    if any(isinstance(e, dict) and e for e in meta.values()):
+        return True
+    return any(
+        isinstance(d, dict) and str(d.get("via") or "") for d in directions.values()
+    )
+
+
 async def build_policy(
     session: AsyncSession,
     client: HeadscaleClient,
@@ -81,6 +99,15 @@ async def build_policy(
         if nodes is None:
             nodes = await client.get_nodes()
         meta = await settings_store.get_node_meta(session)
+        directions = await settings_store.get_routing(session)
+        if not nodes and _expects_nodes(rules, meta, directions):
+            # Пустой список при том, что панель знает ноды, - сбой ответа
+            # headscale (200 без поля nodes, прокси, полуподнятый сервер), а не
+            # «все ноды исчезли». Политика из такого списка теряет все правила на
+            # ноды и серверы, а пуш ее закрывает сеть. Коллектор это уже ловит, а
+            # запросы панели (сохранение правил, карточка ноды, удаление) пушили.
+            log.warning("Политика не собрана: headscale вернул пустой список нод")
+            return None
         server_ips = [
             ip
             for n in nodes
@@ -112,7 +139,6 @@ async def build_policy(
         server_node_ids = [
             str(n.get("id", "")) for n in nodes if effective_kind(n, meta) == "server"
         ]
-        directions = await settings_store.get_routing(session)
         servers = set(server_node_ids)
         route_rules = routing.acl_rules(
             {did: d for did, d in directions.items() if str(d.get("via") or "") in servers},

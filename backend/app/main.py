@@ -34,6 +34,8 @@ from app.routing import routing_loop
 log = logging.getLogger("noderoost.main")
 
 _MAX_BODY = 2 * 1024 * 1024  # байт
+# Пути, ответы на которые не кешируются (см. limit_body_size).
+_NO_STORE_PREFIXES = ("/api/", "/join/", "/agent/", "/ca/")
 
 _WEAK_SECRETS = {"", "changeme", "dev-insecure-change-me"}
 _WEAK_PASSWORDS = {"", "changeme", "admin"}
@@ -129,7 +131,10 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         # Ответы API - данные сети и бэкапы с ключами. Без явного запрета
         # браузер мог оставить их в HTTP-кеше (архив бэкапа отдается с ETag).
-        if request.url.path.startswith("/api/"):
+        # Публичные /join/, /agent/ и /ca/ - туда же: скрипт подключения несет
+        # ключ регистрации, ответ агенту - токен и маршруты ноды, а промежуточный
+        # кеш или прокси не должен держать их и отдавать повторно.
+        if request.url.path.startswith(_NO_STORE_PREFIXES):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 

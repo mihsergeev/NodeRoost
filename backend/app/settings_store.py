@@ -828,16 +828,35 @@ async def set_alerted_down(session: AsyncSession, data: dict[str, str]) -> None:
     await _set_raw(session, ALERTS_DOWN_KEY, json.dumps(data, sort_keys=True))
 
 
+def _config_int(value, default) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return int(default)
+
+
 async def get_backup_config(session: AsyncSession, settings: Settings) -> dict:
-    """Эффективная конфигурация автобэкапа: значение из БД, иначе — из env."""
+    """Эффективная конфигурация автобэкапа: значение из БД, иначе — из env.
+
+    Значение в БД могло прийти не только из API (там его проверяет модель
+    BackupConfig), но и из старого архива или правкой руками. Битый JSON или
+    строка вместо числа роняли цикл автобэкапа на каждом круге, а keep < 1
+    при ротации стирал все прежние архивы. Поэтому негодное поле берем из env,
+    keep не меньше 1, отрицательный интервал - то же, что 0 (автобэкап выключен).
+    """
     raw = await _get_raw(session, BACKUP_KEY)
-    data = json.loads(raw) if raw else {}
-    return {
-        "interval_hours": int(
-            data.get("interval_hours", settings.backup_interval_hours)
-        ),
-        "keep": int(data.get("keep", settings.backup_keep)),
-    }
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    interval = _config_int(
+        data.get("interval_hours", settings.backup_interval_hours),
+        settings.backup_interval_hours,
+    )
+    keep = _config_int(data.get("keep", settings.backup_keep), settings.backup_keep)
+    return {"interval_hours": max(interval, 0), "keep": max(keep, 1)}
 
 
 async def set_backup_config(

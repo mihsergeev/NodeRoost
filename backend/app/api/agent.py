@@ -5,6 +5,7 @@
 свои маршруты. Токен 128-битный, неизвестный → 404.
 """
 
+import hashlib
 import ipaddress
 import secrets
 
@@ -14,7 +15,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from app import agent, audit, ca, certs, routing, settings_store
+from app import agent, audit, ca, certs, ratelimit, routing, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, NodeIdPath, PublicRateLimit, SessionDep
 from app.hs_client import HeadscaleError, get_client
@@ -51,6 +52,36 @@ async def _agent_token(request: Request, token: str) -> str:
 
 
 AgentToken = Annotated[str, Depends(_agent_token)]
+
+
+def _charge_token(request: Request | None, token: str) -> None:
+    """Обращение с ДЕЙСТВУЮЩИМ токеном считаем по токену, а не по адресу.
+
+    Лимит публичных ручек (deps.public_rate_limit) считает по адресу: так
+    перебор и поток с неизвестными токенами упирается в него, не доходя до БД.
+    Но агенты всех нод за одним NAT/CGNAT приходят с одного адреса, и
+    полсотни нод уже упирались в 429. Поэтому, когда токен проверен, обращение
+    снимаем со счетчика адреса и записываем на счетчик токена с тем же
+    лимитом. Исчерпал токен свой лимит - отказ, и обращение остается на
+    счетчике адреса: поток с одним утекшим токеном упрется и в лимит адреса.
+    """
+    hit = getattr(request.state, "public_hit", None) if request is not None else None
+    if hit is None:
+        return  # уже перенесено (повторная проверка) или вызов не из публичной ручки
+    request.state.public_hit = None
+    key = "agent:" + hashlib.sha256(token.encode()).hexdigest()[:32]
+    if ratelimit.too_many(key):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Слишком много запросов")
+    ratelimit.refund(*hit)
+
+
+async def _known(request: Request | None, session, token: str) -> tuple[str, dict]:
+    """Нода по токену (или 404) с переносом обращения на счетчик токена."""
+    found = await settings_store.get_agent_by_token(session, token)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+    _charge_token(request, token)
+    return found
 
 
 async def _wanted_routes(session, node_id: str, cfg: dict) -> list[str]:
@@ -362,8 +393,6 @@ async def request_agent_update(
 async def _wanted_hash(session, node_id: str, cfg: dict) -> str:
     """sha256 состояния, которое панель отдаёт ноде СЕЙЧАС, — ровно того текста,
     что агент кладёт в файл и хеширует у себя."""
-    import hashlib
-
     want_exit = bool(cfg.get("exit", False))
     body = agent.state_body(
         await _wanted_routes(session, node_id, cfg),
@@ -377,19 +406,17 @@ async def _wanted_hash(session, node_id: str, cfg: dict) -> str:
 
 
 @public_router.get("/agent/{token}/setup")
-async def agent_setup(token: AgentToken, session: SessionDep) -> Response:
-    if await settings_store.get_agent_by_token(session, token) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+async def agent_setup(token: AgentToken, request: Request, session: SessionDep) -> Response:
+    await _known(request, session, token)
     return Response(
         content=agent.build_setup(_state_url(token)), media_type="text/plain"
     )
 
 
 @public_router.get("/agent/{token}/manifest")
-async def agent_manifest(token: AgentToken, session: SessionDep) -> Response:
+async def agent_manifest(token: AgentToken, request: Request, session: SessionDep) -> Response:
     """Подписанный манифест релиза: что именно нода имеет право поставить."""
-    if await settings_store.get_agent_by_token(session, token) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+    await _known(request, session, token)
     raw = agent._dist("manifest.json")
     if not raw:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "релиз агента не подписан")
@@ -397,11 +424,10 @@ async def agent_manifest(token: AgentToken, session: SessionDep) -> Response:
 
 
 @public_router.get("/agent/{token}/manifest.sig")
-async def agent_manifest_sig(token: AgentToken, session: SessionDep) -> Response:
+async def agent_manifest_sig(token: AgentToken, request: Request, session: SessionDep) -> Response:
     """Подпись манифеста офлайн-ключом. Панель её только раздаёт: приватного
     ключа у неё нет, поэтому подделать содержимое обновления она не может."""
-    if await settings_store.get_agent_by_token(session, token) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+    await _known(request, session, token)
     sig = agent.manifest_signature()
     if not sig:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "подписи нет")
@@ -409,27 +435,25 @@ async def agent_manifest_sig(token: AgentToken, session: SessionDep) -> Response
 
 
 @public_router.get("/agent/{token}/setup.tmpl")
-async def agent_setup_template(token: AgentToken, session: SessionDep) -> Response:
+async def agent_setup_template(token: AgentToken, request: Request, session: SessionDep) -> Response:
     """Скрипт агента БЕЗ подстановок — ровно те байты, что покрыты подписью.
 
     Свои значения (адрес состояния, ключ подписи) нода подставляет сама: возьми
     она их отсюда, подпись защищала бы не то, что важно.
     """
-    if await settings_store.get_agent_by_token(session, token) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+    await _known(request, session, token)
     return Response(content=agent.TEMPLATE, media_type="text/plain")
 
 
 @public_router.get("/agent/{token}/remove")
-async def agent_remove(token: AgentToken, session: SessionDep) -> Response:
-    if await settings_store.get_agent_by_token(session, token) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+async def agent_remove(token: AgentToken, request: Request, session: SessionDep) -> Response:
+    await _known(request, session, token)
     return Response(content=agent.build_remove(), media_type="text/plain")
 
 
 @public_router.post("/agent/{token}/applied")
 async def agent_applied(
-    token: AgentToken, h: str, session: SessionDep, s: str = "", r: int = 0
+    token: AgentToken, h: str, request: Request, session: SessionDep, s: str = "", r: int = 0
 ) -> Response:
     """Агент подтверждает, что ПРИМЕНИЛ состояние (h — sha256 применённого файла).
 
@@ -439,9 +463,7 @@ async def agent_applied(
     отстал». Токен тот же, что и у состояния: больше прав это не даёт — подделать
     можно лишь отчёт о СВОЁМ применении, а расхождение хеша всё равно вылезет.
     """
-    found = await settings_store.get_agent_by_token(session, token)
-    if found is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+    found = await _known(request, session, token)
     node_id, _ = found
     await settings_store.mark_agent_applied(
         # Номер релиза нода сообщает о себе сама, поэтому сверху ограничиваем
@@ -454,11 +476,9 @@ async def agent_applied(
 
 
 @public_router.get("/agent/{token}")
-async def agent_state(token: AgentToken, session: SessionDep) -> Response:
+async def agent_state(token: AgentToken, request: Request, session: SessionDep) -> Response:
     """Желаемое состояние для ноды. Сам факт запроса = агент жив."""
-    found = await settings_store.get_agent_by_token(session, token)
-    if found is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+    found = await _known(request, session, token)
     node_id, cfg = found
     if await _node_gone(node_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
@@ -486,21 +506,22 @@ async def agent_state(token: AgentToken, session: SessionDep) -> Response:
 
 
 @public_router.get("/agent/{token}/ca")
-async def agent_ca(token: AgentToken, session: SessionDep) -> Response:
+async def agent_ca(token: AgentToken, request: Request, session: SessionDep) -> Response:
     """Корневой сертификат панели — нода ставит его себе в доверенные.
 
     Секрета тут нет (приватный ключ остаётся в панели), но ручка всё равно за
     токеном: посторонним незачем знать, какие внутренние зоны существуют.
     """
-    if await settings_store.get_agent_by_token(session, token) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+    await _known(request, session, token)
     pem = await ca.root_cert(session)
     if not pem:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "своя CA не создана")
     return Response(content=pem, media_type="application/x-pem-file")
 
 
-async def _node_may_ask(session, token: str, name: str, *, check_gone: bool = True) -> str:
+async def _node_may_ask(
+    session, token: str, name: str, *, check_gone: bool = True, request: Request | None = None
+) -> str:
     """Нода вправе просить сертификат только на имя, которое панель ей и назначила.
 
     Без этой проверки владелец любой ноды выпускал бы сертификаты на чужие имена
@@ -509,9 +530,7 @@ async def _node_may_ask(session, token: str, name: str, *, check_gone: bool = Tr
     check_gone=False - без запроса в headscale: для повторной проверки под
     замком настроек, когда существование ноды уже проверено до него.
     """
-    found = await settings_store.get_agent_by_token(session, token)
-    if found is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
+    found = await _known(request, session, token)
     node_id, _ = found
     if check_gone and await _node_gone(node_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
@@ -532,7 +551,7 @@ async def agent_csr(token: AgentToken, name: str, request: Request, session: Ses
 
     Ключ остаётся на ноде: сюда приезжает только запрос на подпись.
     """
-    checked_id = await _node_may_ask(session, token, name)
+    checked_id = await _node_may_ask(session, token, name, request=request)
     # Читаем с потолком: CSR — это пара килобайт, а тело запроса приходит с чужой
     # машины. Без предела нода (или тот, кто добрался до её токена) отправила бы
     # гигабайт и съела память панели одним запросом.
@@ -573,9 +592,9 @@ async def agent_csr(token: AgentToken, name: str, request: Request, session: Ses
 
 
 @public_router.get("/agent/{token}/cert")
-async def agent_cert(token: AgentToken, name: str, session: SessionDep) -> Response:
+async def agent_cert(token: AgentToken, name: str, request: Request, session: SessionDep) -> Response:
     """Забрать уже выданный сертификат (например, если файл на ноде потерялся)."""
-    node_id = await _node_may_ask(session, token, name)
+    node_id = await _node_may_ask(session, token, name, request=request)
     row = await certs.get_for_node(session, name, node_id)
     if row is None or not row.cert_pem:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "сертификата ещё нет")

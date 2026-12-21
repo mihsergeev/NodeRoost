@@ -67,6 +67,8 @@ def _sanitize_setting(key: str, value: str) -> str | None:
         return _sanitize_agents(value)
     if key == "dns_records":
         return _sanitize_dns_records(value)
+    if key == "backup":
+        return _sanitize_backup(value)
     if key != "alerts":
         return value
     try:
@@ -149,6 +151,28 @@ def _sanitize_dns_records(value: str) -> str:
             continue
         kept.append(checked.model_dump())
     return json.dumps(kept, ensure_ascii=False)
+
+
+def _sanitize_backup(value: str) -> str | None:
+    """Настройки автобэкапа из архива - через ту же модель, что в API.
+
+    keep=0 или строка вместо числа из подложенного архива при следующей
+    ротации стирали бы все прежние архивы, а битое значение роняло цикл
+    автобэкапа. Негодную запись не восстанавливаем: остается текущая."""
+    from app.schemas import BackupConfig  # тяжелый импорт - только при восстановлении
+
+    try:
+        data = json.loads(value or "{}")
+        if not isinstance(data, dict):
+            raise ValueError
+        # Лишние поля (из будущих версий) не повод отбрасывать всю запись.
+        fields = {k: data[k] for k in BackupConfig.model_fields if k in data}
+        checked = BackupConfig.model_validate(fields)
+    except (ValueError, TypeError):
+        log.warning("настройки автобэкапа из архива отброшены: неверный формат")
+        return None
+    # Только поля, что были в архиве: отсутствующее берется из env, как раньше.
+    return json.dumps(checked.model_dump(include=set(fields)))
 
 
 def _sanitize_ca(rows: list[dict]) -> list[dict]:

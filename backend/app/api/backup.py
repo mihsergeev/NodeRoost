@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from app import audit, autobackup, backup, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
-from app.api.auth import require_step_up
+from app.api.auth import notify_sensitive, require_step_up
 from app.schemas import BackupConfig, BackupFileInfo, BackupRunResult, StepUpIn
 
 log = logging.getLogger("noderoost.backup")
@@ -74,7 +74,12 @@ async def download_backup(
     if os.path.dirname(os.path.abspath(path)) != os.path.abspath(d) or not os.path.isfile(path):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл не найден")
     await require_step_up(session, request, user, body.password, body.otp)
+    # Пока спрашивали пароль, ротация могла удалить архив: FileResponse ответил
+    # бы 500 уже после потраченного кода.
+    if not os.path.isfile(path):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Файл не найден")
     await audit.record(session, user.username, "backup_download", name)
+    await notify_sensitive(session, request, f"📦 NodeRoost: скачан бэкап {name} («{user.username}»)")
     # Отдаём потоком: архив вместе с базой control-сервера бывает в десятки
     # мегабайт, и читать его целиком в память на каждое скачивание ни к чему.
     return FileResponse(

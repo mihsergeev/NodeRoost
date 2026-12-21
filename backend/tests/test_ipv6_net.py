@@ -200,6 +200,21 @@ class TestIpv6Net(unittest.TestCase):
         result, _ = self.run_helper("--en", TEST_PROBE_FAIL="1")
         self.assertIn("Docker cannot create an IPv6 network", result.stderr)
 
+    def test_private_ranges_warned_even_when_ipv6_is_on(self):
+        # Проба не ловит "ip6tables": false - сеть с IPv6 создается, а клиент по
+        # IPv6 все равно приходит с адреса шлюза и проходит private_ranges.
+        for net_v6, exists in (("false", "0"), ("true", "1")):
+            with self.subTest(net_v6=net_v6):
+                self.write_env("compose.yml:compose.tls.yml:compose.ipv6.yml")
+                result, _ = self.run_helper(TEST_NET_EXISTS=exists, TEST_NET_V6=net_v6)
+                self.assertIn("private_ranges", result.stderr)
+                self.assertIn("ip6tables", result.stderr)
+        (self.app / ".env").write_text(
+            "COMPOSE_FILE=compose.yml:compose.tls.yml:compose.ipv6.yml\n"
+            "NODEROOST_ALLOW_IPS=203.0.113.10 192.168.1.0/24\n", encoding="utf-8")
+        result, _ = self.run_helper(TEST_NET_EXISTS="1", TEST_NET_V6="true")
+        self.assertNotIn("private_ranges", result.stderr)
+
 
 class TestIpv6Wiring(unittest.TestCase):
     def test_base_compose_does_not_set_enable_ipv6(self):

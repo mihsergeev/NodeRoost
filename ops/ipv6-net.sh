@@ -146,6 +146,11 @@ if [ "$WANT" != "$HAVE" ]; then
     sed -i "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$NEWCF|" .env
 fi
 
+PRIVATE_RANGES=0
+case " $(sed -n 's/^NODEROOST_ALLOW_IPS=//p' .env | tail -1 | tr -d "\r\"'" | tr ',\t' '  ') " in
+    *" private_ranges "*) PRIVATE_RANGES=1 ;;
+esac
+
 if [ "$WANT" = 1 ] && [ "$CUR" != true ]; then
     msg "включаю IPv6 в сети контейнеров ($OVR): панель видит адрес клиента по IPv6" \
         "enabling IPv6 in the container network ($OVR): the panel sees IPv6 client addresses"
@@ -163,12 +168,22 @@ elif [ "$WANT" = 0 ] && host_v6; then
          "IPv6 clients will reach the panel as the Docker gateway address: the address list and"
     warn "NODEROOST_ALLOW_IPS и лимиты по адресу. Нужен Docker 27+ с ip6tables (docs/install.md, IPv6)." \
          "per-address limits do not work for them. Needs Docker 27+ with ip6tables (docs/install.md, IPv6)."
-    case " $(sed -n 's/^NODEROOST_ALLOW_IPS=//p' .env | tail -1 | tr -d "\r\"'" | tr ',\t' '  ') " in
-        *" private_ranges "*)
-            warn "В NODEROOST_ALLOW_IPS есть private_ranges: с ним панель открыта любому клиенту по IPv6." \
-                 "NODEROOST_ALLOW_IPS has private_ranges: with it the panel is open to any IPv6 client."
-            ;;
-    esac
+    if [ "$PRIVATE_RANGES" = 1 ]; then
+        warn "В NODEROOST_ALLOW_IPS есть private_ranges: с ним панель открыта любому клиенту по IPv6." \
+             "NODEROOST_ALLOW_IPS has private_ranges: with it the panel is open to any IPv6 client."
+    fi
+fi
+# С IPv6 в сети контейнеров private_ranges тоже небезопасен, и предупреждаем
+# всегда, а не по итогам пробы: при "ip6tables": false в daemon.json Docker сеть
+# с IPv6 создает (проба проходит), но соединение по IPv6 по-прежнему принимает
+# docker-proxy, и панель видит адрес шлюза - а он входит в private_ranges.
+if [ "$WANT" = 1 ] && [ "$PRIVATE_RANGES" = 1 ]; then
+    warn "В NODEROOST_ALLOW_IPS есть private_ranges. Если у Docker выключен ip6tables (\"ip6tables\": false" \
+         "NODEROOST_ALLOW_IPS has private_ranges. If Docker runs with \"ip6tables\": false in"
+    warn "в /etc/docker/daemon.json), клиент по IPv6 приходит с адреса шлюза Docker и проходит" \
+         "/etc/docker/daemon.json, IPv6 clients arrive from the Docker gateway address and pass"
+    warn "этот список. Перечислите вместо него свои сети, например 192.168.1.0/24." \
+         "this list. List your own subnets instead, e.g. 192.168.1.0/24."
 fi
 
 if [ "$RECREATE" = 1 ]; then

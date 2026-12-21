@@ -168,6 +168,13 @@ case "$*" in
             nomodule) echo "/usr/local/bin/python: No module named app.backup" >&2; exit 1 ;;
             *) echo "backup failed: OSError: [Errno 28] No space left on device" >&2; exit 1 ;;
         esac ;;
+    *"pg_dump"*)
+        [ "${TEST_DUMP:-ok}" = ok ] || { echo "pg_dump: error: connection to server failed" >&2; exit 1; }
+        printf 'PGDMP-fake-dump'
+        exit 0 ;;
+    *"alembic_version"*)
+        echo "0042_test_rev"
+        exit 0 ;;
     "compose exec"*)
         [ "${TEST_HEALTH:-ok}" = ok ] || exit 1 ;;
 esac
@@ -298,6 +305,85 @@ class TestUpdateBeforeEnvChange(unittest.TestCase):
         result, _ = self.run_update(TEST_HEALTH="fail")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f"sudo ops/restore.sh data/backups/{ARCHIVE}", result.stderr)
+
+    # r3: дамп Postgres перед сменой версии - старый backend на новой схеме не стартует
+    def dumps(self):
+        d = self.app / "data" / "pre-update"
+        return sorted(p.name for p in d.glob("noderoost-db-*.dump")) if d.is_dir() else []
+
+    def test_db_dump_before_env_change_and_in_rollback_hint(self):
+        result, calls = self.run_update(TEST_HEALTH="fail")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        dump = self.find(calls, "compose exec -T db sh -c")
+        self.assertTrue(dump, calls)
+        self.assertTrue(all(calls[i].endswith("[env=0.1.0]") for i in dump), calls)
+        names = self.dumps()
+        self.assertEqual(len(names), 1, result.stdout)
+        self.assertTrue(names[0].startswith("noderoost-db-0.1.0-"), names)
+        path = self.app / "data" / "pre-update" / names[0]
+        self.assertEqual(path.read_bytes(), b"PGDMP-fake-dump")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertIn("pg_restore", result.stderr)
+        self.assertIn("--clean --if-exists", result.stderr)
+        self.assertIn(names[0], result.stderr)
+        self.assertIn("0042_test_rev", result.stderr)  # ревизия схемы до обновления
+
+    def test_failed_db_dump_stops_before_env_change(self):
+        result, calls = self.run_update(TEST_DUMP="fail")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("connection to server failed", result.stderr)
+        self.assertIn(".env не тронуты", result.stderr)
+        self.assertFalse(self.find(calls, "compose up"), calls)
+        self.assertIn("NODEROOST_VERSION=0.1.0", self.env_text())
+        self.assertEqual(self.dumps(), [])
+        self.assertEqual(list((self.app / "data" / "pre-update").iterdir()), [])  # без .part
+
+    def test_db_dumps_keep_last_three(self):
+        d = self.app / "data" / "pre-update"
+        d.mkdir(mode=0o700)
+        for i in range(4):
+            old = d / f"noderoost-db-0.0.{i}-20260101-00000{i}.dump"
+            old.write_bytes(b"PGDMP")
+            os.utime(old, (1_700_000_000 + i, 1_700_000_000 + i))
+        result, _ = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        names = self.dumps()
+        self.assertEqual(len(names), 3, names)
+        self.assertIn("noderoost-db-0.0.3-20260101-000003.dump", names)
+        self.assertIn("noderoost-db-0.0.2-20260101-000002.dump", names)
+
+    def test_planted_dump_dir_symlink_stops_update(self):
+        target = self.app.parent / "elsewhere"
+        target.mkdir()
+        (self.app / "data" / "pre-update").symlink_to(target)
+        result, calls = self.run_update()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(self.find(calls, "compose exec -T db sh -c"), calls)
+        self.assertEqual(list(target.iterdir()), [])
+        self.assertIn("NODEROOST_VERSION=0.1.0", self.env_text())
+
+    def test_failed_up_after_env_change_prints_rollback(self):
+        # сбой после правки .env: раньше set -e выходил молча
+        fake = (self.app.parent / "bin" / "docker")
+        fake.write_text(fake.read_text(encoding="utf-8").replace(
+            'case "$*" in\n',
+            'case "$*" in\n    "compose up -d") echo "boom" >&2; exit 7 ;;\n', 1), encoding="utf-8")
+        result, _ = self.run_update()
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("Обновление прервано", result.stderr)
+        self.assertIn("NODEROOST_VERSION=0.1.0", result.stderr)  # куда возвращать
+        self.assertIn("pg_restore", result.stderr)
+
+    def test_db_password_with_url_breaking_chars_warns(self):
+        self.write_env("NODEROOST_DB_PASSWORD=p@ss/word\n")
+        result, _ = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("NODEROOST_DB_PASSWORD", result.stderr)
+        self.log.unlink()
+        self.write_env("NODEROOST_DB_PASSWORD=0123abcdef\n")
+        result, _ = self.run_update()
+        self.assertNotIn("NODEROOST_DB_PASSWORD", result.stderr)
 
     # п.2: закрепленный образ headscale
     def test_pinned_registry_headscale_warns(self):

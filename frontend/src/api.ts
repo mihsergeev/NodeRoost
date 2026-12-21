@@ -740,7 +740,12 @@ export function putBackupConfig(cfg: BackupConfig): Promise<BackupConfig> {
 
 // Скачивание бинарного архива: POST с паролем (и кодом 2FA) → blob → <a download>.
 // Архив дает доступ ко всей сети, одного токена сессии сервер для него не принимает.
-export async function downloadBackup(name: string, password: string, otp?: string): Promise<void> {
+export async function downloadBackup(
+  name: string,
+  password: string,
+  otp?: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const token = getToken()
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (token) headers['Authorization'] = `Bearer ${token}`
@@ -748,6 +753,7 @@ export async function downloadBackup(name: string, password: string, otp?: strin
     method: 'POST',
     headers,
     body: JSON.stringify(otp ? { password, otp } : { password }),
+    signal,
   })
   if (res.status === 401) await checkUnauthorized(token)
   if (!res.ok) {
@@ -756,6 +762,7 @@ export async function downloadBackup(name: string, password: string, otp?: strin
   }
   const blob = await res.blob()
   checkSession(token)
+  if (signal?.aborted) return
   saveBlob(blob, name)
 }
 

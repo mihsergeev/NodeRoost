@@ -9,7 +9,20 @@
 # Второй аргумент — корень приложения (по умолчанию — каталог установки).
 # Для DR на ПУСТОМ сервере сначала подними стек один раз (docker compose up -d),
 # чтобы прогнать миграции, затем запусти restore.
+#
+# --force (в любом месте) - восстановить архив, снятый более новой версией
+# панели, чем установленная (по умолчанию отказ, см. проверку версии ниже).
 set -eu
+
+FORCE=0
+_n=$#
+while [ "$_n" -gt 0 ]; do
+    _a=$1
+    shift
+    _n=$((_n - 1))
+    if [ "$_a" = --force ]; then FORCE=1; else set -- "$@" "$_a"; fi
+done
+unset _n _a
 
 ARCHIVE="${1:?укажите путь к архиву бэкапа}"
 # Корень установки. Скрипт, скопированный вне каталога панели (например, в
@@ -80,6 +93,47 @@ if ! tar -tzf "$ARCHIVE" > "$TMP/.list" 2>/dev/null; then
 fi
 grep -xE 'panel\.json|headscale/(db\.sqlite|config\.yaml|extra-records\.json)|headscale/lib/[A-Za-z0-9._-]+\.key' \
     "$TMP/.list" | sort -u > "$TMP/.members" || true
+# Размеры нужных файлов - по оглавлению, до распаковки. Архив пишет контейнер
+# панели, а разворачивает root во временный каталог (часто /tmp, бывает tmpfs в
+# памяти): «ключ» или panel.json на десятки гигабайт забивал диск или память
+# хоста раньше, чем скрипт доходил до проверок содержимого. Пределы с большим
+# запасом над настоящими файлами; базу headscale большой сети можно пустить
+# через NODEROOST_RESTORE_MAX_DB_MB.
+if ! tar -tvzf "$ARCHIVE" > "$TMP/.vlist" 2>/dev/null; then
+    echo "не читается как архив бэкапа: $ARCHIVE (повреждён или это не .tar.gz)" >&2
+    exit 1
+fi
+_free_kb=$(df -Pk "$TMP" | awk 'NR == 2 { print $4 }')
+if ! awk -v maxdb="${NODEROOST_RESTORE_MAX_DB_MB:-2048}" -v free_kb="${_free_kb:-0}" '
+    BEGIN { mib = 1024 * 1024; total = 0; bad = 0 }
+    {
+        # GNU tar: права владелец размер дата время имя
+        name = $6; size = $3 + 0
+        if (name == "panel.json") limit = 64 * mib
+        else if (name == "headscale/db.sqlite") limit = maxdb * mib
+        else if (name == "headscale/config.yaml") limit = mib
+        else if (name == "headscale/extra-records.json") limit = 10 * mib
+        else if (name ~ /^headscale\/lib\/[A-Za-z0-9._-]+\.key$/) limit = 16 * 1024
+        else next
+        total += size
+        if (size > limit) {
+            printf "в архиве слишком большой файл %s: %.0f байт (предел %.0f)\n", name, size, limit > "/dev/stderr"
+            bad = 1
+        }
+    }
+    END {
+        if (bad) exit 1
+        # запас 64 МБ: рядом еще копия текущих файлов headscale для отката
+        if (total + 64 * mib > free_kb * 1024) {
+            printf "мало места для распаковки: нужно %.0f байт, свободно %.0f\n", total + 64 * mib, free_kb * 1024 > "/dev/stderr"
+            exit 1
+        }
+    }' "$TMP/.vlist"; then
+    echo "восстановление остановлено до распаковки: $ARCHIVE" >&2
+    exit 1
+fi
+rm -f "$TMP/.vlist"
+unset _free_kb
 if [ -s "$TMP/.members" ] \
    && ! tar -xzf "$ARCHIVE" --no-same-owner -C "$TMP" -T "$TMP/.members" 2>/dev/null; then
     echo "не читается как архив бэкапа: $ARCHIVE (повреждён или это не .tar.gz)" >&2
@@ -137,6 +191,36 @@ PY
 then
     echo "db.sqlite в архиве повреждён" >&2
     exit 1
+fi
+
+# Архив от более новой версии панели: в нем настройки в форматах, которых
+# установленная версия не знает, а база headscale могла пройти миграции его
+# более нового релиза - старый headscale на ней не стартует. Отказываем, пока
+# панель не обновлена до той же версии, или явно с --force.
+ARCHIVE_VERSION=$(python3 - "$TMP/panel.json" <<'PY' 2>/dev/null || true
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1], "rb") as fh:
+        version = json.load(fh).get("version", "")
+except (OSError, ValueError, AttributeError):
+    version = ""
+print(version if isinstance(version, str) and re.fullmatch(r"[0-9A-Za-z._-]{1,64}", version) else "")
+PY
+)
+PANEL_VERSION=$(sed -n 's/^NODEROOST_VERSION=//p' "$APP/.env" 2>/dev/null | tail -1 | tr -d "\r\"' ")
+if [ -n "$ARCHIVE_VERSION" ] && [ -n "$PANEL_VERSION" ] && [ "$ARCHIVE_VERSION" != "$PANEL_VERSION" ] \
+   && [ "$(printf '%s\n%s\n' "$PANEL_VERSION" "$ARCHIVE_VERSION" | sort -V | tail -1)" = "$ARCHIVE_VERSION" ]; then
+    if [ "$FORCE" = 1 ]; then
+        echo "   ! архив снят версией $ARCHIVE_VERSION, панель на $PANEL_VERSION - восстанавливаю (--force)" >&2
+    else
+        echo "архив снят более новой версией панели ($ARCHIVE_VERSION), установлена $PANEL_VERSION." >&2
+        echo "Сначала обновите панель (sudo ops/update.sh) до $ARCHIVE_VERSION или новее," >&2
+        echo "либо восстановите на свой риск: sudo ops/restore.sh --force $ARCHIVE" >&2
+        exit 1
+    fi
 fi
 
 # Дамп читается через stdin от имени пользователя backend. На общем томе

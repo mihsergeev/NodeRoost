@@ -5,6 +5,39 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.30.0] - 2026-12-21
+
+### Security
+
+- The password and 2FA code asked before sensitive actions (backup download, API key, password change, 2FA settings) are now also limited per account, not only per source address. With a stolen session token, guesses from many addresses or a whole IPv6 prefix used to get a fresh limit each. A lockout is recorded in the audit log and sends a security alert.
+- Downloading a backup, creating a Headscale API key and turning 2FA off send a security alert, like a password change already did.
+- Giving a role to a node whose type was detected automatically as a device no longer turns it into a server. Before, such a node silently became a target of "all servers" rules and admin devices got full access to it. The panel now keeps it a device; a server is made by choosing the type explicitly. `PUT /api/nodes/{id}/tags` behaves the same way.
+- Node agent release 16. With a forced exit node, the agent keeps the panel's address in the main routing table (`ip rule`, priority 5190): if the exit node died, the agent used to lose the panel and the exit could not be lifted from the panel. The agent no longer installs a certificate issued for another key, and a hung run is stopped after 5 minutes (`TimeoutStartSec`, `timeout 60` around `tailscale set`). Update agents from the node card.
+- `ops/restore.sh` checks member sizes and free space before extracting and refuses an archive from a newer panel version without `--force`. A `backup` setting from an archive is validated, so a doctored `keep` can no longer delete all local backups.
+- nginx no longer follows symlinks under `/pkgs/`, does not buffer backup downloads to disk, and the CSP has `form-action 'self'`. `Cache-Control: no-store` now also covers `/join/`, `/agent/` and `/ca/`.
+- Caddy in `compose.tls.yml` runs with `no-new-privileges` and only the `NET_BIND_SERVICE` capability.
+- `100.100.100.100` (the node's own Tailscale resolver) is refused as a global DNS server: with DNS override on nodes it made a resolution loop.
+- An empty node list from Headscale no longer pushes a policy without nodes when the panel has rules or settings for nodes.
+
+### Fixed
+
+- A 2FA code typed in groups ("123 456") is accepted. A code that was just used gets its own message and is not counted as a failed attempt.
+- Switching a server to a device is refused while access rules point at it: the rules stopped working without a word.
+- Renaming a node to a name taken by a panel DNS record is refused.
+- A role in an access rule is stored in lower case, so "Web" matches the role `web`.
+- Node agents behind one NAT no longer share one request limit: requests with a valid agent token are counted per token.
+- The confirmation dialog cannot be closed while its request runs, a download interrupted by signing out is not saved, a backup removed meanwhile refreshes the list, server errors are translated in the English interface, and the backup schedule form wraps on phones.
+- A backup removed by rotation while the password was being checked returns 404 instead of 500.
+- `ops/install.sh` picks only stable release tags, works in `compose.caddy.yml` mode on the first start, and a rerun on an installed panel no longer switches the version (use `ops/update.sh`).
+- The panel refuses to start with `NODEROOST_ADMIN_PASSWORD` longer than 128 characters (login was impossible) and warns in the log and audit when a changed `NODEROOST_ADMIN_USER` creates a second account.
+- Changing the company name is recorded in the audit log.
+
+### Changed
+
+- `ops/update.sh` takes a full Postgres dump (`data/pre-update/`, root only, last 3 kept) before switching versions and stops if it fails. The rollback hint shows the schema revision and how to restore the dump, and it is also printed when any step after the `.env` change fails. The script checks the install path and warns when the database password has characters that break the connection string.
+- `ops/ipv6-net.sh` always warns about `private_ranges` when it turns IPv6 on.
+- vite 8.4.5.
+
 ## [0.29.0] - 2026-12-21
 
 ### Security

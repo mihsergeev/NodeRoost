@@ -14,6 +14,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP="$(pwd)"
 [ -f compose.yml ] && [ -f .env ] || { echo "Это не каталог установки NodeRoost: $APP"; exit 1; }
+# Путь уходит в sed (помощники под root, systemd-юниты) и в пути юнитов: символы
+# | & \ и перевод строки ломали замену, пробел - пути в юнитах systemd. Тот же
+# допустимый набор, что у --dir в install.sh; проверяем до любых изменений.
+if ! [[ "$APP" =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ "$APP/" == */../* ]]; then
+    echo "Путь установки должен состоять из букв, цифр и . _ - / : $APP" >&2
+    echo "Перенесите панель в каталог вроде /opt/noderoost и запустите обновление оттуда." >&2
+    exit 1
+fi
 
 # Локальные правки в рабочем дереве молча затирать нельзя — они могут быть
 # осмысленными (свой Caddyfile, патч). Останавливаемся и говорим прямо.
@@ -82,6 +90,18 @@ if [ -n "$EDGE_CHECK" ] && ! [[ "$EDGE_CHECK" =~ ^[A-Za-z0-9]{32,}$ ]]; then
     exit 1
 fi
 unset EDGE_CHECK
+
+# Пароль базы compose подставляет в строку подключения бэкенда как есть
+# (NODEROOST_DB_URL в compose.yml): @ / # ? % и подобные ломают ее разбор, и
+# бэкенд не подключается к базе. Только предупреждаем - пароль меняет админ,
+# в .env и в самой базе (ALTER USER), обновление его не трогает.
+DB_PASS_CHECK="$(sed -n 's/^NODEROOST_DB_PASSWORD=//p' .env | tail -1 | tr -d "\r\"'")"
+if [ -n "$DB_PASS_CHECK" ] && ! [[ "$DB_PASS_CHECK" =~ ^[A-Za-z0-9._~-]+$ ]]; then
+    echo "   ! в NODEROOST_DB_PASSWORD есть символы кроме букв, цифр и . _ ~ - :" >&2
+    echo "     пароль попадает в строку подключения как есть, и бэкенд может не подключиться" >&2
+    echo "     к базе. Смените его на буквы и цифры (openssl rand -hex 16) - в .env и в базе." >&2
+fi
+unset DB_PASS_CHECK
 
 NEW="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env.example | head -1)"
 CUR="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env | head -1)"
@@ -223,6 +243,95 @@ if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
     fi
 fi
 
+# Полный дамп Postgres перед сменой версии. Архив панели выше несет только
+# настройки и учетки, а миграции новой версии меняют схему, и старый backend на
+# ней уже не стартует (alembic видит незнакомую ревизию). Откат к прежней
+# версии без дампа базы означал бы потерю схемы и данных панели. Креды берем из
+# окружения контейнера db (их задает compose.yml), в аргументы на хосте пароль
+# не попадает. Каталог data/pre-update - только для root: внутри хэши паролей
+# и секреты 2FA. Храним три последних дампа. Сбой дампа останавливает
+# обновление до правки .env; NODEROOST_UPDATE_SKIP_BACKUP=1 пропускает и его.
+DUMP_DIR="$APP/data/pre-update"
+DUMP_FILE=""
+ALEMBIC_REV=""
+db_sh() {  # команда внутри контейнера db с кредами из его окружения
+    docker compose exec -T db sh -c \
+        'PGPASSWORD="${POSTGRES_PASSWORD:-}"; export PGPASSWORD; U="${POSTGRES_USER:-noderoost}"; D="${POSTGRES_DB:-noderoost}"; '"$1" \
+        </dev/null
+}
+if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ] && [ "${NODEROOST_UPDATE_SKIP_BACKUP:-0}" != 1 ]; then
+    RUNNING=$'\n'"$(docker compose ps --status running --services </dev/null 2>/dev/null || true)"$'\n'
+    if [[ "$RUNNING" != *$'\n'db$'\n'* ]]; then
+        echo "   ! база (сервис db) не запущена — дамп Postgres перед обновлением не сделан" >&2
+    else
+        echo ">> дамп базы панели перед обновлением…"
+        # data/ доступен бэкенду на запись (группа 10001, sticky). Каталог дампов
+        # создает root: занятое бэкендом имя (симлинк куда угодно на хосте или
+        # свой каталог) - не наш каталог, туда не пишем и оттуда не удаляем.
+        mkdir -m 700 "$DUMP_DIR" 2>/dev/null || true
+        if [ -L "$DUMP_DIR" ] || [ ! -d "$DUMP_DIR" ] \
+           || [ "$(stat -c %u -- "$DUMP_DIR")" != "$(id -u)" ]; then
+            echo "$DUMP_DIR - не каталог root (симлинк или чужой каталог) — обновление остановлено," >&2
+            echo "работающие контейнеры и .env не тронуты. Удалите его и запустите обновление снова." >&2
+            exit 1
+        fi
+        chmod 700 "$DUMP_DIR"
+        ALEMBIC_REV="$(db_sh 'exec psql -U "$U" -d "$D" -tAc "select version_num from alembic_version"' 2>/dev/null \
+            | tr -d '\r' | head -1 || true)"
+        [[ "$ALEMBIC_REV" =~ ^[A-Za-z0-9_]{1,64}$ ]] || ALEMBIC_REV=""
+        DUMP_FILE="noderoost-db-$(printf '%s' "${CUR:-unknown}" | tr -c 'A-Za-z0-9._-' '_')-$(date -u +%Y%m%d-%H%M%S).dump"
+        DUMP_RC=0
+        ( umask 077; db_sh 'exec pg_dump -U "$U" -d "$D" -Fc' > "$DUMP_DIR/.$DUMP_FILE.part" 2>"$BACKUP_ERR" ) \
+            || DUMP_RC=$?
+        # Формат custom начинается с PGDMP: пустой или обрезанный вывод - не дамп.
+        if [ "$DUMP_RC" = 0 ] && [ "$(head -c 5 "$DUMP_DIR/.$DUMP_FILE.part" 2>/dev/null)" = PGDMP ]; then
+            mv -f "$DUMP_DIR/.$DUMP_FILE.part" "$DUMP_DIR/$DUMP_FILE"
+            echo "   дамп: $DUMP_DIR/$DUMP_FILE${ALEMBIC_REV:+ (ревизия схемы $ALEMBIC_REV)}"
+            # три последних по времени записи, свежий среди них
+            find "$DUMP_DIR" -maxdepth 1 -type f -name 'noderoost-db-*.dump' -printf '%T@ %p\n' \
+                | sort -rn | tail -n +4 | cut -d' ' -f2- \
+                | while IFS= read -r old; do rm -f -- "$old"; done
+        else
+            rm -f -- "$DUMP_DIR/.$DUMP_FILE.part"
+            sed 's/^/   /' "$BACKUP_ERR" >&2
+            echo "Дамп базы перед обновлением не удался — обновление остановлено, работающие" >&2
+            echo "контейнеры и .env не тронуты. Проверьте место на диске и: docker compose logs db" >&2
+            echo "Обновить без бэкапа и дампа: sudo env NODEROOST_UPDATE_SKIP_BACKUP=1 ops/update.sh" >&2
+            exit 1
+        fi
+        unset DUMP_RC
+    fi
+fi
+
+# Подсказка ручного отката: при сбое после правки .env (ловушка ERR ниже) и
+# если новая версия не ответила на /api/health.
+rollback_hint() {
+    local prev_desc
+    prev_desc="$(git describe --tags --exact-match "$PREV_REF" 2>/dev/null || printf '%s' "$PREV_REF")"
+    echo "Было: версия ${CUR:-?}${prev_desc:+, код $prev_desc}${ALEMBIC_REV:+, ревизия схемы базы $ALEMBIC_REV}. Ручной откат:" >&2
+    [ -z "$prev_desc" ] || echo "  git -C $APP checkout $prev_desc" >&2
+    echo "  в $APP/.env: NODEROOST_VERSION=${CUR:-<прежняя>}" >&2
+    if [ -n "$DUMP_FILE" ]; then
+        # Старый backend не стартует на схеме новой версии: базу возвращаем из
+        # дампа до запуска прежней версии.
+        echo "  база - из дампа, снятого перед обновлением (прежняя схема):" >&2
+        echo "    cd $APP && docker compose stop backend" >&2
+        # Схему пересоздаем целиком: pg_restore --clean убирает только то, что
+        # есть в дампе, а таблицы новой миграции оставались, и следующее
+        # обновление падало на «already exists».
+        echo "    docker compose exec -T db psql -U noderoost -d noderoost -v ON_ERROR_STOP=1 -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'" >&2
+        echo "    docker compose exec -T db pg_restore -U noderoost -d noderoost --exit-on-error < $DUMP_DIR/$DUMP_FILE" >&2
+    fi
+    echo "  затем: cd $APP && docker compose up -d" >&2
+    echo "Если миграция базы успела пройти, старая версия без возврата базы может не подняться -" >&2
+    if [ -n "$BACKUP_FILE" ]; then
+        echo "тогда восстановление из бэкапа, снятого перед обновлением:" >&2
+        echo "  sudo ops/restore.sh data/backups/$BACKUP_FILE" >&2
+    else
+        echo "тогда восстановление из бэкапа: sudo ops/restore.sh data/backups/<архив>" >&2
+    fi
+}
+
 if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
     if grep -q '^NODEROOST_VERSION=' .env; then
         sed -i "s|^NODEROOST_VERSION=.*|NODEROOST_VERSION=$NEW|" .env
@@ -230,6 +339,9 @@ if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
         printf '\nNODEROOST_VERSION=%s\n' "$NEW" >> .env
     fi
 fi
+# С этого места .env уже на новой версии. Раньше сбой любой команды ниже (up -d,
+# помощники) по set -e завершал скрипт без слова о том, как вернуться назад.
+trap 'rc=$?; echo "Обновление прервано (строка $LINENO, код $rc) — новая версия могла не подняться." >&2; rollback_hint; exit $rc' ERR
 
 # IPv6 в сети контейнеров (compose.ipv6.yml): без него клиент по IPv6 виден
 # панели как адрес шлюза Docker. Помощник сам решает, можно ли его включить, и
@@ -311,17 +423,7 @@ until docker compose exec -T backend python -c "import urllib.request;urllib.req
     if [ "$SECONDS" -ge "$deadline" ]; then
         echo "backend не ответил на /api/health за 5 минут — обновление НЕ завершено." >&2
         docker compose logs --tail 30 backend </dev/null >&2 || true
-        PREV_DESC="$(git describe --tags --exact-match "$PREV_REF" 2>/dev/null || printf '%s' "$PREV_REF")"
-        echo "Было: версия ${CUR:-?}${PREV_DESC:+, код $PREV_DESC}. Ручной откат:" >&2
-        [ -z "$PREV_DESC" ] || echo "  git -C $APP checkout $PREV_DESC" >&2
-        echo "  в $APP/.env: NODEROOST_VERSION=${CUR:-<прежняя>}, затем docker compose up -d" >&2
-        echo "Если миграция базы успела пройти, старая версия с ней может не подняться -" >&2
-        if [ -n "$BACKUP_FILE" ]; then
-            echo "тогда восстановление из бэкапа, снятого перед обновлением:" >&2
-            echo "  sudo ops/restore.sh data/backups/$BACKUP_FILE" >&2
-        else
-            echo "тогда восстановление из бэкапа: sudo ops/restore.sh data/backups/<архив>" >&2
-        fi
+        rollback_hint
         exit 1
     fi
     sleep 3

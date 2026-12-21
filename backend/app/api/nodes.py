@@ -232,6 +232,29 @@ async def _refuse_role_rules_on_device(session, client, node_id, before, after, 
         )
 
 
+async def _refuse_node_rules_on_device(session, node_id, node, meta, new_meta):
+    """Не дать смене типа молча выключить правила «-> эта нода».
+
+    Устройство не бывает назначением: сборщик выбрасывает такие правила, и
+    доступ, который админ видит в «Доступах», в сети пропадал без единой ошибки.
+    При сохранении правил это ловит policy._refuse_inert_rules, а здесь в то же
+    состояние попадают с другой стороны - сервер переводят в устройства.
+    Отказываем только в новой потере: уже устройство правку не блокирует.
+    """
+    if effective_kind(node, meta) != "server" or effective_kind(node, new_meta) == "server":
+        return
+    nid = str(node_id)
+    for r in await settings_store.get_acl_rules(session):
+        dst = r.get("dst") or {}
+        if dst.get("kind") == "node" and str(dst.get("value") or "") == nid:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Нода - цель правил доступа, а к устройствам доступ не открывают: "
+                "эти правила перестали бы работать. Сначала уберите их в «Доступах» "
+                "или оставьте тип «Сервер».",
+            )
+
+
 async def _require_server_for_routes(session, node, meta, gateway, agent_cfg=None):
     if effective_kind(node, meta) == "server":
         return
@@ -296,6 +319,9 @@ async def set_meta(
                         session, client, node_id, node, node, meta,
                         _kind_ctx(meta, node_id, body.kind),
                         "Сначала снимите роль с ноды или уберите ее из правил в «Доступах».",
+                    )
+                    await _refuse_node_rules_on_device(
+                        session, node_id, node, meta, _kind_ctx(meta, node_id, body.kind)
                     )
 
                 via = body.exit_via
@@ -600,14 +626,37 @@ async def rename_node(
     # различает «WEB-FRA» и «web-fra», а MagicDNS — нет. Такая пара уживалась в
     # списке, но имя в сети доставалось одной из них, и обращение по имени
     # молча уходило на ЧУЖУЮ машину.
-    for n in await hs_call(client.get_nodes()):
-        if str(n.get("id", "")) == str(node_id):
-            continue
-        if str(n.get("givenName") or "").lower() == body.name:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT, "Имя уже занято другой нодой"
-            )
-    node = await hs_call(client.rename_node(node_id, body.name))
+    # Под замком политики: его же держит сохранение DNS-записей, и проверка
+    # «имя свободно» не разъедется с записью, сохранённой в тот же момент.
+    async with write_lock():
+        for n in await hs_call(client.get_nodes()):
+            if str(n.get("id", "")) == str(node_id):
+                continue
+            if str(n.get("givenName") or "").lower() == body.name:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "Имя уже занято другой нодой"
+                )
+        # Обратная сторона проверки при сохранении DNS-записей: там запрещено
+        # заводить запись с MagicDNS-именем ноды, а переименование ноды в имя уже
+        # существующей записи проходило. Два ответа на одно имя - и обращение
+        # по нему уходило то на ноду, то по записи панели.
+        from app.api.settings import _read_hs_config
+
+        cfg = _read_hs_config(get_settings().headscale_config_path)
+        base_domain = str((cfg.get("dns") or {}).get("base_domain") or "").lower()
+        if base_domain:
+            fqdn = f"{body.name}.{base_domain}"
+            taken = {
+                str(r.get("name") or "").lower()
+                for r in await settings_store.get_dns_records(session)
+            }
+            if fqdn in taken:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"{fqdn} уже занято DNS-записью панели. Выберите другое имя "
+                    "или сначала уберите эту запись.",
+                )
+        node = await hs_call(client.rename_node(node_id, body.name))
     await audit.record(session, user.username, "node_rename", node_id, body.name)
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)
@@ -651,17 +700,36 @@ async def set_tags(
         if set(want) != set(previous):
             meta = await settings_store.get_node_meta(session)
             tag_field = "tags" if isinstance(current.get("tags"), list) else "forcedTags"
+            proposed = {**current, tag_field: want}
+            # Роль не должна молча менять тип. Авто-тип считает сервером любую
+            # ноду с ролью, и устройство без явного типа после «+ роль» становилось
+            # сервером: целью правил «-> все серверы», а admin-устройства получали к
+            # нему «*». Админ видел в карточке «Устройство» и тип не менял, значит
+            # такой и фиксируем. Сервером нода становится только явным выбором типа.
+            stored_kind = (meta.get(node_id) or {}).get("kind")
+            pin_device = (
+                stored_kind not in ("server", "device")
+                and effective_kind(current, meta) == "device"
+                and effective_kind(proposed, meta) == "server"
+            )
+            new_meta = _kind_ctx(meta, node_id, "device") if pin_device else meta
             await _require_server_for_routes(
-                session, {**current, tag_field: want}, meta, node_id in exitvia.gateways(meta),
+                session, proposed, new_meta, node_id in exitvia.gateways(meta),
                 (await settings_store.get_agent_all(session)).get(node_id),
             )
             await _refuse_role_rules_on_device(
-                session, client, node_id, current, {**current, tag_field: want}, meta, meta,
+                session, client, node_id, current, proposed, meta, new_meta,
                 "Сделайте ноду сервером или выберите другую роль.",
             )
             try:
-                node = await _set_policy_tags(session, client, settings, node_id, previous, want)
-                await hs_call(require_policy(session, client, settings))
+                # Тип пишем в той же транзакции, что и пуш политики: политика
+                # собирается из БД этой же сессии и должна уже видеть «устройство»,
+                # а при сбое тип откатывается вместе с тегами.
+                async with settings_store.atomic_update(session):
+                    if pin_device:
+                        await settings_store.set_node_meta(session, node_id, kind="device")
+                    node = await _set_policy_tags(session, client, settings, node_id, previous, want)
+                    await hs_call(require_policy(session, client, settings))
             except BaseException:
                 await _restore_node_policy(session, client, settings, node_id, previous)
                 raise

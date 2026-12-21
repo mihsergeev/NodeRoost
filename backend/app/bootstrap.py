@@ -10,6 +10,23 @@ from app.security import hash_password
 
 log = logging.getLogger("noderoost.bootstrap")
 
+# Те же границы, что у формы входа (LoginRequest) и колонки users.username:
+# с паролем длиннее панель стартовала, но любой вход отвечал 422.
+MAX_PASSWORD = 128
+MAX_USERNAME = 64
+
+
+def _check_env_credentials(settings: Settings) -> None:
+    if len(settings.admin_user) > MAX_USERNAME:
+        raise RuntimeError(
+            f"NODEROOST_ADMIN_USER длиннее {MAX_USERNAME} символов — укоротите его."
+        )
+    if len(settings.admin_password) > MAX_PASSWORD:
+        raise RuntimeError(
+            f"NODEROOST_ADMIN_PASSWORD длиннее {MAX_PASSWORD} символов: с ним нельзя "
+            "будет войти — укоротите его."
+        )
+
 
 async def ensure_admin(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings
@@ -28,6 +45,11 @@ async def ensure_admin(
             select(User).where(User.username == settings.admin_user)
         )
         if user is None:
+            _check_env_credentials(settings)
+            # Новое имя в NODEROOST_ADMIN_USER не переименовывает прежнюю учетку,
+            # а заводит вторую - без 2FA, с паролем из .env. Прежняя остается
+            # рабочей со своим паролем: пусть это будет видно, а не тихо.
+            others = list(await session.scalars(select(User.username).limit(5)))
             session.add(
                 User(
                     username=settings.admin_user,
@@ -35,7 +57,18 @@ async def ensure_admin(
                 )
             )
             await session.commit()
+            if others:
+                log.warning(
+                    "Заведен администратор %r из .env, но в панели уже есть учетные "
+                    "записи %s: они продолжают работать со своими паролями",
+                    settings.admin_user, ", ".join(others),
+                )
+                await audit.record(
+                    session, settings.admin_user, "admin_bootstrap", settings.admin_user,
+                    "есть и другие учетные записи: " + ", ".join(others),
+                )
         elif settings.admin_password_reset:
+            _check_env_credentials(settings)
             await session.execute(
                 update(User).where(User.id == user.id).values(
                     password_hash=hash_password(settings.admin_password),

@@ -96,6 +96,90 @@ TMP="\$TMPD/state"
 systemctl is-active --quiet tailscaled 2>/dev/null || {
   command -v systemctl >/dev/null 2>&1 && exit 0
 }
+# --- адрес панели мимо принудительного выхода ---
+# При принудительном выходе (use_exit) весь трафик ноды идет через шлюз, в том
+# числе опрос панели. Умер шлюз - агент теряет панель, а снять выход из панели
+# уже нельзя: нода этого не услышит. Поэтому адреса панели держим в основной
+# таблице маршрутов: ip rule с приоритетом PANEL_PRIO, раньше правил Tailscale
+# (5210-5270) и отдельно от правила разметки входящих (5200) - свои правила
+# так снимаются целиком по приоритету. Обновляем каждый запуск: адрес панели
+# мог смениться, а после перезагрузки правил нет вовсе, хотя выход Tailscale
+# помнит сам. Файл panel-route - признак, что правила нужны, и последнее
+# записанное в журнал состояние (пишем только перемены, без адресов и имени).
+PANEL_PRIO=5190
+panel_route_clear() {
+  while ip -4 rule del priority \$PANEL_PRIO 2>/dev/null; do :; done
+  while ip -6 rule del priority \$PANEL_PRIO 2>/dev/null; do :; done
+}
+panel_route() {
+  PH=\${API#*://}; PH=\${PH%%/*}; PH=\${PH##*@}
+  case "\$PH" in
+    \[*) PH=\${PH#\[}; PH=\${PH%%\]*};;
+    *:*:*) ;;
+    *) PH=\${PH%%:*};;
+  esac
+  PADDR=""; PMESH=0
+  if command -v getent >/dev/null 2>&1; then
+    for A in \$( { getent ahostsv4 "\$PH"; getent ahostsv6 "\$PH"; } 2>/dev/null | awk '{print \$1}' | sort -u); do
+      case "\$A" in
+        ::ffff:*|127.*|::1|fe80:*|*[!0-9a-fA-F.:]*) continue;;
+        *:*) F=-6;;
+        *) F=-4;;
+      esac
+      # Панель внутри меша или в подсети, которую раздает узел меша: туда
+      # трафик и так идет своим маршрутом Tailscale, а правило увело бы его
+      # мимо туннеля.
+      case "\$A" in
+        100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*|fd7a:115c:a1e0:*)
+          PMESH=1; continue;;
+      esac
+      if ip \$F route show table 52 match "\$A" 2>/dev/null | grep -v '^default' | grep -q 'dev tailscale0'; then
+        PMESH=1; continue
+      fi
+      PADDR="\$PADDR \$A"
+    done
+  fi
+  # Не разрешилось имя (DNS тоже мог уйти в мертвый шлюз) - берем адреса,
+  # записанные в прошлый раз: после перезагрузки правил нет, и без них опрос
+  # так и шел бы в шлюз. Старый адрес лучше, чем никакого.
+  PSTALE=""
+  if [ -z "\$PADDR" ] && [ "\$PMESH" != 1 ] && [ -s "$DIR/panel-addrs" ]; then
+    PADDR=\$(cat "$DIR/panel-addrs"); PSTALE=1
+  fi
+  if [ -n "\$PADDR" ]; then
+    panel_route_clear
+    N=0
+    for A in \$PADDR; do
+      case "\$A" in
+        *[!0-9a-fA-F.:]*) ;;
+        *:*) ip -6 rule add to "\$A/128" lookup main priority \$PANEL_PRIO 2>/dev/null && N=\$((N + 1));;
+        *) ip -4 rule add to "\$A/32" lookup main priority \$PANEL_PRIO 2>/dev/null && N=\$((N + 1));;
+      esac
+    done
+    if [ -n "\$PSTALE" ]; then
+      PNOTE="адрес панели не определен - оставлен прежний маршрут мимо выхода (адресов: \$N)"
+    else
+      printf '%s\\n' \$PADDR > "$DIR/panel-addrs"
+      PNOTE="панель доступна мимо принудительного выхода (адресов: \$N)"
+    fi
+  elif [ "\$PMESH" = 1 ]; then
+    panel_route_clear; rm -f "$DIR/panel-addrs"
+    PNOTE="панель внутри сети - отдельный маршрут к ней мимо выхода не нужен"
+  else
+    PNOTE="адрес панели не определен - маршрут к ней мимо выхода не поставлен"
+  fi
+  if [ "\$PNOTE" != "\$(cat "$DIR/panel-route" 2>/dev/null)" ]; then
+    echo "NodeRoost: \$PNOTE" >&2
+    printf '%s\\n' "\$PNOTE" > "$DIR/panel-route"
+  fi
+}
+# До опроса: если выход был включен, освежаем маршрут к панели заранее, иначе
+# после перезагрузки опрос ушел бы в мертвый шлюз и до снятия выхода не дошло бы.
+PANEL_DONE=""
+if [ -f "$DIR/panel-route" ]; then
+  panel_route || true
+  PANEL_DONE=1
+fi
 # Потолки на размер (--max-filesize) стоят у каждого скачивания: всё, что
 # панель присылает ноде, умещается в десятки килобайт, а без потолка она может
 # залить машине диск одним ответом - и это ещё до того, как содержимое кто-то
@@ -234,6 +318,15 @@ if [ -n "\$USE_EXIT" ] && [ -n "\$WAN" ]; then
 else
   while iptables -t mangle -D PREROUTING -i "\$WAN" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; do :; done
   while iptables -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
+fi
+# Маршрут к панели мимо выхода (panel_route выше) - до tailscale set
+# --exit-node ниже. Снимаем его, только когда выход точно снят: сразу после
+# успешного tailscale set --exit-node= или если сохраненное состояние уже без
+# выхода. Сними его раньше, а снятие выхода сорвись - опрос снова шел бы в шлюз.
+if [ -n "\$USE_EXIT" ]; then
+  [ -n "\$PANEL_DONE" ] || panel_route
+elif [ -f "$DIR/panel-route" ] && grep -qx 'use_exit=' "$DIR/state" 2>/dev/null; then
+  panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"
 fi
 set -e
 
@@ -395,6 +488,14 @@ if [ -n "\$CERTS" ]; then
     echo "NodeRoost: для сертификатов нужен openssl — поставьте его на этой ноде" >&2
   else
     mkdir -p /etc/noderoost/certs && chmod 700 /etc/noderoost/certs
+    # Сертификат ставим, только если он на НАШ ключ: открытый ключ из него
+    # совпадает с открытой половиной ключа ноды. Иначе файл поверх рабочего
+    # сертификата ронял бы сервис при следующей перезагрузке хуком.
+    cert_fits_key() {
+      CK=\$(openssl x509 -in "\$1" -noout -pubkey 2>/dev/null) || return 1
+      KK=\$(openssl pkey -in "\$2" -pubout 2>/dev/null) || return 1
+      [ -n "\$CK" ] && [ "\$CK" = "\$KK" ]
+    }
     CHANGED=0
     CHANGED_NAMES=""  # какие именно имена сменились — уходит в хук аргументами
     printf '%s\n' "\$CERTS" > "\$TMPD/certs"
@@ -419,26 +520,37 @@ if [ -n "\$CERTS" ]; then
       LOCAL=""
       [ -f "\$CRT" ] && LOCAL=\$(openssl x509 -in "\$CRT" -noout -fingerprint -sha256 2>/dev/null \
         | tr -d ':' | cut -d= -f2 | tr 'A-Z' 'a-z' | cut -c1-12)
+      NEW_CSR=0
       if [ "\$NEED" = "1" ] || [ ! -f "\$KEY" ] || [ ! -f "\$CRT" ]; then
+        NEW_CSR=1
+      elif [ -n "\$FP" ] && [ "\$FP" != "\$LOCAL" ]; then
+        CODE=\$(agent_curl -sS --max-time 30 --max-filesize 262144 -o "\$TMPD/crt" -w '%{http_code}' \
+          "\$API/cert?name=\$NAME" 2>/dev/null || echo 000)
+        if [ "\$CODE" = 200 ] && cert_fits_key "\$TMPD/crt" "\$KEY"; then
+          mv "\$TMPD/crt" "\$CRT"; chmod 644 "\$CRT"
+          CHANGED=1; CHANGED_NAMES="\$CHANGED_NAMES \$NAME"
+        elif [ "\$CODE" = 200 ]; then
+          # Выданный панелью сертификат - на другой ключ (ключ на ноде заменили
+          # или потеряли). Ставить его нельзя: с ключом ноды сервис не поднимется.
+          echo "NodeRoost: сертификат для \$NAME выписан не на ключ этой ноды - запрашиваю новый" >&2
+          NEW_CSR=1
+        fi
+        rm -f "\$TMPD/crt"
+      fi
+      if [ "\$NEW_CSR" = 1 ]; then
         [ -f "\$KEY" ] || { openssl ecparam -genkey -name prime256v1 -out "\$KEY" 2>/dev/null && chmod 600 "\$KEY"; }
         openssl req -new -key "\$KEY" -subj "/CN=\$NAME" -addext "subjectAltName=DNS:\$NAME" -out "\$TMPD/csr" 2>/dev/null
         CODE=\$(agent_curl -sS --max-time 120 --max-filesize 262144 -X POST --data-binary @"\$TMPD/csr" -o "\$TMPD/crt" \
           -w '%{http_code}' "\$API/csr?name=\$NAME" 2>/dev/null || echo 000)
-        if [ "\$CODE" = 200 ]; then
+        if [ "\$CODE" = 200 ] && cert_fits_key "\$TMPD/crt" "\$KEY"; then
           mv "\$TMPD/crt" "\$CRT"; chmod 644 "\$CRT"
           CHANGED=1; CHANGED_NAMES="\$CHANGED_NAMES \$NAME"
+        elif [ "\$CODE" = 200 ]; then
+          echo "NodeRoost: сертификат для \$NAME не поставлен - выписан не на ключ этой ноды" >&2
         else
           echo "NodeRoost: сертификат для \$NAME не выдан (HTTP \$CODE) — причина в панели, раздел DNS" >&2
         fi
         rm -f "\$TMPD/csr" "\$TMPD/crt"
-      elif [ -n "\$FP" ] && [ "\$FP" != "\$LOCAL" ]; then
-        CODE=\$(agent_curl -sS --max-time 30 --max-filesize 262144 -o "\$TMPD/crt" -w '%{http_code}' \
-          "\$API/cert?name=\$NAME" 2>/dev/null || echo 000)
-        [ "\$CODE" = 200 ] && {
-          mv "\$TMPD/crt" "\$CRT"; chmod 644 "\$CRT"
-          CHANGED=1; CHANGED_NAMES="\$CHANGED_NAMES \$NAME"
-        }
-        rm -f "\$TMPD/crt"
       fi
     done < "\$TMPD/certs"
     rm -f "\$TMPD/certs"
@@ -491,22 +603,31 @@ elif [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
   rm -f /etc/sysctl.d/99-noderoost-exit.conf
   restore_forwarding
 fi
+# Потолок на каждый вызов tailscale: зависший демон держал бы прогон агента
+# бесконечно, и таймер (OnUnitActiveSec считает от конца прогона) больше его не
+# запускал. Сорвался по таймауту - set -e прерывает прогон, состояние не
+# сохраняется, и следующий запуск повторит. Нет timeout - зовем как раньше:
+# прогон целиком все равно ограничен TimeoutStartSec юнита.
+TS_LIMIT=""
+command -v timeout >/dev/null 2>&1 && TS_LIMIT="timeout 60"
 if [ "\$WANT_EXIT" = "true" ]; then
-  tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node
+  \$TS_LIMIT tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node
 else
-  tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node=false
+  \$TS_LIMIT tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node=false
 fi
 if [ -n "\$USE_EXIT" ]; then
-  tailscale set --exit-node="\$USE_EXIT" --exit-node-allow-lan-access
+  \$TS_LIMIT tailscale set --exit-node="\$USE_EXIT" --exit-node-allow-lan-access
 else
-  tailscale set --exit-node=
+  \$TS_LIMIT tailscale set --exit-node=
+  # Выход снят - маршрут к панели мимо него больше не нужен.
+  panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"
 fi
 # DNS меша. Сервер со своим резолвером, забравший весь DNS в меш, перестаёт
 # видеть внутренние имена и делает это молча, поэтому настройку держит панель, а
 # не человек на ноде: выставленное руками стирается первым же переподключением
 # (скрипт зовёт tailscale up --reset).
 if [ -n "\$MESH_DNS" ]; then
-  tailscale set --accept-dns="\$MESH_DNS"
+  \$TS_LIMIT tailscale set --accept-dns="\$MESH_DNS"
 fi
 mv "\$TMPD/core" "$DIR/state"   # успех — фиксируем состояние (при сбое сюда не дойдём → повтор)
 rm -f "\$TMP"
@@ -529,6 +650,9 @@ Description=NodeRoost agent (apply routes from panel)
 After=tailscaled.service network-online.target
 [Service]
 Type=oneshot
+# У oneshot таймаута запуска по умолчанию нет: зависший прогон (tailscale,
+# сеть) висел вечно, а таймер, считающий от конца прогона, больше не срабатывал.
+TimeoutStartSec=5min
 # Свой /tmp: общий каталог на ноде читает любой пользователь, а агент пишет
 # туда состояние, запрос сертификата и сам сертификат.
 PrivateTmp=yes
@@ -595,6 +719,9 @@ while ip rule del fwmark $MARK/$MARK table main priority 5200 2>/dev/null; do :;
 WAN=$(ip -4 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if($i=="dev")print $(i+1)}' | head -1)
 while iptables -t mangle -D PREROUTING -i "$WAN" -m conntrack --ctstate NEW -j CONNMARK --set-mark $MARK/$MARK 2>/dev/null; do :; done
 while iptables -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
+# и маршрут к панели мимо принудительного выхода (приоритет 5190, см. apply.sh)
+while ip -4 rule del priority 5190 2>/dev/null; do :; done
+while ip -6 rule del priority 5190 2>/dev/null; do :; done
 # Корень панели из доверенных убираем: агента снимают, чтобы машина перестала
 # подчиняться панели, — оставленный корень означал бы, что она по-прежнему
 # доверяет всему, что панель подпишет.

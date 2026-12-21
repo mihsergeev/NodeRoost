@@ -1985,6 +1985,7 @@ button.small {
 
 .apikey-create {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 0.8rem;
   margin: 0.5rem 0;

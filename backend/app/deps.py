@@ -56,10 +56,15 @@ async def public_rate_limit(request: Request) -> None:
     # По полному адресу, а не по /64: в облаке соседние машины одной подсети
     # делят /64 (AWS VPC, DigitalOcean), и агенты разных узлов упирались бы в
     # общий лимит. Перебор пароля по-прежнему считается по /64 - в auth.py.
-    if ratelimit.too_many(client_ip(request)):
+    key = client_ip(request)
+    at = ratelimit.take(key)
+    if at is None:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, "Слишком много запросов"
         )
+    # Ручки агента, проверив токен, переносят это обращение на счетчик токена
+    # (api/agent.py, _known). Неизвестный токен остается на счетчике адреса.
+    request.state.public_hit = (key, at)
 
 
 PublicRateLimit = Depends(public_rate_limit)

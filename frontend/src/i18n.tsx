@@ -772,6 +772,15 @@ const EN: Record<string, string> = {
     'None yet - tick the box next time you sign in.',
   'Двухфакторная аутентификация': 'Two-factor authentication',
   'Неверный код': 'Invalid code',
+  'Неверный текущий пароль': 'Wrong current password',
+  'Код уже использован — дождитесь следующего': 'This code was already used - wait for the next one',
+  'Подтверждение заблокировано после неудач': 'Confirmation locked after failures',
+  'Изменено название': 'Company name changed',
+  'Заведен администратор из .env': 'Administrator created from .env',
+  'Файл не найден': 'File not found',
+  'Слишком много неверных попыток — подождите немного.': 'Too many failed attempts - wait a little.',
+  'Слишком много неверных кодов 2FA — подождите несколько минут':
+    'Too many wrong 2FA codes - wait a few minutes',
   '2FA включена. Вход требует код из приложения.':
     '2FA is on. Login requires a code from the app.',
   'Чтобы отключить, введите текущий пароль и код из приложения-аутентификатора.':

@@ -196,12 +196,37 @@ else
 fi
 cd "$DIR"
 
-if [ -z "$VERSION" ]; then
-    # Самый свежий тег релиза. На GitHub Releases не ориентируемся: выпуск
-    # помечается тегом, объект Release при этом не создаётся, и запрос
-    # к releases/latest молча возвращал пусто, отправляя установку в долгую
-    # сборку из исходников на однопроцессорной машине.
-    VERSION="$(git tag -l 'v[0-9]*' | sed 's/^v//' | sort -V | tail -1)"
+# Самый свежий тег стабильного релиза. На GitHub Releases не ориентируемся:
+# выпуск помечается тегом, объект Release при этом не создаётся, и запрос к
+# releases/latest молча возвращал пусто, отправляя установку в долгую сборку из
+# исходников на однопроцессорной машине. Фильтр тот же, что в update.sh:
+# предварительный тег вида v1.2.3-rc1 sort -V ставил выше v1.2.3, и установка
+# уезжала на непроверенную сборку.
+LATEST="$(git tag -l 'v[0-9]*' | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ { sub(/^v/, ""); print }' | sort -V | tail -1)"
+# Повторный запуск на готовой панели нужен, чтобы поменять домены и список
+# адресов или починить установку - не чтобы сменить версию. Раньше он молча
+# переводил панель на свежий релиз: миграции базы без бэкапа и дампа, которые
+# делает ops/update.sh, и без пути назад. Теперь версия остается прежней.
+CUR_VERSION=""
+if [ -f .env ]; then
+    CUR_VERSION="$(sed -n 's/^NODEROOST_VERSION=//p' .env | tail -1 | tr -d "\r\"' ")"
+    is_version "$CUR_VERSION" || CUR_VERSION=""
+fi
+if [ -n "$CUR_VERSION" ]; then
+    if [ -z "$VERSION" ]; then
+        VERSION="$CUR_VERSION"
+        ok "existing installation: staying on $VERSION"
+        # установка без релиза собиралась из исходников - и чинится так же
+        [ "$VERSION" != 0.0.0-local ] || BUILD=1
+    elif [ "$VERSION" != "$CUR_VERSION" ]; then
+        die "this panel runs $CUR_VERSION - change the version with: sudo $DIR/ops/update.sh (it backs up the panel and the database first)"
+    fi
+    if [ -n "$LATEST" ] && [ "$LATEST" != "$VERSION" ] \
+       && [ "$(printf '%s\n%s\n' "$VERSION" "$LATEST" | sort -V | tail -1)" = "$LATEST" ]; then
+        warn "release $LATEST is available - update with: sudo $DIR/ops/update.sh"
+    fi
+elif [ -z "$VERSION" ]; then
+    VERSION="$LATEST"
     [ -n "$VERSION" ] || VERSION="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env.example | head -1)"
     [ -n "$VERSION" ] || { VERSION="0.0.0-local"; BUILD=1; warn "no version found - building from source"; }
     is_version "$VERSION" || die "unexpected release tag in the repository: $VERSION"
@@ -322,7 +347,17 @@ if [ "$BUILD" = 1 ]; then
     "${COMPOSE[@]}" build db backend frontend </dev/null
 fi
 # Бэкенд без ключа headscale не стартует — поднимаем остальное, ключ создаём ниже.
-"${COMPOSE[@]}" up -d db headscale frontend caddy </dev/null
+# Список сервисов берем из активных compose-файлов: сервиса caddy есть только у
+# compose.tls.yml, и с compose.caddy.yml (свой caddy-docker-proxy, COMPOSE_FILE
+# в .env) жесткий список обрывал установку на «no such service: caddy».
+SERVICES="$("${COMPOSE[@]}" config --services </dev/null)" \
+    || die "docker compose could not read the configuration (see above)"
+FIRST=()
+for s in $SERVICES; do
+    [ "$s" = backend ] || FIRST+=("$s")
+done
+[ "${#FIRST[@]}" -gt 0 ] || die "docker compose config lists no services"
+"${COMPOSE[@]}" up -d "${FIRST[@]}" </dev/null
 
 say "Waiting for headscale"
 for i in $(seq 1 60); do

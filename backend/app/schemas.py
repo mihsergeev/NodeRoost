@@ -490,7 +490,11 @@ class AclSelector(RequestModel):
         if self.kind == "tag":
             from app import exitvia
 
-            v = (self.value or "").strip()
+            # Роли нод приводятся к нижнему регистру (headscale иначе тег не
+            # примет), а правило хранило значение как ввели: «-> Web» не совпадало
+            # с ролью web и не давало доступа ни к одному серверу.
+            v = (self.value or "").strip().lower()
+            self.value = v
             name = v[4:] if v.startswith("tag:") else v
             # Набор символов: значение уходит прямо в HuJSON-политику, где
             # двоеточие разделяет цель и порт. Тег с пробелом или двоеточием либо
@@ -753,6 +757,17 @@ class DnsUpdateIn(RequestModel):
                 ipaddress.ip_address(x)
             except ValueError as e:
                 raise ValueError(f"Некорректный IP DNS-сервера: {x}") from e
+            # 100.100.100.100 - это сам резолвер клиента tailscale на ноде. Как
+            # внешний резолвер он отправляет запрос самому себе: с подменой DNS на
+            # нодах (override_local_dns) получается петля, и имена вне сети
+            # перестают резолвиться на всех нодах разом.
+            from app.dnsrecords import _is_mesh_resolver
+
+            if _is_mesh_resolver(x):
+                raise ValueError(
+                    f"{x} - резолвер самого клиента на ноде, внешним DNS-сервером он "
+                    "быть не может (запрос ушел бы по кругу). Укажите внешний резолвер"
+                )
             if x not in out:
                 out.append(x)
         return out

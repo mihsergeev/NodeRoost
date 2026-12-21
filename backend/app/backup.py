@@ -252,11 +252,18 @@ def cleanup_staged(data_dir: str, max_age: float = STALE_STAGED_AGE) -> int:
 
 
 def prune_backups(d: str, keep: int, current: str) -> None:
+    # keep приходит из настроек; нечисловое значение (старый архив, правка
+    # руками) не должно ни ронять публикацию, ни стирать все прежние архивы:
+    # тогда держим столько же, сколько по умолчанию.
+    try:
+        keep = max(int(keep), 1)
+    except (TypeError, ValueError, OverflowError):
+        keep = Settings.model_fields["backup_keep"].default
     files = sorted(
         (fn for fn in os.listdir(d) if fn != current and is_backup_name(fn)),
         key=lambda fn: fn.removesuffix(".tar.gz"), reverse=True,
     )
-    for fn in files[max(keep - 1, 0):]:
+    for fn in files[keep - 1:]:
         try:
             os.remove(os.path.join(d, fn))
         except OSError:

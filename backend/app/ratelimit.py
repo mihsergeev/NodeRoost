@@ -19,8 +19,10 @@ LOCKOUT = 900
 
 # Публичные роуты по токену (/agent/*): доступны из любой точки
 # интернета и на КАЖДЫЙ запрос читают настройки из БД — в том числе когда токен
-# неизвестен. Лимит на источник, чтобы это нельзя было раскачать. Легальный
-# агент ходит раз в минуту, так что даже десяток нод за одним NAT сюда не упрётся.
+# неизвестен. Лимит на источник, чтобы это нельзя было раскачать. Обращение с
+# действующим токеном агента после проверки переносится со счетчика адреса на
+# счетчик токена (тот же лимит на ноду): иначе полсотни нод за одним CGNAT
+# упирались в общий лимит адреса, получали 429 и молча не применяли состояние.
 PUBLIC_WINDOW = 60
 PUBLIC_MAX = 60
 # Верхняя граница числа отслеживаемых источников: сам счётчик не должен стать
@@ -70,20 +72,50 @@ def too_many(
     now: float | None = None,
 ) -> bool:
     """Регистрирует обращение и говорит, превышен ли лимит (скользящее окно)."""
+    return take(key, limit=limit, window=window, now=now) is None
+
+
+def take(
+    key: str,
+    *,
+    limit: int = PUBLIC_MAX,
+    window: int = PUBLIC_WINDOW,
+    now: float | None = None,
+) -> float | None:
+    """То же, что too_many, но возвращает отметку принятого обращения (None -
+    лимит превышен): по ней обращение можно потом вернуть через refund()."""
     if limit <= 0:
-        return True
+        return None
     t = _now(now)
     times = _hits.get(key)
     if times is None:
         if not _make_room(_hits, t - window):
-            return True
+            return None
         times = _hits[key] = deque()
     _expire(times, t - window)
     if len(times) >= limit:
-        return True
+        return None
     times.append(t)
     _hits.move_to_end(key)
-    return False
+    return t
+
+
+def refund(key: str, at: float) -> None:
+    """Вернуть обращение, принятое take(): оно засчитано другому ключу.
+
+    Нужен для публичных ручек агента: обращение с действующим токеном считается
+    по токену, а не по адресу, иначе ноды за одним NAT делили бы один счетчик.
+    """
+    times = _hits.get(key)
+    if times is None:
+        return
+    try:
+        times.remove(at)
+    except ValueError:
+        return
+    # Пустую очередь не оставляем: _make_room смотрит на последний элемент.
+    if not times:
+        _hits.pop(key, None)
 
 
 def _now(now: float | None) -> float:

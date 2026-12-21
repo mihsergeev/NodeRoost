@@ -13,7 +13,7 @@ import yaml
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app import audit, ca, certs, dnsreach, dnsrecords, policy_apply, settings_store, tsmirror
-from app.api.auth import require_step_up
+from app.api.auth import notify_sensitive, require_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.hs_client import get_client
@@ -63,9 +63,10 @@ async def get_branding(
 
 @router.put("/branding", response_model=BrandingOut)
 async def update_branding(
-    body: BrandingIn, _: CurrentUser, session: SessionDep
+    body: BrandingIn, user: CurrentUser, session: SessionDep
 ) -> BrandingOut:
     await settings_store.set_company_name(session, body.company_name)
+    await audit.record(session, user.username, "branding_update", body.company_name[:64])
     return BrandingOut(company_name=body.company_name)
 
 
@@ -127,6 +128,10 @@ async def create_apikey(
     exp_iso = exp.isoformat().replace("+00:00", "Z")
     full = await hs_call(client.create_apikey(exp_iso))
     await audit.record(session, user.username, "apikey_create", _key_prefix(full))
+    await notify_sensitive(
+        session, request,
+        f"🗝 NodeRoost: выпущен API-ключ headscale {_key_prefix(full)} («{user.username}»)",
+    )
     return ApiKeyCreatedOut(
         api_key=full,  # полный ключ показывается ОДИН раз в ответе, нигде не хранится
         prefix=_key_prefix(full),
