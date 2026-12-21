@@ -48,7 +48,7 @@ def gateways(meta: dict) -> list[str]:
     ]
 
 
-def exit_via_grants(meta: dict, ip_by_id: dict[str, list[str]]) -> list[dict]:
+def exit_via_grants(meta: dict, ip_by_id: dict[str, list[str] | str]) -> list[dict]:
     """Правила выхода для генератора: [{src: [адреса устройства], via: [теги шлюзов]}].
 
     Берём устройства с непустым exit_via, оставляем только те шлюзы, что реально
@@ -62,6 +62,8 @@ def exit_via_grants(meta: dict, ip_by_id: dict[str, list[str]]) -> list[dict]:
             continue
         via_ids = [str(i) for i in (e.get("exit_via") or []) if str(i) in gw]
         src_ips = ip_by_id.get(str(nid))
+        if isinstance(src_ips, str):
+            src_ips = [src_ips]  # прежний вид: один IPv4
         if src_ips and via_ids:
             out.append({"src": list(src_ips), "via": [gateway_tag(i) for i in via_ids]})
     return out

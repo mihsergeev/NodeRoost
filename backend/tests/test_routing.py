@@ -352,10 +352,11 @@ def test_exitvia_grants_map_devices_to_gateway_tags():
         "19": {"kind": "device", "exit_via": ["5", "6"]},
         "20": {"kind": "device", "exit_via": ["5"]},
     }
-    ip = {"19": "100.64.0.2", "20": "100.64.0.3"}
-    g = {r["src"]: r["via"] for r in exitvia.exit_via_grants(meta, ip)}
-    assert g["100.64.0.2"] == ["tag:xgw-5", "tag:xgw-6"]
-    assert g["100.64.0.3"] == ["tag:xgw-5"]
+    # адреса устройства - все, IPv4 и IPv6
+    ip = {"19": ["100.64.0.2", "fd7a:115c:a1e0::2"], "20": "100.64.0.3"}
+    g = {tuple(r["src"]): r["via"] for r in exitvia.exit_via_grants(meta, ip)}
+    assert g[("100.64.0.2", "fd7a:115c:a1e0::2")] == ["tag:xgw-5", "tag:xgw-6"]
+    assert g[("100.64.0.3",)] == ["tag:xgw-5"]
 
 
 def test_exitvia_ignores_gateway_that_is_not_marked():
