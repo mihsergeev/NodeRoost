@@ -325,7 +325,9 @@ class TestUpdateBeforeEnvChange(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
         self.assertIn("pg_restore", result.stderr)
-        self.assertIn("--clean --if-exists", result.stderr)
+        # схема пересоздается целиком: --clean не убрал бы таблицы новой миграции
+        self.assertIn("DROP SCHEMA public CASCADE; CREATE SCHEMA public;", result.stderr)
+        self.assertNotIn("--clean", result.stderr)
         self.assertIn(names[0], result.stderr)
         self.assertIn("0042_test_rev", result.stderr)  # ревизия схемы до обновления
 
