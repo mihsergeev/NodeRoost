@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import policy_apply, ratelimit, settings_store, totp
+from app.api import auth as auth_api
 from app.bootstrap import ensure_admin
 from app.config import get_settings
 from app.main import create_app
@@ -34,6 +35,8 @@ async def api(session_factory, monkeypatch):
     monkeypatch.setattr(ratelimit, "_failures", OrderedDict())
     monkeypatch.setattr(totp, "time", SimpleNamespace(time=lambda: NOW))
     monkeypatch.setattr(totp, "random_secret", lambda: SECRET)
+    # свой семафор bcrypt: занятый в цикле одного теста, он ломал бы следующий
+    monkeypatch.setattr(auth_api, "_BCRYPT_SLOTS", asyncio.Semaphore(2))
     app = create_app()
     app.state.session_factory = session_factory
     await ensure_admin(session_factory, get_settings())
