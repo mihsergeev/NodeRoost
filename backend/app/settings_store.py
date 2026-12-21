@@ -97,6 +97,97 @@ async def atomic_update(session: AsyncSession):
             session.info.pop(_ATOMIC_UPDATE, None)
 
 
+# --- Откат записи, сделанной до запроса к headscale -------------------------
+#
+# Правка заметки о ноде или блока агентов записывается короткой транзакцией, а
+# пуш в headscale идет уже после нее, без замка настроек и открытой записи в БД:
+# иначе медленный headscale останавливал опросы агентов и все правки (на SQLite -
+# вообще любые записи). Если пуш не прошел, записанное возвращается точечно:
+# только поля, которые изменил сам запрос, и только если их с тех пор никто не
+# поменял. Блок агентов за это время переписывают опросы (last_poll и т.п.).
+
+_ENTRY_KEYS = (NODE_META_KEY, AGENT_KEY)
+_MISSING = object()
+
+
+async def _entry_snapshot(session: AsyncSession) -> dict[str, dict]:
+    return {
+        NODE_META_KEY: await get_node_meta(session),
+        AGENT_KEY: await get_agent_all(session),
+    }
+
+
+def _entry_changes(before: dict[str, dict], after: dict[str, dict]) -> dict:
+    """{ключ: {id: {поле: (было, стало)}}} - чем снимки отличаются."""
+    out: dict = {}
+    for key in _ENTRY_KEYS:
+        b, a = before.get(key) or {}, after.get(key) or {}
+        per_key: dict = {}
+        for eid in set(b) | set(a):
+            eb = b.get(eid) if isinstance(b.get(eid), dict) else {}
+            ea = a.get(eid) if isinstance(a.get(eid), dict) else {}
+            fields = {
+                f: (eb.get(f, _MISSING), ea.get(f, _MISSING))
+                for f in set(eb) | set(ea)
+                if eb.get(f, _MISSING) != ea.get(f, _MISSING)
+            }
+            if fields:
+                per_key[eid] = fields
+        if per_key:
+            out[key] = per_key
+    return out
+
+
+class TrackedUpdate:
+    """Что изменила запись в tracked_update (для revert_tracked)."""
+
+    def __init__(self) -> None:
+        self.changes: dict = {}
+
+
+@asynccontextmanager
+async def tracked_update(session: AsyncSession):
+    """atomic_update, который запоминает изменения заметок о нодах и блока
+    агентов, чтобы их можно было вернуть после отказа headscale."""
+    tracked = TrackedUpdate()
+    async with atomic_update(session):
+        before = await _entry_snapshot(session)
+        yield tracked
+        tracked.changes = _entry_changes(before, await _entry_snapshot(session))
+
+
+async def revert_tracked(session: AsyncSession, tracked: TrackedUpdate) -> None:
+    """Вернуть поля, записанные в tracked_update, если их никто не поменял."""
+    if not tracked.changes:
+        return
+    async with atomic_update(session):
+        for key, per_key in tracked.changes.items():
+            raw = await _get_raw(session, key)
+            data = json.loads(raw) if raw else {}
+            dirty = False
+            for eid, fields in per_key.items():
+                entry = data.get(eid)
+                entry = dict(entry) if isinstance(entry, dict) else {}
+                touched = False
+                for field, (old, new) in fields.items():
+                    if entry.get(field, _MISSING) != new:
+                        continue  # поле уже поменяли после нас - оставляем
+                    if old is _MISSING:
+                        entry.pop(field, None)
+                    else:
+                        entry[field] = old
+                    touched = True
+                if not touched:
+                    continue
+                dirty = True
+                if entry:
+                    data[eid] = entry
+                else:
+                    data.pop(eid, None)
+            if dirty:
+                await _set_raw(session, key, json.dumps(data, ensure_ascii=False))
+
+
 # Тот же шаблон, что у TsVersionIn в schemas.
 _TS_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
