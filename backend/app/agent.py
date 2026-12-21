@@ -307,6 +307,20 @@ case "\$MESH_DNS" in true|false) ;; *) MESH_DNS="";; esac
 # падать, просто сервер останется недоступен извне (о чём и так предупреждаем).
 set +e
 MARK=0x1
+# Снять свои правила разметки одного семейства: \$1 - iptables или ip6tables,
+# \$2 - WAN, чье правило оставить (пусто - снять все, вместе с OUTPUT).
+# Интерфейсы берем из самих правил, а не из текущего маршрута по умолчанию: WAN
+# мог смениться или пропасть (IPv6 по RA), и правило старого интерфейса иначе
+# висело бы до перезагрузки. Удаляем только точную форму своего правила.
+connmark_clear() {
+  command -v "\$1" >/dev/null 2>&1 || return 0
+  for IF in \$("\$1" -t mangle -S PREROUTING 2>/dev/null | awk '/CONNMARK/ && /--ctstate NEW/ {for(i=1;i<NF;i++)if(\$i=="-i")print \$(i+1)}' | sort -u); do
+    [ "\$IF" = "\$2" ] && continue
+    while "\$1" -t mangle -D PREROUTING -i "\$IF" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; do :; done
+  done
+  [ -z "\$2" ] || return 0
+  while "\$1" -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
+}
 WAN=\$(ip -4 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if(\$i=="dev")print \$(i+1)}' | head -1)
 while ip rule del fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; do :; done
 if [ -n "\$USE_EXIT" ] && [ -n "\$WAN" ]; then
@@ -315,9 +329,27 @@ if [ -n "\$USE_EXIT" ] && [ -n "\$WAN" ]; then
   iptables -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
     || iptables -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK
   ip rule add fwmark \$MARK/\$MARK table main priority 5200
+  connmark_clear iptables "\$WAN"
 else
   while iptables -t mangle -D PREROUTING -i "\$WAN" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; do :; done
   while iptables -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
+  connmark_clear iptables ""
+fi
+# То же для IPv6: выход Tailscale уводит в туннель и ::/0, и ответы на входящие
+# по IPv6 иначе тоже уходили бы в шлюз. Свой WAN (IPv6 может идти через другой
+# интерфейс), свое правило ip -6 rule. Нет IPv6-маршрута по умолчанию или
+# ip6tables - правил нет, остатки прошлых прогонов снимаются.
+WAN6=\$(ip -6 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if(\$i=="dev")print \$(i+1)}' | head -1)
+while ip -6 rule del fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; do :; done
+if [ -n "\$USE_EXIT" ] && [ -n "\$WAN6" ] && command -v ip6tables >/dev/null 2>&1 \
+  && { ip6tables -t mangle -C PREROUTING -i "\$WAN6" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null \
+    || ip6tables -t mangle -A PREROUTING -i "\$WAN6" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; } \
+  && { ip6tables -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
+    || ip6tables -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; } \
+  && ip -6 rule add fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; then
+  connmark_clear ip6tables "\$WAN6"
+else
+  connmark_clear ip6tables ""
 fi
 # Маршрут к панели мимо выхода (panel_route выше) - до tailscale set
 # --exit-node ниже. Снимаем его, только когда выход точно снят: сразу после
@@ -719,6 +751,16 @@ while ip rule del fwmark $MARK/$MARK table main priority 5200 2>/dev/null; do :;
 WAN=$(ip -4 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if($i=="dev")print $(i+1)}' | head -1)
 while iptables -t mangle -D PREROUTING -i "$WAN" -m conntrack --ctstate NEW -j CONNMARK --set-mark $MARK/$MARK 2>/dev/null; do :; done
 while iptables -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
+# То же для IPv6 и для интерфейсов, которые уже не WAN: интерфейсы берем из
+# самих правил (см. connmark_clear в apply.sh).
+while ip -6 rule del fwmark $MARK/$MARK table main priority 5200 2>/dev/null; do :; done
+for T in iptables ip6tables; do
+  command -v $T >/dev/null 2>&1 || continue
+  for IF in $($T -t mangle -S PREROUTING 2>/dev/null | awk '/CONNMARK/ && /--ctstate NEW/ {for(i=1;i<NF;i++)if($i=="-i")print $(i+1)}' | sort -u); do
+    while $T -t mangle -D PREROUTING -i "$IF" -m conntrack --ctstate NEW -j CONNMARK --set-mark $MARK/$MARK 2>/dev/null; do :; done
+  done
+  while $T -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
+done
 # и маршрут к панели мимо принудительного выхода (приоритет 5190, см. apply.sh)
 while ip -4 rule del priority 5190 2>/dev/null; do :; done
 while ip -6 rule del priority 5190 2>/dev/null; do :; done
