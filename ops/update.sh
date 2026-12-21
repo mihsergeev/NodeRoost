@@ -303,6 +303,21 @@ if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ] && [ "${NODEROOST_UPDATE_SKIP_BACKUP:-0
     fi
 fi
 
+# Новый мажор Postgres в образе базы: контейнер нового мажора на старом
+# кластере не стартует. Помощник переносит данные дампом в новый кластер рядом и
+# оставляет старый нетронутым. Нужен и без смены версии (повтор после сбоя) и
+# не пропускается NODEROOST_UPDATE_SKIP_BACKUP. Сбой - до правки .env.
+echo ">> проверяю версию Postgres…"
+PG_FROM=""
+PG_RESULT="$(mktemp)"
+trap 'rm -f "$PULL_ERR" "$BACKUP_ERR" "$PG_RESULT"' EXIT
+if ! NODEROOST_PG_UPGRADE_RESULT="$PG_RESULT" bash ops/pg-major-upgrade.sh; then
+    echo "Перенос базы на новую версию Postgres не удался — обновление остановлено," >&2
+    echo ".env не тронут, база осталась на прежней версии Postgres (см. выше)." >&2
+    exit 1
+fi
+PG_FROM="$(tr -cd '0-9' < "$PG_RESULT")"
+
 # Подсказка ручного отката: при сбое после правки .env (ловушка ERR ниже) и
 # если новая версия не ответила на /api/health.
 rollback_hint() {
@@ -311,6 +326,15 @@ rollback_hint() {
     echo "Было: версия ${CUR:-?}${prev_desc:+, код $prev_desc}${ALEMBIC_REV:+, ревизия схемы базы $ALEMBIC_REV}. Ручной откат:" >&2
     [ -z "$prev_desc" ] || echo "  git -C $APP checkout $prev_desc" >&2
     echo "  в $APP/.env: NODEROOST_VERSION=${CUR:-<прежняя>}" >&2
+    if [ -n "$PG_FROM" ]; then
+        # Образ базы собирается локально: без пересборки прежний код остался бы
+        # на образе нового мажора. Старый кластер с данными и схемой на момент
+        # переноса лежит рядом, его и поднимет прежний образ.
+        echo "  база: кластер Postgres $PG_FROM до переноса не тронут ($APP/data/postgres/$PG_FROM)," >&2
+        echo "  прежняя версия поднимется на нем после пересборки образа базы:" >&2
+        echo "  затем: cd $APP && docker compose build db && docker compose up -d" >&2
+        return 0
+    fi
     if [ -n "$DUMP_FILE" ]; then
         # Старый backend не стартует на схеме новой версии: базу возвращаем из
         # дампа до запуска прежней версии.

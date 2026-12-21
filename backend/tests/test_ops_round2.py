@@ -203,6 +203,7 @@ class TestUpdateBeforeEnvChange(unittest.TestCase):
         _write_exe(self.app / "ops" / "update.sh", patched)
         _write_exe(self.app / "ops" / "data-owner.sh", "#!/bin/sh\nexit 0\n")
         _write_exe(self.app / "ops" / "ipv6-net.sh", "#!/bin/sh\nexit 0\n")
+        _write_exe(self.app / "ops" / "pg-major-upgrade.sh", "#!/bin/sh\nexit 0\n")
         (self.app / "compose.yml").write_text(
             "services:\n  headscale:\n"
             f"    image: ${{NODEROOST_HEADSCALE_IMAGE:-{DEFAULT_HS}}}\n",

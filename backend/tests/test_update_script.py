@@ -93,6 +93,7 @@ class TestUpdateScript(unittest.TestCase):
         owner.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         owner.chmod(0o755)
         (app / "ops" / "ipv6-net.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (app / "ops" / "pg-major-upgrade.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (app / "compose.yml").write_text("services: {}\n", encoding="utf-8")
         (app / ".env.example").write_text(f"NODEROOST_VERSION={version}\n", encoding="utf-8")
 

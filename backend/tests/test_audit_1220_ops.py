@@ -57,6 +57,7 @@ class TestUpdateRegistryAndHealth(unittest.TestCase):
         (self.app / "ops" / "data-owner.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (self.app / "ops" / "data-owner.sh").chmod(0o755)
         (self.app / "ops" / "ipv6-net.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (self.app / "ops" / "pg-major-upgrade.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (self.app / "compose.yml").write_text("services: {}\n", encoding="utf-8")
         (self.app / ".env.example").write_text("NODEROOST_VERSION=0.2.0\n", encoding="utf-8")
         (self.app / ".env").write_text("NODEROOST_VERSION=0.1.0\n", encoding="utf-8")
