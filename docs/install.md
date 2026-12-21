@@ -573,6 +573,14 @@ lags behind the release. A plain `git pull` is not enough: image tags come from
 `NODEROOST_VERSION` in `.env`, which is yours and git leaves it alone — every
 command succeeds and the panel stays on the old build.
 
+When a release moves the database to a new PostgreSQL major version, `update.sh`
+moves the data before `.env` is changed: it stops the backend, dumps the old
+cluster into `data/pre-update`, restores it into a new cluster next to it, checks
+the row count of every table and switches only when they match. The old cluster
+(`data/postgres/<old major>`) stays untouched as the way back; the rollback hint
+says how to start the previous version on it. Remove it once the panel works. The
+move needs free space of about twice the database plus 256 MB.
+
 Remove everything including the data:
 
 ```bash

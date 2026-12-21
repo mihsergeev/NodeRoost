@@ -5,6 +5,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The panel database moves to PostgreSQL 19.0 (Alpine 3.25). The Postgres image keeps the cluster in `data/postgres/<major>/docker` and refuses to start next to a cluster of an older major, so `ops/update.sh` now moves the data itself: it stops the backend, dumps the PostgreSQL 18 cluster into `data/pre-update`, restores it into a new cluster created in a staging directory, compares the row count of every table and the schema revision, and only then switches to the new cluster. The old cluster in `data/postgres/18` is left untouched as the way back; remove it once the panel works (`sudo rm -rf data/postgres/18`). The move needs free disk space of about twice the database plus 256 MB and stops before `.env` is changed if there is not enough. If anything fails, the update stops, the staging cluster is removed and the panel keeps running on PostgreSQL 18. A plain `git pull && docker compose up -d` does not move the data: the database container will not start, run `sudo ops/update.sh`.
+
 ## [0.30.0] - 2026-12-21
 
 ### Security
