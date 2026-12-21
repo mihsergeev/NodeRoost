@@ -34,14 +34,27 @@ _INPUT_ERRORS = (
 )
 
 
+def _input_error(exc: HeadscaleError) -> tuple[int, str] | None:
+    # API v0 headscale отдаёт стабильный код проблемы и место поля; текст
+    # detail там читать программам не советуют.
+    code = getattr(exc, "code", None)
+    if code == "name_taken":
+        return _INPUT_ERRORS[0][1], _INPUT_ERRORS[0][2]
+    if code == "invalid_field" and "body.name" in getattr(exc, "fields", []):
+        return _INPUT_ERRORS[1][1], _INPUT_ERRORS[1][2]
+    low = str(exc).lower()
+    for needle, code, human in _INPUT_ERRORS:
+        if needle in low:
+            return code, human
+    return None
+
+
 async def hs_call(coro):
     """Выполняет вызов headscale, превращая HeadscaleError в HTTP-ошибку."""
     try:
         return await coro
     except HeadscaleError as exc:
-        text = str(exc)
-        low = text.lower()
-        for needle, code, human in _INPUT_ERRORS:
-            if needle in low:
-                raise HTTPException(code, human) from exc
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, text) from exc
+        known = _input_error(exc)
+        if known:
+            raise HTTPException(*known) from exc
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc

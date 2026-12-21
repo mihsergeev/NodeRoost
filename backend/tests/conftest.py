@@ -1,6 +1,7 @@
 import os
 import tempfile
 
+import pytest
 import pytest_asyncio
 
 # Тестовое окружение задаём ДО импорта приложения (config кэшируется).
@@ -22,6 +23,22 @@ from app.db import Base  # noqa: E402
 from app.main import create_app  # noqa: E402
 
 ADMIN_PASSWORD = "fakepass-conftest"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_write_locks(monkeypatch):
+    """Свои замки политики и настроек на каждый тест.
+
+    У каждого теста свой цикл событий, а asyncio.Lock, на котором однажды
+    ждали, привязывается к циклу: следующий тест, где замок снова занят
+    параллельным запросом, падал бы с «bound to a different event loop».
+    """
+    import asyncio
+
+    from app import policy_apply, settings_store
+
+    monkeypatch.setattr(policy_apply, "_write_lock", asyncio.Lock())
+    monkeypatch.setattr(settings_store, "_write_lock", asyncio.Lock())
 
 
 @pytest_asyncio.fixture

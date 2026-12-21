@@ -73,13 +73,27 @@ async def _sync_approvals(session, client, settings) -> None:
 
 
 async def _save_directions(session, directions, client, settings) -> None:
+    """Сохранить направления и запушить политику; при отказе вернуть прежние.
+
+    Вызывающий держит замок политики, а направления меняются только под ним,
+    поэтому прежнее состояние, прочитанное здесь, никто не перепишет до отката.
+
+    Раньше сохранение и пуш шли одной транзакцией под замком настроек: на всё
+    время запросов к headscale замок настроек и открытая запись в БД
+    останавливали опросы агентов и остальные правки (на SQLite - вообще любые
+    записи в БД). Теперь пишем сразу, а отказ headscale откатываем записью
+    прежних направлений.
+    """
+    previous = await settings_store.get_routing(session)
+    await settings_store.set_routing(session, directions)
     try:
-        async with settings_store.atomic_update(session):
-            await settings_store.set_routing(session, directions)
-            await hs_call(policy_apply.require_policy(session, client, settings))
+        await hs_call(policy_apply.require_policy(session, client, settings))
     except BaseException:
-        # Сверяем политику с БД, если подтверждение от Headscale или commit потерялось.
+        # Отказ, потерянный ответ или отмена запроса: возвращаем прежние
+        # направления и сверяем с ними политику (headscale мог успеть принять
+        # новую, а ответ - потеряться).
         with CancelScope(shield=True):
+            await settings_store.set_routing(session, previous)
             await policy_apply.apply_policy(session, client, settings)
         raise
     await _sync_approvals(session, client, settings)

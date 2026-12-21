@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     headscale_url: str = "http://headscale:8080"
     headscale_api_key: str = ""
     headscale_timeout: int = 10
+    # Какой API headscale звать: auto - /api/v1, пока сервер его отдаёт, и
+    # API v0 (/api/headscale/v0), когда /api/v1 удалят (headscale 0.33);
+    # v0 - сразу новый API (есть с headscale 0.30); v1 - только старый.
+    headscale_api: str = "auto"
     # путь к config.yaml headscale (смонтирован в бэкенд через ./data) —
     # для read-only показа DNS/DERP (у headscale нет API для них)
     headscale_config_path: str = "/data/headscale/config/config.yaml"

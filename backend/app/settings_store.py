@@ -219,6 +219,68 @@ async def stash_node_meta(
     await _set_raw(session, PENDING_META_KEY, json.dumps(pending, ensure_ascii=False))
 
 
+def _pending_claims(pending: dict, meta: dict, nodes: list[dict]):
+    """Ноды, которым причитается отложенная запись: (нода, id, имя, старый id,
+    итоговая запись, адрес шлюза или "").
+
+    Генератор ленивый: вызывающий между шагами меняет meta и pending, и
+    следующая нода видит эти изменения - как в одном цикле.
+    """
+    from app.aclgen import MESH_RANGE, _ipv4
+    from app.nodekind import effective_kind
+
+    by_key = {
+        str(e["key_id"]): name for name, e in pending.items()
+        if isinstance(e, dict) and e.get("key_id")
+    }
+    for n in nodes or []:
+        key = str((n.get("preAuthKey") or {}).get("id") or "")
+        name = by_key.get(key) or str(n.get("givenName") or n.get("name") or "")
+        nid = str(n.get("id", ""))
+        entry = pending.get(name)
+        if not isinstance(entry, dict) or not nid:
+            continue
+        old_id = str(entry.get("old_id") or "")
+        expected_key = str(entry.get("key_id") or "")
+        if nid == old_id or (expected_key and expected_key != key):
+            continue
+        note = entry.get("meta", entry) or {}  # старый формат: только заметка
+        if not expected_key:
+            # Имя выбирает сама нода. Старые записи без привязки к ключу
+            # не дают права на перенос ACL, агентского токена или шлюза.
+            if old_id:
+                continue
+            note = {field: note[field] for field in ("description", "group", "subgroup") if field in note}
+        if old_id:
+            # Снимок сделан при нажатии «Переподключить», а пока нода ждала,
+            # ее запись под старым id могли поправить защитные механизмы:
+            # снятие шлюза (drop_gateway) и перевод ссылок на новый id шлюза.
+            # Поля с правами берем только из текущей записи - иначе отозванный
+            # выход воскресал, а принудительный вел на мертвый id.
+            current = meta.get(old_id) if isinstance(meta.get(old_id), dict) else {}
+            note = {**note, **current}
+            for field in ("exit_gateway", "exit_via", "force_exit"):
+                if field not in current:
+                    note.pop(field, None)
+        merged = {**note, **(meta.get(nid) or {})}
+        gateway_ip = ""
+        if merged.get("exit_gateway"):
+            if not merged.get("kind"):
+                # Сохраненный признак шлюза подтверждает прежний выбор
+                # сервера, даже если новый id еще не имеет одобрений.
+                merged["kind"] = "server"
+            if effective_kind(n, {nid: merged}) != "server":
+                continue
+            gateway_ip = _ipv4(n) or ""
+            try:
+                in_mesh = bool(gateway_ip and ipaddress.ip_address(gateway_ip) in MESH_RANGE)
+            except ValueError:
+                in_mesh = False
+            if not in_mesh:
+                continue
+        yield n, nid, name, old_id, merged, gateway_ip
+
+
 async def claim_pending_meta(
     session: AsyncSession,
     nodes: list[dict],
@@ -230,68 +292,35 @@ async def claim_pending_meta(
     только те поля, которых у ноды ещё нет. Раньше запись пропускалась целиком, и
     отложенное при подключении (например «не брать DNS из меша») терялось, стоило
     панели первой записать тип ноды.
+
+    Шлюз готовится (тег в headscale) ДО замка настроек: подготовка - это
+    несколько запросов к headscale, включая пуш политики, и под замком настроек
+    медленный headscale останавливал опросы агентов и все правки панели.
+    Перенос под замком потом заново сверяется со свежими данными; шлюз,
+    который не успели подготовить, ждёт следующего цикла.
     """
-    from app.aclgen import MESH_RANGE, _ipv4
-    from app.nodekind import effective_kind
+    prepared: dict[str, bool] | None = None
+    if prepare_gateway is not None:
+        raw = await _get_raw(session, PENDING_META_KEY)
+        pending = json.loads(raw) if raw else {}
+        if not pending:
+            return 0
+        meta = await get_node_meta(session)
+        prepared = {}
+        for n, nid, _name, _old, _merged, gateway_ip in _pending_claims(pending, meta, nodes):
+            if gateway_ip and nid not in prepared:
+                prepared[nid] = bool(await prepare_gateway(n))
 
     async with atomic_update(session):
         raw = await _get_raw(session, PENDING_META_KEY)
         pending = json.loads(raw) if raw else {}
         if not pending:
             return 0
-        by_key = {
-            str(e["key_id"]): name for name, e in pending.items()
-            if isinstance(e, dict) and e.get("key_id")
-        }
         meta = await get_node_meta(session)
         moved = 0
-        for n in nodes or []:
-            key = str((n.get("preAuthKey") or {}).get("id") or "")
-            name = by_key.get(key) or str(n.get("givenName") or n.get("name") or "")
-            nid = str(n.get("id", ""))
-            entry = pending.get(name)
-            if not isinstance(entry, dict) or not nid:
+        for _n, nid, name, old_id, merged, gateway_ip in _pending_claims(pending, meta, nodes):
+            if gateway_ip and prepared is not None and not prepared.get(nid):
                 continue
-            old_id = str(entry.get("old_id") or "")
-            expected_key = str(entry.get("key_id") or "")
-            if nid == old_id or (expected_key and expected_key != key):
-                continue
-            note = entry.get("meta", entry) or {}  # старый формат: только заметка
-            if not expected_key:
-                # Имя выбирает сама нода. Старые записи без привязки к ключу
-                # не дают права на перенос ACL, агентского токена или шлюза.
-                if old_id:
-                    continue
-                note = {field: note[field] for field in ("description", "group", "subgroup") if field in note}
-            if old_id:
-                # Снимок сделан при нажатии «Переподключить», а пока нода ждала,
-                # ее запись под старым id могли поправить защитные механизмы:
-                # снятие шлюза (drop_gateway) и перевод ссылок на новый id шлюза.
-                # Поля с правами берем только из текущей записи - иначе отозванный
-                # выход воскресал, а принудительный вел на мертвый id.
-                current = meta.get(old_id) if isinstance(meta.get(old_id), dict) else {}
-                note = {**note, **current}
-                for field in ("exit_gateway", "exit_via", "force_exit"):
-                    if field not in current:
-                        note.pop(field, None)
-            merged = {**note, **(meta.get(nid) or {})}
-            gateway_ip = ""
-            if merged.get("exit_gateway"):
-                if not merged.get("kind"):
-                    # Сохраненный признак шлюза подтверждает прежний выбор
-                    # сервера, даже если новый id еще не имеет одобрений.
-                    merged["kind"] = "server"
-                if effective_kind(n, {nid: merged}) != "server":
-                    continue
-                gateway_ip = _ipv4(n) or ""
-                try:
-                    in_mesh = bool(gateway_ip and ipaddress.ip_address(gateway_ip) in MESH_RANGE)
-                except ValueError:
-                    in_mesh = False
-                if not in_mesh:
-                    continue
-                if prepare_gateway is not None and not await prepare_gateway(n):
-                    continue
             if merged:
                 meta[nid] = merged
             if old_id:
@@ -577,6 +606,26 @@ async def get_agent_all(session: AsyncSession) -> dict:
 
 async def set_agent_all(session: AsyncSession, data: dict) -> None:
     await _set_raw(session, AGENT_KEY, json.dumps(data, ensure_ascii=False))
+
+
+@serialized
+async def set_agent_panel_approved(
+    session: AsyncSession, node_id: str, routes: list[str]
+) -> None:
+    """Записать учет маршрутов, одобренных панелью, для одной ноды.
+
+    Сверка одобрений ходит в headscale по каждой ноде и держит только замок
+    политики. Блок агентов при этом переписывают и опросы агентов, и правки
+    админа (под замком настроек), поэтому здесь его перечитываем свежим и
+    меняем одно поле одной ноды. Само поле пишут только под замком политики.
+    """
+    agents = await get_agent_all(session)
+    cfg = agents.get(node_id) or {}
+    if cfg.get("panel_approved") == routes:
+        return
+    cfg["panel_approved"] = list(routes)
+    agents[node_id] = cfg
+    await set_agent_all(session, agents)
 
 
 @serialized
