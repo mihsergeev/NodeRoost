@@ -2,7 +2,7 @@
 
 Правило = Источник → Назначение : Порт(ы). Источник/назначение — селектор:
 - any  → «*» (кто угодно / куда угодно)
-- node → конкретная нода (по id панель резолвит её tailnet-IPv4)
+- node → конкретная нода (по id панель резолвит её адреса в тайлнете: IPv4 и IPv6)
 (сущности «пользователь» в панели нет: субъект доступа — сама нода/устройство)
 - tag  → роль (тег headscale «tag:<роль>») — группа нод с этим тегом
 
@@ -23,6 +23,25 @@ def _ipv4(node: dict) -> str | None:
     return None
 
 
+def _ips(node: dict) -> list[str]:
+    """Все адреса ноды в тайлнете: IPv4 и IPv6, в каноническом виде.
+
+    headscale по умолчанию раздает оба (prefixes.v4 и prefixes.v6 в шаблоне
+    config.yaml), и MagicDNS отдает на имя ноды и A, и AAAA. Правило только на
+    IPv4 открывало ноду наполовину: по IPv6 ее не было видно, хотя правила по
+    ролям (тег headscale разворачивает во все адреса) пускали туда и по IPv6.
+    """
+    out: list[str] = []
+    for raw in node.get("ipAddresses", []) or []:
+        try:
+            ip = str(ipaddress.ip_address(str(raw).strip()))
+        except ValueError:
+            continue
+        if ip not in out:
+            out.append(ip)
+    return sorted(out, key=lambda a: ":" in a)  # IPv4 первым
+
+
 def _node_tags(node: dict) -> list[str]:
     """Теги ноды. Импортируем лениво, чтобы не тянуть nodekind в генератор."""
     from app.nodekind import node_tags
@@ -35,9 +54,17 @@ def _tag(value: str) -> str:
     return v if v.startswith("tag:") else f"tag:{v}"
 
 
-# Диапазон адресов меша. Tailscale требует, чтобы тайлнет лежал внутри CGNAT
-# 100.64.0.0/10, поэтому проверять достаточно его.
+# Диапазоны адресов меша. Tailscale требует, чтобы IPv4 тайлнета лежал внутри
+# CGNAT 100.64.0.0/10, а IPv6 у клиентов Tailscale - ULA fd7a:115c:a1e0::/48
+# (его раздает headscale из шаблона config.yaml).
 MESH_RANGE = ipaddress.ip_network("100.64.0.0/10")
+MESH_RANGE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
+def _mesh_of(net: ipaddress.IPv4Network | ipaddress.IPv6Network):
+    """Диапазон меша той же версии, что и сеть."""
+    return MESH_RANGE if net.version == 4 else MESH_RANGE_V6
+
 
 # Порт правила видимости шлюза выхода (9/discard — заведомо никем не слушается).
 # Смысл правила — только показать шлюз в netmap источника, а не дать к нему доступ.
@@ -61,7 +88,7 @@ def touches_mesh(dst: str) -> bool:
         net = ipaddress.ip_network(dst, strict=False)
     except ValueError:
         return False
-    return net.version == 4 and net.overlaps(MESH_RANGE)
+    return net.overlaps(_mesh_of(net))
 
 
 def covers_mesh(dst: str, devices: set[str] | None = None) -> bool:
@@ -83,14 +110,14 @@ def covers_mesh(dst: str, devices: set[str] | None = None) -> bool:
         net = ipaddress.ip_network(dst, strict=False)
     except ValueError:
         return False
-    if net.version != 4:
-        return False
+    # Обе версии адресов: устройство с IPv6 в тайлнете так же нельзя открыть
+    # сетью «fd7a:115c:a1e0::/64», как IPv4-сетью.
     if any(ipaddress.ip_address(d) in net for d in (devices or set()) if "/" not in d):
         return True
-    return net.prefixlen < 32 and net.overlaps(MESH_RANGE)
+    return net.prefixlen < net.max_prefixlen and net.overlaps(_mesh_of(net))
 
 
-def _resolve(sel: dict, by_id: dict[str, str], server_ips: list[str]) -> list[str]:
+def _resolve(sel: dict, by_id: dict[str, list[str]], server_ips: list[str]) -> list[str]:
     """Селектор → список адресов политики (обычно один; servers — все серверы)."""
     kind = sel.get("kind")
     if kind == "any":
@@ -107,8 +134,10 @@ def _resolve(sel: dict, by_id: dict[str, str], server_ips: list[str]) -> list[st
     if kind == "cidr":
         # конкретный IP или подсеть (напр. 8.8.8.8, 10.0.0.0/8) — «сайт» пинится
         # в IP на стороне панели (резолвер) и хранится тоже как cidr.
-        # IPv6 отбрасываем: тайлнет v4-only, такие правила — мёртвый груз
-        # (старые могли сохраниться до того, как резолвер стал v4-only).
+        # IPv6-сети отбрасываем: внешние адреса правил, маршруты и направления
+        # панель держит только IPv4 (старые могли сохраниться до того, как
+        # резолвер стал v4-only). Адреса самих нод сюда не относятся - их
+        # дают селекторы «нода», «роль» и «все серверы».
         v = (sel.get("value") or "").strip()
         if not v:
             return []
@@ -119,8 +148,7 @@ def _resolve(sel: dict, by_id: dict[str, str], server_ips: list[str]) -> list[st
             return []
         return [v]
     if kind == "node":
-        ip = by_id.get(str(sel.get("value") or ""))  # None если нода удалена
-        return [ip] if ip else []
+        return list(by_id.get(str(sel.get("value") or "")) or [])  # [] если нода удалена
     return []
 
 
@@ -136,21 +164,22 @@ def generate_policy(
     """rules — список {src, dst, ports}; nodes — сырые ноды headscale;
     server_ips — IP всех нод-серверов (для селектора servers = «все серверы»);
     device_ips — IP всех устройств (они НИКОГДА не могут быть назначением).
+    В обоих списках - все адреса нод, IPv4 и IPv6.
 
     exit_via — правила выхода в интернет через РАЗРЕШЁННЫЕ exit-ноды: список
-    {"src": ip_устройства, "via": [теги шлюзов]}. Эмитятся как grants с полем
+    {"src": [адреса устройства], "via": [теги шлюзов]}. Эмитятся как grants с полем
     `via` (headscale 0.29): устройство видит в трее и может выходить в интернет
     ТОЛЬКО через ноды с этими тегами. Так «юзеру A можно через ноды 1,2, юзеру B
     только через 1» — headscale фильтрует и видимость, и сам выход по via."""
     server_ips = server_ips or []
     devices = set(device_ips or [])
-    by_id: dict[str, str] = {}
+    by_id: dict[str, list[str]] = {}
     device_tags: set[str] = set()
     for n in nodes:
-        ip = _ipv4(n)
-        if ip:
-            by_id[str(n.get("id", ""))] = ip
-        if ip in devices:
+        ips = _ips(n)
+        if ips:
+            by_id[str(n.get("id", ""))] = ips
+        if any(ip in devices for ip in ips):
             # тег, висящий на устройстве, нельзя пускать в назначение: headscale
             # развернёт его и в это устройство — снова взаимная видимость
             device_tags.update(_node_tags(n))
@@ -206,16 +235,19 @@ def generate_policy(
     # объявить в tagOwners, иначе headscale отвергнет политику.
     grants: list[dict] = []
     for g in exit_via or []:
-        src_ip = str(g.get("src") or "")
+        raw_src = g.get("src")
+        src_ips = [str(x) for x in (raw_src if isinstance(raw_src, list) else [raw_src]) if x]
         # ИНВАРИАНТ: шлюзом выхода не может быть устройство. Иначе тег устройства
         # попал бы в назначение (правило видимости ниже) — и устройства увидели бы
         # друг друга, в обход изоляции. Держим в движке: через API ноду можно
         # пометить шлюзом, минуя UI, где галка есть только у серверов.
         vias = [_tag(v) for v in (g.get("via") or []) if v and _tag(v) not in device_tags]
-        if not src_ip or not vias:
+        if not src_ips or not vias:
             continue
+        # Все адреса устройства: с одним IPv4 его IPv6-трафик в интернет через
+        # шлюз отбрасывался (адрес источника не из правила).
         grants.append(
-            {"src": [src_ip], "dst": ["autogroup:internet"], "via": vias, "ip": ["*"]}
+            {"src": src_ips, "dst": ["autogroup:internet"], "via": vias, "ip": ["*"]}
         )
         # Источник ДОЛЖЕН видеть шлюз в netmap: иначе `tailscale set --exit-node`
         # падает с «no node found in netmap», а в трее шлюз не появляется. Грант
@@ -228,7 +260,7 @@ def generate_policy(
         # тихо давало бы ещё и полный доступ к сервисам шлюза (SSH, БД), причём
         # невидимый в «Доступах»: правило синтетическое и в acl_rules не хранится.
         acls.append(
-            {"action": "accept", "src": [src_ip], "dst": [f"{v}:{VIS_PORT}" for v in vias]}
+            {"action": "accept", "src": src_ips, "dst": [f"{v}:{VIS_PORT}" for v in vias]}
         )
         used_tags.update(vias)
     policy: dict = {}

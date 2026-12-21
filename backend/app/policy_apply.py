@@ -10,7 +10,7 @@ from contextvars import ContextVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import aclgen, exitvia, routing, settings_store
+from app import aclgen, exitvia, noderefs, routing, settings_store
 from app.config import Settings
 from app.hs_client import HeadscaleClient, HeadscaleError
 from app.nodekind import effective_kind, node_tags
@@ -100,6 +100,12 @@ async def build_policy(
             nodes = await client.get_nodes()
         meta = await settings_store.get_node_meta(session)
         directions = await settings_store.get_routing(session)
+        # id, который headscale отдал другой машине (база headscale поднята
+        # заново или возвращена из старой копии), не должен приносить новой
+        # машине права прежней: ни правила, ни «админ», ни шлюз, ни направления.
+        # Хранимое снимет noderefs.prune в коллекторе, а до того - не выдаем.
+        reused = noderefs.stale_ids(nodes, await noderefs.load(session))
+        rules, meta, directions = noderefs.strip_stale(reused, rules, meta, directions)
         if not nodes and _expects_nodes(rules, meta, directions):
             # Пустой список при том, что панель знает ноды, - сбой ответа
             # headscale (200 без поля nodes, прокси, полуподнятый сервер), а не
@@ -108,17 +114,21 @@ async def build_policy(
             # запросы панели (сохранение правил, карточка ноды, удаление) пушили.
             log.warning("Политика не собрана: headscale вернул пустой список нод")
             return None
+        # Все адреса нод - IPv4 и IPv6: правило должно действовать одинаково
+        # по обоим, иначе нода «наполовину» открыта или закрыта.
         server_ips = [
             ip
             for n in nodes
-            if effective_kind(n, meta) == "server" and (ip := aclgen._ipv4(n))
+            if effective_kind(n, meta) == "server"
+            for ip in aclgen._ips(n)
         ]
         # устройства не могут быть назначением — их IP отдаём генератору,
         # чтобы он вычистил их из dst любого правила (см. aclgen.generate_policy)
         device_ips = [
             ip
             for n in nodes
-            if effective_kind(n, meta) != "server" and (ip := aclgen._ipv4(n))
+            if effective_kind(n, meta) != "server"
+            for ip in aclgen._ips(n)
         ]
         admin_rules = [
             {
@@ -153,7 +163,7 @@ async def build_policy(
         # плюс служебные теги шлюзов надо объявить, даже если ни одно устройство
         # их пока не использует (иначе тег «повиснет» и via сломается на следующем
         # устройстве).
-        ip_by_id = {str(n.get("id", "")): ip for n in nodes if (ip := aclgen._ipv4(n))}
+        ip_by_id = {str(n.get("id", "")): ips for n in nodes if (ips := aclgen._ips(n))}
         gateways = set(exitvia.gateways(meta)) & servers
         active_gateways = {
             nid for n in nodes

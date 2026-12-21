@@ -491,6 +491,8 @@ export type HsInfo = {
     search_domains: string[]
     override_local_dns: boolean
     split_repair_required: boolean
+    // зоны DNS, которые перехватывают имена за пределами сети
+    wide_zones?: string[]
   }
   derp: { embedded: boolean; urls: string[]; auto_update: boolean }
   ipv4_prefix: string

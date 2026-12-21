@@ -157,8 +157,68 @@ def is_recursive_split_route(upstreams: list[str]) -> bool:
     )
 
 
+# Вторые уровни национальных зон, под которыми регистрируют домены разных
+# владельцев (co.uk, com.au, org.kz, ne.jp). Полного списка публичных суффиксов
+# у панели нет, это самые частые из них.
+_GENERIC_SLD = frozenset({
+    "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "int", "ltd", "mil",
+    "ne", "net", "nom", "or", "org", "plc", "sch",
+})
+# Обратные зоны: маршрут на них забирает разрешение адресов в имена целиком.
+_REVERSE_ZONES = ("in-addr.arpa", "ip6.arpa")
+
+
+def wide_zone(zone: str, base_domain: str = "") -> str:
+    """Почему split DNS-маршрут на эту зону перехватывает лишнее. Пусто - можно.
+
+    Маршрут уводит в MagicDNS ВСЕ имена зоны на каждой ноде, которая берет DNS
+    из меша. «.» или «com» - это весь интернет или вся зона верхнего уровня:
+    при пустом списке резолверов такие имена получали NXDOMAIN, с резолверами -
+    уходили только к ним. Обратные зоны ломали разрешение адресов в имена,
+    публичный суффикс («co.uk») - домены всех его владельцев. Маршрут внутрь
+    базового домена спорит с самим MagicDNS.
+
+    Частная зона из одного слова («lan», «mesh») сюда не входит: изолированные
+    зоны - штатный режим имен внутри сети (см. routes_for_split).
+    """
+    from app import ca  # локально: ca тянет список TLD с диска
+
+    name = (zone or "").strip().strip(".").lower()
+    if not name:
+        return "корень DNS: все имена"
+    labels = name.split(".")
+    if name == "arpa" or any(name == z or name.endswith("." + z) for z in _REVERSE_ZONES):
+        return "обратная зона адресов (in-addr.arpa, ip6.arpa)"
+    public = set(ca.public_tlds())
+    if len(labels) == 1 and name in public:
+        return f"домен верхнего уровня: все имена в .{name}"
+    if (
+        len(labels) == 2
+        and len(labels[1]) == 2
+        and labels[1] in public
+        and labels[0] in _GENERIC_SLD
+    ):
+        return "публичный суффикс: под ним домены разных владельцев"
+    base = (base_domain or "").strip().strip(".").lower()
+    if base and (name == base or name.endswith("." + base)):
+        return "зона внутри базового домена MagicDNS"
+    return ""
+
+
+def route_zone(name: str) -> str:
+    """Какую зону уводит в MagicDNS имя внутри сети (см. routes_for_split)."""
+    from app import ca
+
+    name = (name or "").strip().strip(".").lower()
+    return name if ca.tld_of(name) in set(ca.public_tlds()) else zone_of(name)
+
+
 def routes_for_split(
-    records: list[dict], base_domain: str = "", upstreams: list[str] | None = None
+    records: list[dict],
+    base_domain: str = "",
+    upstreams: list[str] | None = None,
+    *,
+    include_wide: bool = False,
 ) -> dict[str, list[str]]:
     """Маршруты extra records, которые клиент должен обрабатывать через MagicDNS.
 
@@ -167,6 +227,10 @@ def routes_for_split(
     резолверам. Для изолированных зон и при отсутствии upstream пустой список
     означает локальный авторитетный ответ (NXDOMAIN для неизвестного имени).
     Quad100 нельзя использовать как upstream: запрос вернется к тому же клиенту.
+
+    Слишком широкие зоны (wide_zone) пропускаются: такие записи могли
+    сохраниться до появления проверки. include_wide=True - для расчета
+    маршрутов, которые панель записала раньше: их надо узнать, чтобы снять.
     """
     from app import ca  # локально: ca тянет список TLD с диска
 
@@ -181,9 +245,14 @@ def routes_for_split(
         if not name or name == base or (base and name.endswith("." + base)):
             continue
         if ca.tld_of(name) in public:
-            out[name] = list(resolvers)
+            zone, upstream = name, list(resolvers)
         else:
-            out[zone_of(name)] = []
+            zone, upstream = zone_of(name), []
+        reason = "" if include_wide else wide_zone(zone)
+        if reason:
+            log.warning("маршрут имени %s не выдается: зона %s слишком широкая (%s)", name, zone, reason)
+            continue
+        out[zone] = upstream
     return dict(sorted(out.items()))
 
 

@@ -802,6 +802,14 @@ export function DnsPage({ onUnauthorized }: Props) {
           {info?.dns.split_repair_required && (
             <p className="muted small settings-note">{t('Примените настройки, чтобы обновить старые маршруты DNS.')}</p>
           )}
+          {info?.dns.wide_zones && info.dns.wide_zones.length > 0 && (
+            <p className="form-error">
+              {t(
+                'Слишком широкие зоны DNS: {zones}. Они перехватывают у нод имена за пределами сети. Смените базовый домен, уберите такие имена из списка или удалите зону из dns.nameservers.split в config.yaml.',
+                { zones: info.dns.wide_zones.join(', ') },
+              )}
+            </p>
+          )}
           {srvErr && <p className="form-error">{srvErr}</p>}
           {srvSaved && (
             <p className={pending ? 'muted small' : 'form-ok'} aria-live="polite">

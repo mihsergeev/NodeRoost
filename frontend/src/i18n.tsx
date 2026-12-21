@@ -294,6 +294,11 @@ const EN: Record<string, string> = {
   'Маршруты ноды': 'Node routes',
   'Истёк ключ ноды': 'Node key expired',
   'Удалена нода': 'Node deleted',
+  'Слишком широкие зоны DNS: {zones}. Они перехватывают у нод имена за пределами сети. Смените базовый домен, уберите такие имена из списка или удалите зону из dns.nameservers.split в config.yaml.':
+    'DNS zones that are too wide: {zones}. They take over names outside the network on the nodes. Change the base domain, remove such names from the list, or delete the zone from dns.nameservers.split in config.yaml.',
+  'Сняты ссылки на удаленную ноду': 'References to a deleted node removed',
+  'Ссылки на исчезнувшие ноды оставлены': 'References to vanished nodes kept',
+  'id ноды занят другой машиной': 'Node id taken by another machine',
   'Изменён доступ': 'Access changed',
   'Изменена политика': 'Policy changed',
   'Изменён DNS': 'DNS changed',

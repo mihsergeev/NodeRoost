@@ -492,7 +492,8 @@ class AclSelector(RequestModel):
                 net = ipaddress.ip_network(v, strict=False)
             except ValueError:
                 raise ValueError(f"неверный IP/подсеть: {v!r}")
-            # тайлнет v4-only — IPv6-правило работать не будет
+            # Внешние адреса правил - только IPv4: маршруты и направления в
+            # панели IPv4-only. Адреса нод (в т.ч. IPv6) дают селекторы нод.
             if net.version != 4:
                 raise ValueError(f"IPv6 не используется в этой сети: {v!r}")
             # Любой адрес меша здесь запрещён — и «0.0.0.0/0», открывающий разом
@@ -678,6 +679,9 @@ class DnsInfo(BaseModel):
     search_domains: list[str] = []
     override_local_dns: bool = False
     split_repair_required: bool = False
+    # зоны DNS, которые перехватывают имена далеко за пределами сети
+    # (корень, зона верхнего уровня, публичный суффикс, обратные зоны)
+    wide_zones: list[str] = []
 
 
 class DerpInfo(BaseModel):
@@ -764,6 +768,17 @@ class DnsUpdateIn(RequestModel):
         v = v.strip().lower()
         if v and not _DOMAIN_RE.match(v):
             raise ValueError("Некорректный базовый домен (пример: noderoost.internal)")
+        if v:
+            from app.dnsrecords import wide_zone
+
+            # MagicDNS уводит базовый домен целиком: «co.uk» как базовый домен
+            # забрал бы у всех нод сети имена всех владельцев этого суффикса.
+            reason = wide_zone(v)
+            if reason:
+                raise ValueError(
+                    f"Базовый домен {v} слишком широкий ({reason}). "
+                    "Укажите свой домен, например noderoost.internal"
+                )
         return v
 
     @field_validator("nameservers")
@@ -824,6 +839,17 @@ class DnsRecordIn(RequestModel):
         v = v.strip().rstrip(".").lower()
         if not _DOMAIN_RE.match(v):
             raise ValueError(f"Некорректное имя: {v or '(пусто)'} (пример: nas.example.com)")
+        from app.dnsrecords import route_zone, wide_zone
+
+        # Имя уводит в MagicDNS свою зону на всех нодах сети (split DNS). Зона,
+        # которая шире одного владельца, ломала бы им имена за пределами сети.
+        zone = route_zone(v)
+        reason = wide_zone(zone)
+        if reason:
+            raise ValueError(
+                f"Имя {v} перехватило бы зону {zone} целиком ({reason}). "
+                "Укажите имя внутри своего домена"
+            )
         return v
 
     @field_validator("ip")

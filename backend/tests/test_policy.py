@@ -26,6 +26,10 @@ class _FakeClient:
         return {"policy": self.pushed[-1]}
 
 
+async def _no_raw(_s, _key):
+    return None
+
+
 def _node(nid: str, ip: str) -> dict:
     return {"id": nid, "ipAddresses": [ip]}
 
@@ -78,6 +82,7 @@ async def test_reconcile_policy_self_heals_on_node_change(monkeypatch):
     # направления тоже попадают в политику синтетикой — тест гоняет build_policy
     # с session=None, так что хранилище должно быть подменено целиком
     monkeypatch.setattr(settings_store, "get_routing", fake_routing)
+    monkeypatch.setattr(settings_store, "get_raw", _no_raw)  # отпечатки нод (noderefs)
 
     st = SimpleNamespace(default_user="default")
     # server-1 (id10, .1 = сервер) + доверенная нода id11 на .2
@@ -118,6 +123,7 @@ async def test_reconcile_repairs_a_policy_changed_behind_the_panel(monkeypatch):
     monkeypatch.setattr(settings_store, "get_node_meta", none)
     monkeypatch.setattr(settings_store, "get_routing", none)
     monkeypatch.setattr(settings_store, "get_agent_all", none)
+    monkeypatch.setattr(settings_store, "get_raw", _no_raw)
 
     st = SimpleNamespace(default_user="default")
     client = _FakeClient([_node("10", "100.100.0.1")])
