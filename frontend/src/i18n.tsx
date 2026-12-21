@@ -803,6 +803,18 @@ const EN: Record<string, string> = {
   'Новый API-ключ': 'New API key',
   'Ключ дает полный доступ к API headscale в обход панели. Подтвердите паролем.':
     'The key gives full access to the headscale API, bypassing the panel. Confirm with your password.',
+  'Подключение ноды': 'Connect a node',
+  'Скрипт содержит ключ, которым любая машина подключится к сети. Подтвердите паролем.':
+    'The script contains a key that lets any machine join the network. Confirm with your password.',
+  'Получить скрипт': 'Get the script',
+  'Скрипт содержит ключ, которым любая машина подключится к сети с ролями этой ноды. Подтвердите паролем.':
+    'The script contains a key that lets any machine join the network with the roles of this node. Confirm with your password.',
+  'Изменение доступов': 'Change access rules',
+  'Новое правило открывает доступ в сети. Подтвердите паролем.':
+    'A new rule opens access in the network. Confirm with your password.',
+  'Админ-устройство': 'Admin device',
+  'Флаг открывает устройству все серверы сети на всех портах. Подтвердите паролем.':
+    'The flag opens every server in the network on every port to this device. Confirm with your password.',
   'Новый пароль (мин. 8 символов)': 'New password (min. 8 characters)',
   'Повторите новый пароль': 'Repeat new password',
   'Пароль изменён. Все прежние сессии завершены.':

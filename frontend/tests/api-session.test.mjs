@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import { api, ApiError, changePassword, downloadBackup, downloadCa, getToken, setToken } from '../src/api.ts'
+import {
+  api,
+  ApiError,
+  changePassword,
+  disable2FA,
+  downloadBackup,
+  downloadCa,
+  enable2FA,
+  enrollNode,
+  getToken,
+  putPolicyRules,
+  setToken,
+} from '../src/api.ts'
 
 const storage = new Map()
 Object.defineProperty(globalThis, 'localStorage', {
@@ -125,4 +137,41 @@ test('a bare HTTP error follows the interface language', async (t) => {
     localStorage.removeItem('noderoost_lang')
   }
   await assert.rejects(api('/api/nodes'), { message: 'Ошибка HTTP 502' })
+})
+
+test('turning 2FA on or off switches to the new token and parallel 401s wait for it', async (t) => {
+  for (const [path, toggle] of [
+    ['/api/auth/2fa/enable', enable2FA],
+    ['/api/auth/2fa/disable', disable2FA],
+  ]) {
+    setToken('old-session')
+    const response = Promise.withResolvers()
+    t.mock.method(globalThis, 'fetch', async (url) => (url === path ? response.promise : unauthorized()))
+
+    const change = toggle('123456', 'fixture-password')
+    const request = assert.rejects(api('/api/nodes'), { name: 'AbortError' })
+    await new Promise((resolve) => setImmediate(resolve))
+    response.resolve(Response.json({ enabled: path.endsWith('enable'), access_token: 'new-session' }))
+
+    assert.deepEqual(await change, { enabled: path.endsWith('enable') })
+    await request
+    assert.equal(getToken(), 'new-session')
+    t.mock.restoreAll()
+  }
+})
+
+test('the step-up password and code go with the request only when given', async (t) => {
+  const bodies = []
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    bodies.push(JSON.parse(init.body))
+    return Response.json({})
+  })
+
+  await enrollNode('web-1', 'linux')
+  await enrollNode('web-1', 'linux', { password: 'fixture-password' })
+  await putPolicyRules([], 'rev', { password: 'fixture-password', otp: '123456' })
+
+  assert.deepEqual(bodies[0], { name: 'web-1', os: 'linux' })
+  assert.deepEqual(bodies[1], { name: 'web-1', os: 'linux', password: 'fixture-password' })
+  assert.deepEqual(bodies[2], { rules: [], revision: 'rev', password: 'fixture-password', otp: '123456' })
 })

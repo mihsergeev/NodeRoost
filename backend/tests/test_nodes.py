@@ -127,7 +127,9 @@ async def _policy_nodes(client, monkeypatch):
 async def test_admin_revocation_rolls_back_after_headscale_loses_response(client, monkeypatch):
     hs, headers = await _policy_nodes(client, monkeypatch)
     url = "/api/nodes/71/meta"
-    grant = await client.post(url, headers=headers, json={"admin": True, "description": "before"})
+    grant = await client.post(url, headers=headers, json={
+        "admin": True, "description": "before", "password": ADMIN_PASSWORD,
+    })
     assert grant.status_code == 200, grant.text
     assert grant.json()["admin"]
     previous = hs.policy
@@ -490,7 +492,9 @@ async def test_reconnect_returns_prepared_script_after_headscale_delete_response
     monkeypatch.setattr(hs, "ensure_user", ensure_user, raising=False)
     monkeypatch.setattr(hs, "create_preauthkey", create_key, raising=False)
     monkeypatch.setattr(hs, "delete_node", delete_and_lose_response, raising=False)
-    resp = await client.post("/api/nodes/73/reconnect", headers=headers, json={"os": "linux"})
+    resp = await client.post(
+        "/api/nodes/73/reconnect", headers=headers, json={"os": "linux", "password": ADMIN_PASSWORD},
+    )
     assert resp.status_code == 200, resp.text
     assert resp.json()["key_id"] == "123"
     assert "hskey-auth-test" in resp.json()["script"]

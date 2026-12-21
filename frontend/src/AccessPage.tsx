@@ -19,7 +19,7 @@ function entityLabel(sel: AclSelector, nodes: Node[], t: Tr) {
 // Обзор всех выдач + массовая выдача. Точечно правится доступ внутри ноды.
 export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const { t } = useI18n()
-  const { rules, loading, saving, error, reload, save } = useAclRules(onUnauthorized)
+  const { rules, loading, saving, error, reload, save, stepUpModal } = useAclRules(onUnauthorized)
   const [nodes, setNodes] = useState<Node[]>([])
   // без списка нод выдачи показываются голыми id - об этом надо сказать, а 401
   // должен выкидывать на вход, как на остальных страницах
@@ -152,6 +152,7 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           }}
         />
       )}
+      {stepUpModal}
     </>
   )
 }

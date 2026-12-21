@@ -73,7 +73,7 @@ async def test_role_keeps_auto_device_a_device(client, monkeypatch):
         {"id": "302", "ipAddresses": ["100.64.3.2"], "tags": ["tag:servers"]},
         {"id": "303", "ipAddresses": ["100.64.3.3"], "tags": []},
     ])
-    admin = await client.post("/api/nodes/303/meta", headers=headers, json={"admin": True})
+    admin = await client.post("/api/nodes/303/meta", headers=headers, json={"admin": True, "password": ADMIN_PASSWORD})
     assert admin.status_code == 200, admin.text
 
     r = await client.post("/api/nodes/301/tags", headers=headers, json={"tags": ["web"]})

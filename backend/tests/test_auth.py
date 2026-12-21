@@ -97,11 +97,13 @@ async def test_totp_code_used_to_enable_cannot_log_in(client):
     secret = setup.json()["secret"]
 
     used = code_at(secret)
-    assert (await client.post(
+    enabled = await client.post(
         "/api/auth/2fa/enable",
         json={"otp": used, "password": ADMIN_PASSWORD},
         headers=h,
-    )).status_code == 200
+    )
+    assert enabled.status_code == 200
+    h = {"Authorization": f"Bearer {enabled.json()['access_token']}"}
     r = await client.post(
         "/api/auth/login",
         json={"username": "admin", "password": ADMIN_PASSWORD, "otp": used},

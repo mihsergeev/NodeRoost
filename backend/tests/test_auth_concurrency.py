@@ -46,6 +46,7 @@ async def _enable(client, headers, secret):
         json={**STEP_UP, "otp": totp._hotp(secret, COUNTER - 1)},
     )
     assert enabled.status_code == 200
+    return {"Authorization": f"Bearer {enabled.json()['access_token']}"}
 
 
 def _same_snapshot(monkeypatch):
@@ -76,7 +77,7 @@ async def test_totp_is_consumed_once_by_concurrent_requests(
     client = auth_client
     headers, secret = await _setup(client)
     if action != "enable":
-        await _enable(client, headers, secret)
+        headers = await _enable(client, headers, secret)
 
     _same_snapshot(monkeypatch)
     otp = totp._hotp(secret, COUNTER)
@@ -105,6 +106,8 @@ async def test_setup_cannot_replace_the_secret_of_concurrent_enable(auth_client,
         ),
     )
     assert (setup.status_code, enable.status_code) in {(200, 400), (409, 200)}
+    if enable.status_code == 200:
+        headers = {"Authorization": f"Bearer {enable.json()['access_token']}"}
     status = await client.get("/api/auth/2fa", headers=headers)
     assert status.json()["enabled"] is (enable.status_code == 200)
     if enable.status_code == 200:
@@ -115,7 +118,7 @@ async def test_setup_cannot_replace_the_secret_of_concurrent_enable(auth_client,
 async def test_invalid_disable_codes_are_rate_limited(auth_client, monkeypatch):
     client = auth_client
     headers, secret = await _setup(client)
-    await _enable(client, headers, secret)
+    headers = await _enable(client, headers, secret)
     monkeypatch.setattr(ratelimit, "MAX_FAILURES", 2)
     valid = {totp._hotp(secret, COUNTER + offset) for offset in (-1, 0, 1)}
     wrong = next(f"{n:06d}" for n in range(4) if f"{n:06d}" not in valid)

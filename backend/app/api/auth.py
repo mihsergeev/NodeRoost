@@ -21,6 +21,7 @@ from app.schemas import (
     TwoFAStatusOut,
     TrustDaysIn,
     TrustedDevicesOut,
+    TwoFAChangeOut,
     TwoFAVerifyRequest,
     UserOut,
 )
@@ -131,6 +132,20 @@ async def require_step_up(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "otp_required")
     await _consume_stepup_totp(session, request, user, otp)
     await session.commit()
+
+
+async def confirm_step_up(
+    session: AsyncSession, request: Request, user: User, password: str | None, otp: str | None,
+) -> None:
+    """Подтверждение для операций, где поле пароля в запросе необязательное.
+
+    Так устроены подключение ноды и правка доступов: тело запроса то же, что и
+    раньше, а без пароля сервер отвечает 400 «stepup_required». По этому маркеру
+    интерфейс открывает окно подтверждения и повторяет запрос уже с паролем.
+    """
+    if not password:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "stepup_required")
+    await require_step_up(session, request, user, password, otp)
 
 
 async def notify_sensitive(session: AsyncSession, request: Request, text: str) -> None:
@@ -522,10 +537,17 @@ async def twofa_setup(
     )
 
 
-@router.post("/2fa/enable", response_model=TwoFAStatusOut)
+def _fresh_token(user: User, version: int) -> str:
+    settings = get_settings()
+    return create_access_token(
+        user.username, settings.jwt_secret, settings.jwt_ttl_minutes, version,
+    )
+
+
+@router.post("/2fa/enable", response_model=TwoFAChangeOut)
 async def twofa_enable(
     body: TwoFAVerifyRequest, request: Request, user: CurrentUser, session: SessionDep
-) -> TwoFAStatusOut:
+) -> TwoFAChangeOut:
     await _require_password(session, request, user, body.password)
     if user.totp_enabled:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "2FA уже включена")
@@ -536,21 +558,33 @@ async def twofa_enable(
     # Код засчитываем ТАК ЖЕ, как при входе: одноразово. Иначе код, введённый
     # при включении, оставался годным ещё полминуты — и подсмотренный через
     # плечо (или снятый вместе с QR на скриншот) пускал в панель.
-    await _consume_stepup_totp(session, request, user, body.otp, totp_enabled=True)
+    #
+    # Версия токенов растет в том же условном UPDATE: 2FA включают в том числе
+    # когда подозревают, что сессию увели. Угнанный до этого токен входа с кодом
+    # не проходил, и переживать включение ему незачем. Текущая сессия получает
+    # новый токен в ответе, как при смене пароля.
+    version = user.token_version + 1
+    await _consume_stepup_totp(
+        session, request, user, body.otp, totp_enabled=True, token_version=version,
+    )
     await session.commit()
     await audit.record(session, user.username, "2fa_enable", user.username)
-    return TwoFAStatusOut(enabled=True)
+    return TwoFAChangeOut(enabled=True, access_token=_fresh_token(user, version))
 
 
-@router.post("/2fa/disable", response_model=TwoFAStatusOut)
+@router.post("/2fa/disable", response_model=TwoFAChangeOut)
 async def twofa_disable(
     body: TwoFAVerifyRequest, request: Request, user: CurrentUser, session: SessionDep
-) -> TwoFAStatusOut:
+) -> TwoFAChangeOut:
     await _require_password(session, request, user, body.password)
     if not user.totp_enabled:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "2FA не включена")
+    # Остальные сессии завершаются и здесь: снятие второго фактора - то самое
+    # изменение защиты входа, после которого старые токены жить не должны.
+    version = user.token_version + 1
     await _consume_stepup_totp(
         session, request, user, body.otp, totp_enabled=False, totp_secret="",
+        token_version=version,
     )
     # Без 2FA доверять устройству нечему: записи стали бы тихо ждать включения
     # и пропустили бы вход без кода сразу после него.
@@ -560,4 +594,4 @@ async def twofa_disable(
     await notify_sensitive(
         session, request, f"🔓 NodeRoost: двухфакторная аутентификация «{user.username}» отключена",
     )
-    return TwoFAStatusOut(enabled=False)
+    return TwoFAChangeOut(enabled=False, access_token=_fresh_token(user, version))

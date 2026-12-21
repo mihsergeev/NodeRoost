@@ -236,9 +236,11 @@ async def test_password_change_with_2fa_requires_a_one_time_code(auth_client):
     secret = (await auth_client.post(
         "/api/auth/2fa/setup", json={"password": ADMIN_PASSWORD}, headers=h,
     )).json()["secret"]
-    assert (await auth_client.post("/api/auth/2fa/enable", headers=h, json={
+    enabled = await auth_client.post("/api/auth/2fa/enable", headers=h, json={
         "password": ADMIN_PASSWORD, "otp": totp._hotp(secret, COUNTER - 1),
-    })).status_code == 200
+    })
+    assert enabled.status_code == 200
+    h = {"Authorization": f"Bearer {enabled.json()['access_token']}"}
 
     change = {"current_password": ADMIN_PASSWORD, "new_password": "fixture-new-password"}
     r = await auth_client.post("/api/auth/password", headers=h, json=change)
@@ -276,9 +278,11 @@ async def test_2fa_codes_are_limited_per_account_not_only_per_source(auth_client
     secret = (await auth_client.post(
         "/api/auth/2fa/setup", json={"password": ADMIN_PASSWORD}, headers=h,
     )).json()["secret"]
-    assert (await auth_client.post("/api/auth/2fa/enable", headers=h, json={
+    enabled = await auth_client.post("/api/auth/2fa/enable", headers=h, json={
         "password": ADMIN_PASSWORD, "otp": totp._hotp(secret, COUNTER - 1),
-    })).status_code == 200
+    })
+    assert enabled.status_code == 200
+    h = {"Authorization": f"Bearer {enabled.json()['access_token']}"}
     sent: list[str] = []
 
     async def alert(session, settings, text):

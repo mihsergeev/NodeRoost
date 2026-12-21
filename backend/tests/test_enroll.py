@@ -397,7 +397,7 @@ async def test_reconnect_leaves_mesh_dns_alone(client, monkeypatch):
     r = await client.post("/api/auth/login",
                           json={"username": "admin", "password": ADMIN_PASSWORD})
     tok = r.json()["access_token"]
-    resp = await client.post("/api/nodes/7/reconnect", json={"os": "linux"},
+    resp = await client.post("/api/nodes/7/reconnect", json={"os": "linux", "password": ADMIN_PASSWORD},
                              headers={"Authorization": f"Bearer {tok}"})
     assert resp.status_code == 200
     assert "--accept-dns" not in resp.json()["script"]

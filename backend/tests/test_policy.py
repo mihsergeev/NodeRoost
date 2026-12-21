@@ -222,6 +222,11 @@ async def test_parallel_rule_writes_end_up_consistent(client, monkeypatch):
     monkeypatch.setattr(api_policy, "require_hs", lambda _s: None)
     monkeypatch.setattr(policy_apply, "push_policy", fake_push)
     monkeypatch.setattr(policy_apply, "build_policy", fake_build)
+    # Три запроса с паролем ждут два слота bcrypt: семафор, занятый в цикле
+    # этого теста, нельзя оставлять модулю - у следующего теста свой цикл.
+    from app.api import auth as auth_api
+
+    monkeypatch.setattr(auth_api, "_BCRYPT_SLOTS", asyncio.Semaphore(2))
 
     r = await client.post("/api/auth/login",
                           json={"username": "admin", "password": ADMIN_PASSWORD})
@@ -231,7 +236,7 @@ async def test_parallel_rule_writes_end_up_consistent(client, monkeypatch):
     assert len(loaded["revision"]) == 64
 
     def body(port):
-        return {"revision": loaded["revision"], "rules": [
+        return {"revision": loaded["revision"], "password": ADMIN_PASSWORD, "rules": [
             {"src": {"kind": "node", "value": "1"},
              "dst": {"kind": "node", "value": "2"}, "ports": port}
         ]}
@@ -257,7 +262,7 @@ async def _rules_put(client, tok, src, dst, ports="22"):
     assert loaded.status_code == 200, loaded.text
     return await client.put(
         "/api/policy/rules",
-        json={"revision": loaded.json()["revision"], "rules": [
+        json={"revision": loaded.json()["revision"], "password": ADMIN_PASSWORD, "rules": [
             {"src": src, "dst": dst, "ports": ports}
         ]},
         headers=headers,

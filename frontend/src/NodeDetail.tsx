@@ -53,8 +53,15 @@ export function NodeDetail({
   onPin,
 }: Props) {
   const { t } = useI18n()
-  const { rules, loading: rulesLoading, saving, error: rulesError, reload: reloadRules, save: saveRules } =
-    useAclRules(onUnauthorized)
+  const {
+    rules,
+    loading: rulesLoading,
+    saving,
+    error: rulesError,
+    reload: reloadRules,
+    save: saveRules,
+    stepUpModal,
+  } = useAclRules(onUnauthorized)
   const [editOpen, setEditOpen] = useState(false)
   const [routesOpen, setRoutesOpen] = useState(false)
   const [reconnectOpen, setReconnectOpen] = useState(false)
@@ -658,6 +665,7 @@ tailscale set --exit-node=`}</pre>
           }}
         />
       )}
+      {stepUpModal}
     </div>
   )
 }

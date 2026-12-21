@@ -79,6 +79,7 @@ async def test_a_just_used_code_is_not_a_failed_guess(client, tmp_path, monkeypa
         "/api/auth/2fa/enable", json={"otp": used, "password": ADMIN_PASSWORD}, headers=h
     )
     assert enable.status_code == 200
+    h = {"Authorization": f"Bearer {enable.json()['access_token']}"}
     monkeypatch.setattr(ratelimit, "MAX_FAILURES", 2)
     try:
         for _ in range(4):

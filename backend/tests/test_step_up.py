@@ -51,6 +51,7 @@ async def test_backup_download_needs_the_password_and_the_2fa_code(client, tmp_p
         "/api/auth/2fa/enable", json={"otp": _code(secret, -1), "password": ADMIN_PASSWORD}, headers=h
     )
     assert enable.status_code == 200
+    h = {"Authorization": f"Bearer {enable.json()['access_token']}"}
     try:
         no_code = await client.post(url, json={"password": ADMIN_PASSWORD}, headers=h)
         assert no_code.status_code == 400 and no_code.json()["detail"] == "otp_required"

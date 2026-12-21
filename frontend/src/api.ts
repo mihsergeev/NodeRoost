@@ -1,5 +1,8 @@
 const TOKEN_KEY = 'noderoost_token'
-let passwordChange: { token: string | null; done: Promise<void> } | null = null
+// Запрос, который завершает остальные сессии и выдает этой новый токен: смена
+// пароля, включение и отключение 2FA.
+let tokenRotation: { token: string | null; done: Promise<void> } | null = null
+const ROTATING_PATHS = new Set(['/api/auth/password', '/api/auth/2fa/enable', '/api/auth/2fa/disable'])
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)
@@ -22,11 +25,11 @@ export class ApiError extends Error {
   }
 }
 
-async function checkUnauthorized(token: string | null, waitForPassword = true) {
-  const change = passwordChange
-  if (waitForPassword && change && change.token === token) {
-    // Между сменой пароля на сервере и получением нового токена старые GET
-    // могут вернуть 401. Дожидаемся результата смены пароля.
+async function checkUnauthorized(token: string | null, waitForRotation = true) {
+  const change = tokenRotation
+  if (waitForRotation && change && change.token === token) {
+    // Между сменой пароля (или 2FA) на сервере и получением нового токена
+    // старые GET могут вернуть 401. Дожидаемся результата смены.
     await change.done.catch(() => {})
   }
   checkSession(token)
@@ -96,7 +99,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 
   const body = await res.json().catch(() => null)
   if (res.status === 401 && token) {
-    await checkUnauthorized(token, path !== '/api/auth/password' && path !== '/api/auth/logout')
+    await checkUnauthorized(token, !ROTATING_PATHS.has(path) && path !== '/api/auth/logout')
   }
   if (!res.ok) throw new ApiError(errorText(body, res.status), res.status)
   return body as T
@@ -136,6 +139,28 @@ export function forgetAllDevices(): Promise<void> {
   return api<void>('/api/auth/devices/forget-all', { method: 'POST' })
 }
 
+// Запрос, после которого сервер завершает все прежние сессии и отдает этой
+// новый токен. Пока ответа нет, 401 на параллельные запросы ждут его.
+async function rotateToken<T extends { access_token: string }>(path: string, body: unknown): Promise<T> {
+  const token = getToken()
+  const request = api<T>(path, { method: 'POST', body: JSON.stringify(body) }).then((reply) => {
+    checkSession(token)
+    setToken(reply.access_token)
+    return reply
+  })
+  // Ожидающим 401 важен только момент завершения: ошибку получит вызывающий.
+  const done = request.then(
+    () => {},
+    () => {},
+  )
+  tokenRotation = { token, done }
+  try {
+    return await request
+  } finally {
+    if (tokenRotation?.done === done) tokenRotation = null
+  }
+}
+
 // Смена пароля: возвращает новый токен (старые инвалидируются на бэкенде).
 // При включенной 2FA нужен и код: без него сервер отвечает 400 «otp_required».
 export async function changePassword(
@@ -143,20 +168,22 @@ export async function changePassword(
   new_password: string,
   otp?: string,
 ): Promise<void> {
-  const token = getToken()
-  const done = api<{ access_token: string }>('/api/auth/password', {
-    method: 'POST',
-    body: JSON.stringify(otp ? { current_password, new_password, otp } : { current_password, new_password }),
-  }).then(({ access_token }) => {
-    checkSession(token)
-    setToken(access_token)
-  })
-  passwordChange = { token, done }
-  try {
-    await done
-  } finally {
-    if (passwordChange?.done === done) passwordChange = null
-  }
+  await rotateToken<{ access_token: string }>(
+    '/api/auth/password',
+    otp ? { current_password, new_password, otp } : { current_password, new_password },
+  )
+}
+
+// Повторное подтверждение для операций, которые выпускают машину в сеть или
+// расширяют доступ: текущий пароль и, при включенной 2FA, код. Без него сервер
+// отвечает 400 «stepup_required» (см. useStepUp в StepUpModal.tsx).
+export type StepUp = { password: string; otp?: string }
+
+function withStepUp<T extends object>(body: T, stepUp?: StepUp): T | (T & StepUp) {
+  if (!stepUp) return body
+  return stepUp.otp
+    ? { ...body, password: stepUp.password, otp: stepUp.otp }
+    : { ...body, password: stepUp.password }
 }
 
 export type PanelConfig = {
@@ -246,6 +273,7 @@ export function setNodeTags(id: string, tags: string[]): Promise<Node> {
   })
 }
 
+// Выдача флага «админ» требует подтверждения (stepUp), прочие поля - нет.
 export function setNodeMeta(
   id: string,
   meta: {
@@ -260,10 +288,11 @@ export function setNodeMeta(
     group?: string
     subgroup?: string
   },
+  stepUp?: StepUp,
 ): Promise<Node> {
   return api<Node>(`/api/nodes/${id}/meta`, {
     method: 'POST',
-    body: JSON.stringify(meta),
+    body: JSON.stringify(withStepUp(meta, stepUp)),
   })
 }
 
@@ -318,10 +347,11 @@ export function getPolicyRules(): Promise<AclRules> {
   return api<AclRules>('/api/policy/rules')
 }
 
-export function putPolicyRules(rules: AclRule[], revision: string): Promise<AclRules> {
+// Новое или измененное правило требует подтверждения (stepUp), удаление - нет.
+export function putPolicyRules(rules: AclRule[], revision: string, stepUp?: StepUp): Promise<AclRules> {
   return api<AclRules>('/api/policy/rules', {
     method: 'PUT',
-    body: JSON.stringify({ rules, revision }),
+    body: JSON.stringify(withStepUp({ rules, revision }, stepUp)),
   })
 }
 
@@ -796,10 +826,10 @@ export type EnrollStatus = {
   reused_from?: string | null
 }
 
-export function enrollNode(name: string, os: NodeOs): Promise<EnrollResult> {
+export function enrollNode(name: string, os: NodeOs, stepUp?: StepUp): Promise<EnrollResult> {
   return api<EnrollResult>('/api/enroll', {
     method: 'POST',
-    body: JSON.stringify({ name, os }),
+    body: JSON.stringify(withStepUp({ name, os }, stepUp)),
   })
 }
 
@@ -812,10 +842,10 @@ export function enrollStatus(
   return api<EnrollStatus>(`/api/enroll/status?${q.toString()}`, { signal })
 }
 
-export function reconnectNode(id: string, os: NodeOs): Promise<EnrollResult> {
+export function reconnectNode(id: string, os: NodeOs, stepUp?: StepUp): Promise<EnrollResult> {
   return api<EnrollResult>(`/api/nodes/${id}/reconnect`, {
     method: 'POST',
-    body: JSON.stringify({ os }),
+    body: JSON.stringify(withStepUp({ os }, stepUp)),
   })
 }
 
@@ -884,18 +914,18 @@ export function setup2FA(password: string): Promise<TwoFASetup> {
   })
 }
 
-export function enable2FA(otp: string, password: string): Promise<TwoFAStatus> {
-  return api<TwoFAStatus>('/api/auth/2fa/enable', {
-    method: 'POST',
-    body: JSON.stringify({ otp, password }),
-  })
+// Включение и отключение 2FA завершают остальные сессии: сервер отдает этой
+// новый токен, как при смене пароля.
+type TwoFAChange = TwoFAStatus & { access_token: string }
+
+export async function enable2FA(otp: string, password: string): Promise<TwoFAStatus> {
+  const { enabled } = await rotateToken<TwoFAChange>('/api/auth/2fa/enable', { otp, password })
+  return { enabled }
 }
 
-export function disable2FA(otp: string, password: string): Promise<TwoFAStatus> {
-  return api<TwoFAStatus>('/api/auth/2fa/disable', {
-    method: 'POST',
-    body: JSON.stringify({ otp, password }),
-  })
+export async function disable2FA(otp: string, password: string): Promise<TwoFAStatus> {
+  const { enabled } = await rotateToken<TwoFAChange>('/api/auth/2fa/disable', { otp, password })
+  return { enabled }
 }
 
 // Выход на сервере: поднимает версию токенов, то есть снятая раньше копия

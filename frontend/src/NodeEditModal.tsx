@@ -12,6 +12,7 @@ import { roleList } from './aclui'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 import { NODE_NAME_RE, suggestNodeName } from './nodename'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 
 type Props = {
   node: Node
@@ -35,6 +36,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
   const { t } = useI18n()
   const titleId = useId()
   const dismiss = useModalDismiss(onClose)
+  const stepUp = useStepUp(onUnauthorized)
   const [name, setName] = useState(node.name)
   const [kind, setKind] = useState<'server' | 'device'>(node.kind)
   const [admin, setAdmin] = useState(node.admin)
@@ -159,12 +161,9 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
     setError(null)
     let changed = false
     try {
-      const newName = name.trim().toLowerCase()
-      if (newName && newName !== applied.current.name.toLowerCase()) {
-        const renamed = await renameNode(node.id, newName)
-        applied.current = { ...applied.current, name: renamed.name }
-        changed = true
-      }
+      // Мета идет первой: выдача флага «админ» спрашивает пароль, и отмена
+      // окна подтверждения должна оставить ноду нетронутой целиком, а не
+      // переименованной наполовину.
       const before = applied.current
       const effAdmin = kind === 'device' && admin
       const effGateway = kind === 'server' && exitGateway
@@ -191,8 +190,27 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       if (group.trim() !== (before.group ?? '').trim()) patch.group = group.trim()
       if (subgroup.trim() !== (before.subgroup ?? '').trim()) patch.subgroup = subgroup.trim()
       if (Object.keys(patch).length > 0) {
-        await setNodeMeta(node.id, patch)
+        if (patch.admin === true) {
+          // Админ-устройство получает доступ ко всем серверам: сервер выдает
+          // флаг только после пароля (и кода 2FA).
+          await stepUp.ask(
+            {
+              title: t('Админ-устройство'),
+              hint: t('Флаг открывает устройству все серверы сети на всех портах. Подтвердите паролем.'),
+              action: t('Сохранить'),
+            },
+            (s) => setNodeMeta(node.id, patch, s),
+          )
+        } else {
+          await setNodeMeta(node.id, patch)
+        }
         applied.current = { ...before, ...patch }
+        changed = true
+      }
+      const newName = name.trim().toLowerCase()
+      if (newName && newName !== applied.current.name.toLowerCase()) {
+        const renamed = await renameNode(node.id, newName)
+        applied.current = { ...applied.current, name: renamed.name }
         changed = true
       }
       // Серверная сторона выбора выхода: обновляем, каким устройствам разрешён
@@ -220,6 +238,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       }
       onSaved()
     } catch (err) {
+      if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
         return
@@ -232,6 +251,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
   }
 
   return (
+    <>
     <div className="modal-backdrop" onClick={dismiss}>
       <div
         className="card modal"
@@ -549,5 +569,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
         </div>
       </div>
     </div>
+    {stepUp.modal}
+    </>
   )
 }

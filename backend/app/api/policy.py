@@ -7,6 +7,7 @@ import socket
 from fastapi import APIRouter, HTTPException, Request, status
 
 from app import audit, policy_apply, settings_store
+from app.api.auth import confirm_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.hs_client import HeadscaleError, get_client
@@ -86,6 +87,22 @@ async def put_policy(
 def _rules_revision(rules: list[dict]) -> str:
     encoded = json.dumps(rules, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _rule_key(rule: dict) -> str:
+    return json.dumps(rule, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def grants_more(new: list[dict], old: list[dict]) -> bool:
+    """Есть ли в новом наборе правило, которого не было в старом.
+
+    Правила панели только разрешают (accept), поэтому удаление правила или
+    перестановка доступа не расширяют. Подтверждение паролем спрашиваем только
+    когда появляется новое или измененное правило: снять лишний доступ должно
+    быть можно быстро и без лишних вопросов.
+    """
+    known = {_rule_key(r) for r in old}
+    return any(_rule_key(r) not in known for r in new)
 
 
 @router.get("/rules", response_model=AclRulesOut)
@@ -173,6 +190,14 @@ async def _refuse_inert_rules(rules, nodes: list[dict], meta: dict) -> None:
         )
 
 
+def _rules_conflict() -> HTTPException:
+    return HTTPException(
+        status.HTTP_409_CONFLICT,
+        "Правила доступа изменились или версия не указана. "
+        "Обновите страницу и повторите.",
+    )
+
+
 @router.put("/rules", response_model=AclRulesOut)
 async def put_rules(
     body: AclRulesIn, request: Request, user: CurrentUser, session: SessionDep
@@ -181,17 +206,24 @@ async def put_rules(
     require_hs(settings)
     client = get_client(settings)
     rules_dicts = [r.model_dump() for r in body.rules]
+    # Новое правило - это расширенный доступ в сети: одного токена сессии для
+    # него мало (без пароля 400 «stepup_required»). Пароль проверяем до
+    # блокировки записи: bcrypt и commit внутри atomic_update недопустимы.
+    # Устаревшую правку отклоняем сразу, не спрашивая пароль впустую.
+    current = await settings_store.get_acl_rules(session)
+    if body.revision != _rules_revision(current):
+        raise _rules_conflict()
+    if grants_more(rules_dicts, current):
+        await confirm_step_up(session, request, user, body.password, body.otp)
     async with policy_apply.write_lock():
         push_started = False
         try:
             async with settings_store.atomic_update(session):
                 prev = await settings_store.get_acl_rules(session)
+                # Та же версия под блокировкой значит тот же набор, с которым
+                # сравнивали выше: решение о подтверждении не устарело.
                 if body.revision != _rules_revision(prev):
-                    raise HTTPException(
-                        status.HTTP_409_CONFLICT,
-                        "Правила доступа изменились или версия не указана. "
-                        "Обновите страницу и повторите.",
-                    )
+                    raise _rules_conflict()
                 nodes = await hs_call(client.get_nodes())
                 meta = await settings_store.get_node_meta(session)
                 await _refuse_inert_rules(body.rules, nodes, meta)
