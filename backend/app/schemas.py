@@ -471,7 +471,8 @@ class AclSelector(RequestModel):
                 net = ipaddress.ip_network(v, strict=False)
             except ValueError:
                 raise ValueError(f"неверный IP/подсеть: {v!r}")
-            # тайлнет v4-only — IPv6-правило работать не будет
+            # Внешние адреса правил - только IPv4: маршруты и направления в
+            # панели IPv4-only. Адреса нод (в т.ч. IPv6) дают селекторы нод.
             if net.version != 4:
                 raise ValueError(f"IPv6 не используется в этой сети: {v!r}")
             # Любой адрес меша здесь запрещён — и «0.0.0.0/0», открывающий разом
