@@ -47,7 +47,8 @@ async def health(request: Request, response: Response) -> dict[str, str]:
         headscale = fresh_val
     else:
         client = HeadscaleClient(
-            settings.headscale_url, settings.headscale_api_key, timeout=3
+            settings.headscale_url, settings.headscale_api_key, timeout=3,
+            api=getattr(settings, "headscale_api", "auto"),
         )
         try:
             await client.ping()
