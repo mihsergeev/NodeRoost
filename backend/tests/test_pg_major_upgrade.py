@@ -25,6 +25,11 @@ LINUX_BASH = sys.platform == "linux" and shutil.which("bash") is not None
 FAKE_DOCKER = r"""#!/bin/bash
 echo "$*" >> "$TEST_DOCKER_LOG"
 case "$*" in
+    "compose config --images db")
+        [ "${TEST_OLD_COMPOSE:-0}" = 1 ] && { echo "unknown flag: --images" >&2; exit 1; }
+        echo "app-db"; exit 0 ;;
+    "image inspect -f {{range .Config.Env}}{{println .}}{{end}} app-db")
+        printf 'PATH=/usr/bin\nPG_MAJOR=%s\nPG_VERSION=%s.0\n' "${TEST_IMAGE_MAJOR:-19}" "${TEST_IMAGE_MAJOR:-19}"; exit 0 ;;
     "compose run --rm --no-deps -T --entrypoint printenv db PG_MAJOR")
         echo "${TEST_IMAGE_MAJOR:-19}"; exit 0 ;;
     "compose ps --status running --services")
@@ -129,6 +134,15 @@ class TestPgMajorUpgrade(unittest.TestCase):
         result, calls = self.run_helper()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse([c for c in calls if "stop" in c or "pg_dump" in c], calls)
+        # версия - из окружения образа, без контейнера в сети панели
+        self.assertFalse([c for c in calls if c.startswith("compose run")], calls)
+
+    def test_old_compose_reads_major_from_a_one_off_container(self):
+        self.cluster("18")
+        result, calls = self.run_helper(TEST_OLD_COMPOSE="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("compose run --rm --no-deps -T --entrypoint printenv db PG_MAJOR", calls)
+        self.assertTrue((self.pg / "19" / "docker" / "PG_VERSION").exists())
 
     def test_moves_data_to_new_cluster_and_keeps_old(self):
         self.cluster("18")

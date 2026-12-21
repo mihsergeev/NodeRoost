@@ -45,9 +45,19 @@ done
 # Нет кластера - новая установка или база еще не создана: образ создаст ее сам.
 [ -n "$OLD" ] || exit 0
 
-# Мажор из собранного образа базы (Dockerfile мог поменять update.sh).
-NEW="$(docker compose run --rm --no-deps -T --entrypoint printenv db PG_MAJOR </dev/null 2>/dev/null \
-       | tr -d '\r' | tail -1 || true)"
+# Мажор из собранного образа базы (Dockerfile мог поменять update.sh): из его
+# окружения, без запуска контейнера в сети панели. Compose без config --images -
+# через одноразовый контейнер.
+NEW=""
+IMG="$(docker compose config --images db </dev/null 2>/dev/null | tail -1 || true)"
+if [ -n "$IMG" ]; then
+    NEW="$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMG" </dev/null 2>/dev/null \
+           | sed -n 's/^PG_MAJOR=//p' | tail -1 || true)"
+fi
+if ! [[ "$NEW" =~ ^[0-9]+$ ]]; then
+    NEW="$(docker compose run --rm --no-deps -T --entrypoint printenv db PG_MAJOR </dev/null 2>/dev/null \
+           | tr -d '\r' | tail -1 || true)"
+fi
 [[ "$NEW" =~ ^[0-9]+$ ]] || die "не удалось узнать версию Postgres в образе базы (docker compose run db printenv PG_MAJOR)"
 
 if [ "$NEW" -le "$OLD" ]; then
