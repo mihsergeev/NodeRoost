@@ -48,12 +48,12 @@ def gateways(meta: dict) -> list[str]:
     ]
 
 
-def exit_via_grants(meta: dict, ip_by_id: dict[str, str]) -> list[dict]:
-    """Правила выхода для генератора: [{src: ip_устройства, via: [теги шлюзов]}].
+def exit_via_grants(meta: dict, ip_by_id: dict[str, list[str]]) -> list[dict]:
+    """Правила выхода для генератора: [{src: [адреса устройства], via: [теги шлюзов]}].
 
     Берём устройства с непустым exit_via, оставляем только те шлюзы, что реально
     помечены gateway (иначе via ссылался бы на несуществующий тег и headscale
-    отверг бы политику), и переводим id устройства в его IP.
+    отверг бы политику), и переводим id устройства в его адреса (IPv4 и IPv6).
     """
     gw = set(gateways(meta))
     out: list[dict] = []
@@ -61,7 +61,7 @@ def exit_via_grants(meta: dict, ip_by_id: dict[str, str]) -> list[dict]:
         if not isinstance(e, dict):
             continue
         via_ids = [str(i) for i in (e.get("exit_via") or []) if str(i) in gw]
-        src_ip = ip_by_id.get(str(nid))
-        if src_ip and via_ids:
-            out.append({"src": src_ip, "via": [gateway_tag(i) for i in via_ids]})
+        src_ips = ip_by_id.get(str(nid))
+        if src_ips and via_ids:
+            out.append({"src": list(src_ips), "via": [gateway_tag(i) for i in via_ids]})
     return out

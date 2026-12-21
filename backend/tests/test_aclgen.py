@@ -14,7 +14,8 @@ def test_node_to_node_port():
     ]
     pol = json.loads(generate_policy(rules, NODES))
     assert pol["acls"] == [
-        {"action": "accept", "src": ["100.64.0.2"], "dst": ["100.64.0.3:22"]}
+        # у ноды 1 есть и IPv6: правило действует по обоим адресам
+        {"action": "accept", "src": ["100.64.0.2", "fd7a::2"], "dst": ["100.64.0.3:22"]}
     ]
 
 
@@ -31,7 +32,7 @@ def test_any_dst_expands_to_servers_only():
     серверов (см. generate_policy)."""
     rules = [{"src": {"kind": "node", "value": "1"}, "dst": {"kind": "any"}, "ports": "*"}]
     pol = json.loads(generate_policy(rules, NODES, server_ips=["100.64.0.3"]))
-    assert pol["acls"][0]["src"] == ["100.64.0.2"]
+    assert pol["acls"][0]["src"] == ["100.64.0.2", "fd7a::2"]
     assert pol["acls"][0]["dst"] == ["100.64.0.3:*"]
 
 
@@ -126,7 +127,7 @@ def test_any_target_expands_to_servers_only():
 
 def test_server_target_still_works():
     rules = [{"src": {"kind": "node", "value": "2"}, "dst": {"kind": "node", "value": "1"}, "ports": "22"}]
-    assert _dsts(rules) == [f"{SRV}:22"]
+    assert _dsts(rules) == [f"{SRV}:22", "fd7a::2:22"]
 
 
 def test_broad_cidr_cannot_smuggle_devices_into_dst():

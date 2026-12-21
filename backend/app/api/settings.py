@@ -345,7 +345,11 @@ async def update_dns(
         # Зоны, оставленные правкой имен без записей, - тоже маршруты панели:
         # перезапуск здесь неизбежен, и их пора снять (см. update_dns_records).
         kept = await dnsrecords.get_kept_routes(session)
-        previous = dnsrecords.routes_for_split(records, old_base, old_upstreams)
+        # Прежние маршруты считаем вместе со слишком широкими: их записала
+        # старая версия, и только так они узнаются как маршруты панели и снимаются.
+        previous = dnsrecords.routes_for_split(
+            records, old_base, old_upstreams, include_wide=True
+        )
         for zone in kept:
             previous.setdefault(zone, [])
         routes = dnsrecords.merge_split_routes(
@@ -617,7 +621,7 @@ async def update_dns_records(
         # и так, или при сохранении настроек DNS.
         base, upstreams, have_routes = _dns_routes_in(cfg)
         previous = await settings_store.get_dns_records(session)
-        prev_routes = dnsrecords.routes_for_split(previous, base, upstreams)
+        prev_routes = dnsrecords.routes_for_split(previous, base, upstreams, include_wide=True)
         for zone in await dnsrecords.get_kept_routes(session):
             prev_routes.setdefault(zone, [])
         desired = dnsrecords.routes_for_split(stored, base, upstreams)
@@ -813,6 +817,23 @@ async def ts_mirror_download(user: CurrentUser, session: SessionDep) -> TsMirror
     return _mirror_out(settings.data_dir, v)
 
 
+def _wide_zones(base: str, split: dict) -> list[str]:
+    """Зоны DNS в config.yaml, которые перехватывают лишнее (см. dnsrecords.wide_zone).
+
+    Новые такие зоны панель не примет, а сохраненные раньше или вписанные в
+    конфиг руками показываем предупреждением: запуск и чтение настроек из-за
+    них падать не должны.
+    """
+    out: list[str] = []
+    if base and dnsrecords.wide_zone(base):
+        out.append(base)
+    for zone in split:
+        name = str(zone)
+        if dnsrecords.wide_zone(name, base) and name not in out:
+            out.append(name or ".")
+    return out
+
+
 @router.get("/hs-info", response_model=HsInfoOut)
 async def hs_info(_: CurrentUser) -> HsInfoOut:
     """DNS/MagicDNS и DERP: читаем смонтированный config.yaml. DNS правится через
@@ -835,6 +856,7 @@ async def hs_info(_: CurrentUser) -> HsInfoOut:
             split_repair_required=any(
                 dnsrecords.is_recursive_split_route(upstreams) for upstreams in split.values()
             ),
+            wide_zones=_wide_zones(base, split),
         ),
         derp=DerpInfo(
             embedded=bool(derp_server.get("enabled", False)),
