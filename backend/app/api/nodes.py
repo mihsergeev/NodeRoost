@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from app import aclgen, audit, ca, enroll, exitvia, geoip, hostinfo, routing, settings_store
 from app.clientip import client_ip
 from app.config import get_settings
+from app.api.auth import confirm_step_up
 from app.deps import CurrentUser, NodeIdPath, SessionDep
 from app.hs_client import HeadscaleError, get_client
 from app.hs_util import hs_call, norm_ts, require_hs
@@ -288,9 +289,17 @@ async def _require_server_for_routes(session, node, meta, gateway, agent_cfg=Non
 async def set_meta(
     node_id: NodeIdPath,
     body: NodeMetaIn,
+    request: Request,
     user: CurrentUser,
     session: SessionDep,
 ) -> NodeOut:
+    if body.admin:
+        # Флаг «админ» открывает ноде все серверы на всех портах. Выдать его
+        # одним токеном сессии значит расширить доступ без пароля - как правило
+        # в «Доступах». Снятие флага и прочие поля подтверждения не требуют.
+        stored = (await settings_store.get_node_meta(session)).get(node_id) or {}
+        if not stored.get("admin"):
+            await confirm_step_up(session, request, user, body.password, body.otp)
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
@@ -516,6 +525,9 @@ async def reconnect_node(
     """Переподключить ноду: удаляет её запись в headscale (освобождает IP) и отдаёт
     скрипт для запуска на самой ноде (logout+up с новым ключом → новый IP из текущего
     диапазона). Имя ноды сохраняется."""
+    # Ответ - одноразовый ключ подключения, то есть машина в сети с ролями этой
+    # ноды. Как и обычное подключение, требует пароля (и кода при 2FA).
+    await confirm_step_up(session, request, user, body.password, body.otp)
     async with write_lock():
         return await _reconnect_node(node_id, body, user, session)
 

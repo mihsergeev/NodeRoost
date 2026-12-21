@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from app import audit, ca, enroll, hostinfo, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, PublicRateLimit, SessionDep
+from app.api.auth import confirm_step_up
 from app.api.nodes import _map_node
 from app.hs_client import get_client
 from app.hs_util import hs_call, require_hs
@@ -68,6 +69,9 @@ async def enroll_node(
 ) -> EnrollOut:
     settings = get_settings()
     require_hs(settings)
+    # Ключ подключения - это новая машина в сети. Угнанного токена сессии для
+    # него мало: нужен пароль, а при 2FA и код (без них 400 «stepup_required»).
+    await confirm_step_up(session, request, user, body.password, body.otp)
     client = get_client(settings)
 
     # Сущность «пользователь» из панели убрана: субъект доступа — сама нода

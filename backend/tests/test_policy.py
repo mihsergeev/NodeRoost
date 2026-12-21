@@ -231,7 +231,7 @@ async def test_parallel_rule_writes_end_up_consistent(client, monkeypatch):
     assert len(loaded["revision"]) == 64
 
     def body(port):
-        return {"revision": loaded["revision"], "rules": [
+        return {"revision": loaded["revision"], "password": ADMIN_PASSWORD, "rules": [
             {"src": {"kind": "node", "value": "1"},
              "dst": {"kind": "node", "value": "2"}, "ports": port}
         ]}
@@ -257,7 +257,7 @@ async def _rules_put(client, tok, src, dst, ports="22"):
     assert loaded.status_code == 200, loaded.text
     return await client.put(
         "/api/policy/rules",
-        json={"revision": loaded.json()["revision"], "rules": [
+        json={"revision": loaded.json()["revision"], "password": ADMIN_PASSWORD, "rules": [
             {"src": src, "dst": dst, "ports": ports}
         ]},
         headers=headers,

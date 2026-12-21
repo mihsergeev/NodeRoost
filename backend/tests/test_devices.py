@@ -66,7 +66,8 @@ async def _enable_2fa(client) -> tuple[str, dict]:
     )
     assert r.status_code == 200
     await _reset_counter()
-    return secret, h
+    # включение 2FA завершает остальные сессии: дальше работаем новым токеном
+    return secret, {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
 async def _disable_2fa(client, secret: str, h: dict, step: int = 0) -> None:

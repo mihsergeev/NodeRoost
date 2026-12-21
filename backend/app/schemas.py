@@ -27,6 +27,20 @@ class RequestModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class StepUpFields(RequestModel):
+    """Необязательное подтверждение в теле запроса: текущий пароль и код 2FA.
+
+    Для операций, которые выпускают новую машину в сеть или расширяют доступы:
+    одного токена сессии для них мало (см. auth.confirm_step_up). Поля
+    необязательные, чтобы ответ без них был понятным 400 «stepup_required», а не
+    422 о недостающем поле, и чтобы правка без расширения доступа (удаление
+    правила, описание ноды) проходила как раньше.
+    """
+
+    password: str | None = Field(None, max_length=128)
+    otp: str | None = Field(None, max_length=16)
+
+
 class BrandingIn(RequestModel):
     company_name: str = Field(max_length=80)
 
@@ -59,6 +73,13 @@ class LoginRequest(RequestModel):
 
 class TwoFAStatusOut(BaseModel):
     enabled: bool
+
+
+class TwoFAChangeOut(TwoFAStatusOut):
+    # Включение и отключение 2FA завершают остальные сессии (версия токенов
+    # растет). Текущая продолжает работу с этим токеном, как после смены пароля.
+    access_token: str
+    token_type: str = "bearer"
 
 
 class TwoFASetupOut(BaseModel):
@@ -256,7 +277,7 @@ class NodeTagsIn(RequestModel):
     tags: list[str] = Field(default_factory=list, max_length=64)
 
 
-class NodeMetaIn(RequestModel):
+class NodeMetaIn(StepUpFields):
     # заметка панели о ноде: произвольное описание и тип (сервер/устройство).
     # kind="" — сбросить в авто-определение.
     # None = поле НЕ передано и не должно меняться. Иначе частичный вызов (напр.
@@ -367,7 +388,7 @@ class ExitClientsIn(RequestModel):
 
 # --- enroll (добавление ноды) ---
 
-class EnrollIn(RequestModel):
+class EnrollIn(StepUpFields):
     # то же имя, что станет именем ноды в сети, — правила те же
     name: str = Field(min_length=1, max_length=63)
 
@@ -388,7 +409,7 @@ class EnrollOut(BaseModel):
     join_url: str = ""
 
 
-class ReconnectIn(RequestModel):
+class ReconnectIn(StepUpFields):
     os: Literal["linux", "windows", "macos", "android"] = "linux"
 
 
@@ -524,7 +545,7 @@ class AclRule(RequestModel):
     _ports = field_validator("ports")(validate_ports)
 
 
-class AclRulesIn(RequestModel):
+class AclRulesIn(StepUpFields):
     rules: list[AclRule] = Field(default_factory=list, max_length=500)
     revision: str | None = None
 
