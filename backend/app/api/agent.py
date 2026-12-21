@@ -8,6 +8,7 @@
 import hashlib
 import ipaddress
 import secrets
+from contextlib import asynccontextmanager
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -15,7 +16,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from app import agent, audit, ca, certs, ratelimit, routing, settings_store
+from app import agent, audit, ca, certs, policy_apply, ratelimit, routing, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, NodeIdPath, PublicRateLimit, SessionDep
 from app.hs_client import HeadscaleError, get_client
@@ -182,6 +183,32 @@ async def _require_node(node_id: str) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
 
 
+@asynccontextmanager
+async def _agent_entry_lock(session, node_id: str, *, check: bool = False):
+    """Замок на правку записи агента ноды, с проверкой ноды в headscale до него.
+
+    Запрос к headscale под замком настроек держал все правки панели и опросы
+    агентов, пока headscale отвечает или висит до таймаута. Поэтому проверка
+    идет под замком политики, а замок настроек берется уже после нее. Под
+    замком политики же нода и удаляется (вместе с ее записью агента), так что
+    проверенная нода не исчезнет до записи. Порядок замков - политика, затем
+    настройки - как и везде.
+
+    check=False - проверять ноду, только если записи агента у нее еще нет;
+    тогда при уже заведенной записи замок политики не нужен.
+    """
+    if not check:
+        async with settings_store.write_lock():
+            if node_id in await settings_store.get_agent_all(session):
+                yield
+                return
+    async with policy_apply.write_lock():
+        if check or node_id not in await settings_store.get_agent_all(session):
+            await _require_node(node_id)
+        async with settings_store.write_lock():
+            yield
+
+
 async def _node_gone(node_id: str) -> bool:
     """Headscale подтвердил, что такой ноды больше нет.
 
@@ -260,10 +287,8 @@ async def update_outdated_agents(
 
 @router.get("/{node_id}", response_model=AgentOut)
 async def get_agent(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) -> AgentOut:
-    async with settings_store.write_lock():
+    async with _agent_entry_lock(session, node_id):
         all_cfg = await settings_store.get_agent_all(session)
-        if node_id not in all_cfg:
-            await _require_node(node_id)
         cfg = all_cfg.get(node_id, {})
         if not cfg.get("token"):  # токен выдаём один раз и держим стабильным
             cfg["token"] = secrets.token_urlsafe(16)
@@ -277,8 +302,7 @@ async def get_agent(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) ->
 async def put_agent(
     node_id: NodeIdPath, body: AgentIn, user: CurrentUser, session: SessionDep
 ) -> AgentOut:
-    async with settings_store.write_lock():
-        await _require_node(node_id)
+    async with _agent_entry_lock(session, node_id, check=True):
         meta = (await settings_store.get_node_meta(session)).get(node_id) or {}
         if meta.get("exit_gateway") and not body.exit_node:
             raise HTTPException(
@@ -341,10 +365,8 @@ async def reissue_agent_token(
 
     После перевыпуска агента на ноде надо поставить заново - команда в ответе.
     """
-    async with settings_store.write_lock():
+    async with _agent_entry_lock(session, node_id):
         all_cfg = await settings_store.get_agent_all(session)
-        if node_id not in all_cfg:
-            await _require_node(node_id)
         cfg = all_cfg.get(node_id, {})
         cfg["token"] = secrets.token_urlsafe(16)
         cfg["token_at"] = _now_iso()

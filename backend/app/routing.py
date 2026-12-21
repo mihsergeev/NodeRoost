@@ -510,7 +510,12 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
     from app.hs_client import HeadscaleError
 
     log = logging.getLogger("noderoost.routing")
-    async with policy_apply.write_lock(), settings_store.write_lock():
+    # Только замок политики: под ним меняются направления, типы нод и учет
+    # panel_approved. Замок настроек здесь держался на всю сверку - на запрос
+    # к headscale по каждой ноде, - и медленный headscale останавливал опросы
+    # агентов и все правки настроек. Блок агентов теперь читается снимком, а
+    # учет пишется точечно под коротким замком настроек (set_agent_panel_approved).
+    async with policy_apply.write_lock():
         agents = await settings_store.get_agent_all(session)
         derived = routes_by_node(await settings_store.get_routing(session))
         if not agents and not derived:
@@ -542,9 +547,9 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
             if added:
                 # Учет пишем до запроса. Если ответ потеряется после записи
                 # в Headscale, коллектор всё равно сможет отозвать маршрут.
-                cfg["panel_approved"] = sorted(mine | added)
-                agents[nid] = cfg
-                await settings_store.set_agent_all(session, agents)
+                await settings_store.set_agent_panel_approved(
+                    session, nid, sorted(mine | added)
+                )
             if target != approved:
                 try:
                     updated = await set_approved_routes(client, nid, sorted(target))
@@ -554,6 +559,7 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
                     continue
                 kind_changed |= effective_kind(updated, meta) != kind
             if stale:
-                cfg["panel_approved"] = sorted((mine | added) - stale)
-                await settings_store.set_agent_all(session, agents)
+                await settings_store.set_agent_panel_approved(
+                    session, nid, sorted((mine | added) - stale)
+                )
         return kind_changed
