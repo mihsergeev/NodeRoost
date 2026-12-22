@@ -73,8 +73,8 @@ async def test_only_a_new_or_moved_name_needs_the_password(api, dns_env):  # noq
         (nas, git, off, _name("new.lan")),
         ({**nas, "ip": "192.0.2.99"}, git, off),
         # сертификат нода получает и у выключенного имени
-        ({**nas, "ip": "", "node_id": "7", "enabled": False, "cert": True}, git, off),
-        (nas, git, off, _name("new.lan", ip="", node_id="7", enabled=False, cert=True)),
+        ({**nas, "ip": "", "node_id": "701", "enabled": False, "cert": True}, git, off),
+        (nas, git, off, _name("new.lan", ip="", node_id="701", enabled=False, cert=True)),
         (nas, git, {**off, "enabled": True}),
     ):
         _refused(await put(h, *records))
@@ -91,7 +91,7 @@ async def test_only_a_new_or_moved_name_needs_the_password(api, dns_env):  # noq
 
 async def test_certificate_already_issued_is_kept_without_the_password(api, dns_env):  # noqa: F811
     h = await _login(api)
-    web = _name("web.lan", ip="", node_id="7", cert=True)
+    web = _name("web.lan", ip="", node_id="701", cert=True)
 
     async def put(headers, *records):
         return await api.put(NAMES, json={"records": list(records)}, headers=headers)
