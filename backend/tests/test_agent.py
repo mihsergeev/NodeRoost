@@ -229,12 +229,13 @@ def test_key_stays_on_the_node():
     """Панель не должна получать приватный ключ: агент шлёт CSR, а ключ у него."""
     setup = agent.build_setup("https://hs.example/agent/tok")
     assert "openssl req -new -key" in setup and "/csr?name=" in setup
-    # ключ никуда не отправляется — единственное, что уходит наверх, это CSR
+    # ключ никуда не отправляется — из файлов ключа наверх уходит только CSR
     assert r'--data-binary @"\$TMPD/csr"' in setup
     assert ".key" in setup and "curl" in setup
-    for line in setup.splitlines():
-        if "curl" in line and "--data-binary" in line:
-            assert "/csr" in line and ".key" not in line
+    sent = [ln for ln in setup.splitlines() if "curl" in ln and "--data-binary" in ln]
+    # второй запрос с телом - список соединений («адрес порт»), см. test_sessions.py
+    assert len(sent) == 2 and "/csr" in sent[1]
+    assert all(".key" not in ln for ln in sent)
 
 
 def test_update_request_is_not_part_of_the_state():

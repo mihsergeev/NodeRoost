@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  expandRules, leftText, replacedTerms, setRuleTerm, termExpiry, toggleRule, toLocalInput,
+  expandRules, leftText, replacedTerms, sessionsOutlive, setRuleTerm, termExpiry, toggleRule, toLocalInput,
 } from '../src/aclrules.ts'
 
 const node = (value) => ({ kind: 'node', value })
@@ -52,6 +52,28 @@ test('editing an access that has just expired grants it again', () => {
     rule('443'),
     rule('22', { expires_at: LATER, note: '' }),
   ])
+})
+
+test('servers whose agent does not cut open connections are named', () => {
+  const srv = (id, extra = {}) => ({
+    id, name: `srv${id}`, kind: 'server', tags: [], ip_addresses: [`100.64.0.${id}`], ...extra,
+  })
+  const nodes = [
+    srv('1', { cuts_sessions: true, tags: ['tag:web'] }), srv('2', { tags: ['tag:web'] }), srv('3'),
+    srv('4', { kind: 'device', tags: ['tag:web'] }),
+  ]
+  const names = (...dsts) => sessionsOutlive(dsts, nodes).servers
+  assert.deepEqual(names(node('1')), [])
+  assert.equal(sessionsOutlive([node('1')], nodes).cut, true)
+  assert.deepEqual(names(node('1'), node('2')), ['srv2'])
+  assert.deepEqual(names({ kind: 'tag', value: 'Web' }), ['srv2'])
+  assert.deepEqual(names({ kind: 'servers', value: '' }), ['srv2', 'srv3'])
+  assert.deepEqual(sessionsOutlive([{ kind: 'cidr', value: '100.64.0.3' }], nodes), {
+    servers: ['srv3'], cut: false, behind: false,
+  })
+  assert.deepEqual(sessionsOutlive([{ kind: 'cidr', value: '10.0.0.0/8' }], nodes), {
+    servers: [], cut: false, behind: true,
+  })
 })
 
 test('the chosen term becomes a date in the future or nothing', () => {

@@ -102,7 +102,8 @@ generated, pushed, and rolled back if headscale refuses it.
 
 **Access for a while.** A rule can have an end date and a note saying who it is for
 and why. When the term ends, the panel revokes the access itself, writes it to the
-log, and sends an alert a day before. "Check access" tells whether one node gets
+log, and sends an alert a day before. The agent on the server also cuts the
+connections that are still open, such as an SSH session. "Check access" tells whether one node gets
 through to another, or to an address behind it, by which rule, and if not, why.
 
 **Roles.** A role is a group of servers (a headscale tag). Grant access to the

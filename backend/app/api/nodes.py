@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from app import aclgen, audit, ca, enroll, exitvia, geoip, hostinfo, noderefs, routing, settings_store
 from app.clientip import client_ip
 from app.config import get_settings
+from app.api.agent import cuts_sessions
 from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.deps import CurrentUser, NodeIdPath, SessionDep
 from app.hs_client import HeadscaleError, get_client
@@ -50,7 +51,8 @@ def _parse(ts: str | None) -> datetime | None:
 
 
 def _map_node(
-    n: dict, meta: dict | None = None, hinfo: dict | None = None, taken: set[str] | None = None
+    n: dict, meta: dict | None = None, hinfo: dict | None = None, taken: set[str] | None = None,
+    agents: dict | None = None,
 ) -> NodeOut:
     # владелец ноды наружу не отдаётся: все ноды под одним техническим
     # пользователем headscale, субъект доступа — сама нода
@@ -117,6 +119,7 @@ def _map_node(
         group=entry.get("group", ""),
         subgroup=entry.get("subgroup", ""),
         reused=reused,
+        cuts_sessions=not reused and cuts_sessions((agents or {}).get(nid) or {}),
     )
 
 
@@ -155,7 +158,9 @@ def _normalize_tags(tags: list[str]) -> list[str]:
 async def _mapped(session, node: dict | None, meta: dict, hinfo: dict) -> NodeOut:
     """_map_node одной ноды с признаком занятого id (noderefs)."""
     taken = await noderefs.taken_ids(session, [node]) if node else set()
-    return _map_node(node or {}, meta, hinfo, taken)
+    return _map_node(
+        node or {}, meta, hinfo, taken, await settings_store.get_agent_all(session)
+    )
 
 
 async def refuse_record_name(session, settings, name: str) -> None:
@@ -184,7 +189,8 @@ async def list_nodes(_: CurrentUser, session: SessionDep) -> list[NodeOut]:
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
     taken = await noderefs.taken_ids(session, nodes)
-    return [_map_node(n, meta, hinfo, taken) for n in nodes]
+    agents = await settings_store.get_agent_all(session)
+    return [_map_node(n, meta, hinfo, taken, agents) for n in nodes]
 
 
 # Объявлено ДО "/{node_id}": иначе этот путь уедет туда как id ноды.
@@ -209,7 +215,7 @@ async def get_node(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) -> 
         raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
-    return _map_node(node, meta, hinfo, await noderefs.taken_ids(session, [node]))
+    return await _mapped(session, node, meta, hinfo)
 
 
 def _kind_ctx(meta: dict | None, node_id, kind: str | None) -> dict:
@@ -549,7 +555,7 @@ async def _set_meta(
             raise
     await audit.record(session, username, "node_meta", node_id, body.kind or "")
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
-    return _map_node(node, meta, hinfo)
+    return _map_node(node, meta, hinfo, agents=await settings_store.get_agent_all(session))
 
 
 # Что снимают принятие машины и чистка пропавших: все, что панель держит по id
@@ -717,7 +723,7 @@ async def _set_exit_clients(
         meta = await settings_store.get_node_meta(session)
     await audit.record(session, username, "node_exit_clients", node_id, str(len(body.devices)))
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
-    return _map_node(node, meta, hinfo)
+    return _map_node(node, meta, hinfo, agents=await settings_store.get_agent_all(session))
 
 
 async def _adopt_exit_approval(session, node_id: str, node: dict) -> None:

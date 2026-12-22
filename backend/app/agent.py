@@ -86,6 +86,30 @@ AGENT_RELEASE="@@RELEASE@@"
 # Тянет желаемое состояние с панели и применяет, ТОЛЬКО если оно изменилось —
 # иначе tailscale set дёргался бы каждую минуту без нужды.
 set -e
+# Прогоны не пересекаются: установка запускает агента сама, а таймер в ту же
+# секунду поднимает второй, и оба правили маршруты и состояние одновременно.
+# Второй ждет первого. Дескриптор 9 не должен утечь в процессы, которые живут
+# дольше прогона (хук сертификатов, самообновление): они держали бы замок.
+exec 9> "$DIR/.lock"
+# Установка ждет дольше любого прогона (TimeoutStartSec) и о неудаче говорит:
+# иначе она отчиталась бы об успехе, ничего не применив.
+LOCK_WAIT=60
+[ "\${1:-}" != force ] || LOCK_WAIT=330
+while command -v flock >/dev/null 2>&1; do
+  RC=0; flock -n 9 2>/dev/null || RC=\$?
+  # 1 - замок занят. Прочее - блокировок здесь нет вовсе: работаем без замка,
+  # пропуск каждого прогона навсегда оставил бы ноду без агента.
+  [ "\$RC" = 1 ] || break
+  if [ "\$LOCK_WAIT" -le 0 ]; then
+    echo "NodeRoost: прошлый прогон агента еще идет - пропускаю этот" >&2
+    [ "\${1:-}" != force ] || exit 1
+    exit 0
+  fi
+  sleep 1; LOCK_WAIT=\$((LOCK_WAIT - 1))
+done
+# Установка просит применить состояние заново, даже если оно то же. Стираем под
+# замком: прогон, шедший в этот момент, иначе успел бы записать прежнее.
+[ "\${1:-}" != force ] || rm -f "$DIR/state"
 TMPD=\$(mktemp -d)
 # Каталог, а не одиночный файл: производные имена (\$TMP.ca, \$TMP.crt) mktemp
 # не защищает - они предсказуемы, общий /tmp читаем всем, а между созданием
@@ -275,6 +299,8 @@ if [ -n "\$WANT_REL" ] && [ -n "\$AGENT_PUB_B64" ] && [ "\$WANT_REL" -gt "\$AGEN
       # ломала бы обновление сразу на всех нодах. exec заменяет процесс.
       # Каталог обновления (в setup.sh лежит адрес состояния с токеном)
       # удаляем, когда установщик отработает.
+      # Замок отпускаем: установщик сам запустит нового агента, и тот ждал бы нас.
+      exec 9>&-
       exec sh -c 'sh "\$0/setup.sh"; rc=\$?; rm -rf "\$0"; exit \$rc' "\$UPD"
     fi
     echo "NodeRoost: обновление отклонено — манифест не сошёлся (релиз \$REL, sha \$SUM)" >&2
@@ -360,6 +386,104 @@ if [ -n "\$USE_EXIT" ]; then
 elif [ -f "$DIR/panel-route" ] && grep -qx 'use_exit=' "$DIR/state" 2>/dev/null; then
   panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"
 fi
+set -e
+
+# Потолок на каждый вызов tailscale: зависший демон держал бы прогон агента
+# бесконечно, и таймер (OnUnitActiveSec считает от конца прогона) больше его не
+# запускал. Сорвался по таймауту - set -e прерывает прогон, состояние не
+# сохраняется, и следующий запуск повторит. Нет timeout - зовем как раньше:
+# прогон целиком все равно ограничен TimeoutStartSec юнита.
+TS_LIMIT=""
+command -v timeout >/dev/null 2>&1 && TS_LIMIT="timeout 60"
+
+# --- обрыв соединений, которые правила больше не разрешают ---
+# Tailscale сверяется с правилами в начале соединения: снятый или истекший доступ
+# закрывает новые, а открытая SSH-сессия живет дальше, пока ноды видят друг друга
+# по другому правилу. Показываем панели, кто сейчас подключен к этой ноде из сети
+# (адрес и порт, без содержимого), она отвечает номерами строк, на которые правил
+# нет, и мы рвем эти сокеты. Список снимаем ДО запроса: соединение по только что
+# выданному доступу в него не попадет и не пострадает. Панель выбирает только из
+# нашего списка, своих адресов она сюда передать не может.
+# Видим программы самой ноды. Контейнеры с опубликованным портом и машины в сети
+# за нодой не видны: Tailscale подменяет для них адрес клиента своим.
+set +e
+# Разбор «адрес:порт» из вывода ss - общий для трех awk ниже.
+SPLIT_END='function split_end(s) {
+  port = s; sub(/^.*:/, "", port)
+  host = substr(s, 1, length(s) - length(port) - 1)
+  gsub(/\\[|\\]/, "", host); sub(/%.*\$/, "", host); sub(/^::ffff:/, "", host)
+}'
+cut_sessions() {
+  command -v ss >/dev/null 2>&1 || return 0
+  MESH_IPS=\$(\$TS_LIMIT tailscale ip 2>/dev/null | tr '\n' ' ')
+  [ -n "\$MESH_IPS" ] || return 0
+  # Оба конца каждого соединения между нашим адресом в сети и чужим.
+  ss -Htn state established 2>/dev/null | awk -v own=" \$MESH_IPS " "\$SPLIT_END"'
+    {
+      n = 0
+      for (i = 1; i <= NF && n < 2; i++) if (\$i ~ /:[0-9]+\$/) end[++n] = \$i
+      if (n < 2) next
+      split_end(end[1]); if (!index(own, " " host " ")) next
+      split_end(end[2]); if (index(own, " " host " ")) next
+      if (host !~ /^100\\./ && host !~ /^fd7a:115c:a1e0:/) next
+      print end[1], end[2]
+    }' > "\$TMPD/mesh"
+  [ -s "\$TMPD/mesh" ] || return 0
+  # Входящее - то, чей порт на этом адресе кто-то слушает. Порт самого
+  # tailscaled (PeerAPI: DNS шлюза выхода) не считаем: он работает мимо правил.
+  ss -Htlnp 2>/dev/null | awk -v own=" \$MESH_IPS " "\$SPLIT_END"'
+    /"tailscaled"/ { next }
+    {
+      for (i = 1; i <= NF; i++) if (\$i ~ /:[0-9]+\$/) break
+      if (i > NF) next
+      split_end(\$i)
+      if (host == "*" || host == "0.0.0.0" || host == "::" || index(own, " " host " ")) print port
+    }' | sort -u > "\$TMPD/listen"
+  [ -s "\$TMPD/listen" ] || return 0
+  # Адрес клиента, наш порт, порт клиента, оба конца сокета. Порт клиента нужен
+  # панели: программа может звонить наружу со своего же слушаемого порта.
+  awk "\$SPLIT_END"'
+    NR == FNR { listen[\$1] = 1; next }
+    {
+      split_end(\$1); if (!(port in listen)) next
+      own_port = port; split_end(\$2)
+      sub(/%[^:]*:/, ":", \$1); sub(/%[^:]*:/, ":", \$2)  # фильтр ss не знает %имя
+      print host, own_port, port, \$1, \$2
+    }' "\$TMPD/listen" "\$TMPD/mesh" > "\$TMPD/conns"
+  [ -s "\$TMPD/conns" ] || return 0
+  # Первая строка - кто мы: токен мог остаться от прежней ноды (клон машины,
+  # новый ключ), и тогда панель судила бы наши соединения по чужим правилам.
+  {
+    echo "self \$MESH_IPS"
+    cut -d' ' -f1-3 "\$TMPD/conns" | sort -u | head -n 2000
+  } > "\$TMPD/ask"
+  # Прежняя панель этой ручки не знает и ответит 404: тогда ничего не рвем.
+  CODE=\$(agent_curl -sS --max-time 15 --max-filesize 65536 -X POST --data-binary @"\$TMPD/ask" \
+    -o "\$TMPD/cut" -w '%{http_code}' "\$API/sessions" 2>/dev/null) || return 0
+  [ "\$CODE" = 200 ] && [ -s "\$TMPD/cut" ] || return 0
+  awk '
+    FNR == 1 { file++ }
+    file == 1 { if (\$0 ~ /^[0-9]+\$/) wanted[\$0] = 1; next }
+    file == 2 { if (FNR in wanted) denied[\$0] = 1; next }
+    ((\$1 " " \$2 " " \$3) in denied) { print \$4, \$5 }
+  ' "\$TMPD/cut" "\$TMPD/ask" "\$TMPD/conns" > "\$TMPD/kill"
+  [ -s "\$TMPD/kill" ] || return 0
+  while read -r FROM TO; do ss -HKtn src "\$FROM" dst "\$TO" 2>/dev/null; done \
+    < "\$TMPD/kill" > "\$TMPD/killed"
+  echo "NodeRoost: оборвано соединений без доступа: \$(grep -c . "\$TMPD/killed") из \$(grep -c . "\$TMPD/kill")" >&2
+}
+# Сумеет ли нода обрывать: 1 - да, 0 - нет ss или ядро собрано без этой функции.
+# Настройки ядра прочесть негде - считаем, что умеет.
+can_cut() {
+  ss -Htln >/dev/null 2>&1 || { echo 0; return; }
+  for F in "/boot/config-\$(uname -r)" "/lib/modules/\$(uname -r)/config"; do
+    [ -r "\$F" ] || continue
+    grep -q '^CONFIG_INET_DIAG_DESTROY=y' "\$F" && echo 1 || echo 0
+    return
+  done
+  echo 1
+}
+cut_sessions
 set -e
 
 # --- корень своей CA в системном хранилище ноды ---
@@ -588,7 +712,7 @@ if [ -n "\$CERTS" ]; then
     rm -f "\$TMPD/certs"
     # Хук получает имена, у которых сертификат сменился: перезагружать весь
     # набор сервисов из-за одного продлённого имени — лишняя работа и лишний риск.
-    [ "\$CHANGED" = 1 ] && [ -x "$DIR/cert-hook.sh" ] && "$DIR/cert-hook.sh" \$CHANGED_NAMES
+    [ "\$CHANGED" = 1 ] && [ -x "$DIR/cert-hook.sh" ] && "$DIR/cert-hook.sh" \$CHANGED_NAMES 9>&-
   fi
   set -e
 fi
@@ -635,13 +759,6 @@ elif [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
   rm -f /etc/sysctl.d/99-noderoost-exit.conf
   restore_forwarding
 fi
-# Потолок на каждый вызов tailscale: зависший демон держал бы прогон агента
-# бесконечно, и таймер (OnUnitActiveSec считает от конца прогона) больше его не
-# запускал. Сорвался по таймауту - set -e прерывает прогон, состояние не
-# сохраняется, и следующий запуск повторит. Нет timeout - зовем как раньше:
-# прогон целиком все равно ограничен TimeoutStartSec юнита.
-TS_LIMIT=""
-command -v timeout >/dev/null 2>&1 && TS_LIMIT="timeout 60"
 if [ "\$WANT_EXIT" = "true" ]; then
   \$TS_LIMIT tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node
 else
@@ -667,7 +784,7 @@ rm -f "\$TMP"
 # агента от ноды, которая просто дёргает свой URL и ничего не делает. Шлём хеш
 # применённого состояния — по нему видно и то, что нода отстала от задания.
 HASH=\$(sha256sum "$DIR/state" 2>/dev/null | cut -d' ' -f1)
-[ -n "\$HASH" ] && agent_curl -fsS --max-time 10 -X POST "\$API/applied?h=\$HASH&s=\$SCRIPT_V&r=\$AGENT_RELEASE" >/dev/null 2>&1 || true
+[ -n "\$HASH" ] && agent_curl -fsS --max-time 10 -X POST "\$API/applied?h=\$HASH&s=\$SCRIPT_V&r=\$AGENT_RELEASE&k=\$(can_cut)" >/dev/null 2>&1 || true
 EOF
 chmod 700 "$DIR/apply.sh.new"
 mv -f "$DIR/apply.sh.new" "$DIR/apply.sh"
@@ -702,8 +819,8 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now noderoost-agent.timer
-rm -f "$DIR/state"       # (пере)установка форсит свежее применение, даже если состояние то же
-"$DIR/apply.sh"          # применяем сразу, не дожидаясь таймера
+# Применяем сразу, не дожидаясь таймера, и заново, даже если состояние то же.
+"$DIR/apply.sh" force
 
 echo
 echo "NodeRoost: проверяю…"
@@ -789,6 +906,9 @@ echo "NodeRoost: агент снят, сертификат CA панели уб�
 echo "Сертификаты сервисов в /etc/noderoost/certs оставлены — они ещё работают, пока не истекут."
 """
 
+
+# С какого релиза агент обрывает соединения, на которые больше нет правил.
+SESSIONS_RELEASE = 18
 
 # Версия скрипта агента = хеш его текста. Меняем скрипт — меняется и она, и ноды
 # со старой версией обновляются сами (см. блок самообновления внутри apply.sh).

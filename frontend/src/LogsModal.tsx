@@ -32,6 +32,8 @@ const ACTIONS: Record<string, string> = {
   node_id_reused: 'id ноды занят другой машиной',
   acl_rules_set: 'Изменён доступ',
   acl_rule_expired: 'Срок доступа вышел',
+  session_cut: 'Обрыв соединения без доступа',
+  session_cut_failed: 'Соединение без доступа не оборвалось',
   policy_set: 'Изменена политика',
   dns_update: 'Изменён DNS',
   apikey_create: 'Создан API-ключ',

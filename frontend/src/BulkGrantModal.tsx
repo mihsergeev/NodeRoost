@@ -408,7 +408,7 @@ export function BulkGrantModal({
           )}
         </div>
 
-        <TermFields term={term} />
+        <TermFields term={term} dsts={hasTarget ? knownDsts : []} nodes={nodes} />
         {replaced > 0 && (
           <p className="muted small grant-note grant-warn">
             {t('Доступ на этот порт здесь уже выдан (пар: {n}) - срок у него станет новым.', { n: replaced })}

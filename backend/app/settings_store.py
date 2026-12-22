@@ -805,6 +805,7 @@ async def mark_agent_applied(
     state_hash: str,
     script: str = "",
     release: int = 0,
+    cuts: bool = False,
 ) -> None:
     """Отметка «агент ПРИМЕНИЛ состояние» + хеш применённого. По ней панель отличает
     работающего агента от ноды, которая только опрашивает URL, и видит отставание."""
@@ -817,6 +818,7 @@ async def mark_agent_applied(
             and cfg.get("last_applied")
             and cfg.get("script") == script
             and cfg.get("release") == release
+            and bool(cfg.get("cuts")) == cuts
         ):
             return  # ничего не изменилось — лишняя запись в БД ни к чему
         cfg["last_applied"] = datetime.now(timezone.utc).isoformat()
@@ -825,6 +827,7 @@ async def mark_agent_applied(
         # новых строк состояния (например сертификатов) он просто не понимает
         cfg["script"] = script
         cfg["release"] = release
+        cfg["cuts"] = cuts  # умеет ли ядро ноды обрывать соединения (sessions)
         # Заказ снимаем, только когда нода отчиталась НУЖНЫМ релизом. Снимать его
         # по любому отчёту было ошибкой: отчёт приходит и от ноды, которая
         # обновление ещё не делала, — заказ исчезал раньше, чем срабатывал.

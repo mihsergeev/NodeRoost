@@ -307,6 +307,8 @@ export type Node = {
   // id раньше принадлежал другой машине: настройки за ним - прежней, правки
   // ждут «Принять машину» (acceptNodes)
   reused?: boolean
+  // агент ноды обрывает соединения, на которые больше нет правил
+  cuts_sessions?: boolean
 }
 
 export function listNodes(): Promise<Node[]> {

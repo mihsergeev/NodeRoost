@@ -9,6 +9,7 @@ import hashlib
 import ipaddress
 import secrets
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -16,7 +17,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from app import agent, audit, ca, certs, noderefs, policy_apply, ratelimit, routing, settings_store
+from app import (
+    agent, audit, ca, certs, noderefs, policy_apply, ratelimit, routing, sessions, settings_store,
+)
 from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, NodeIdPath, PublicRateLimit, SessionDep
@@ -112,23 +115,31 @@ def _sendable_route(route: object) -> bool:
     return not routing.unsafe_route(route)
 
 
+def _alive(cfg: dict) -> bool:
+    try:
+        polled = datetime.fromisoformat(cfg.get("last_poll") or "")
+        return datetime.now(timezone.utc) - polled < timedelta(seconds=_ALIVE_S)
+    except (ValueError, TypeError):
+        return False
+
+
+def cuts_sessions(cfg: dict) -> bool:
+    """Оборвет ли агент ноды соединения, на которые больше нет правил (sessions)."""
+    return (
+        _alive(cfg)
+        and int(cfg.get("release") or 0) >= agent.SESSIONS_RELEASE
+        and bool(cfg.get("cuts"))
+    )
+
+
 def _out(cfg: dict, wanted_hash: str = "", *, secret: bool = False) -> AgentOut:
     """Состояние агента для интерфейса. Токен и команды с ним - только при
     secret=True: по токену нода получает свои маршруты и сертификаты, поэтому его
     выдают лишь ручки с подтверждением паролем (setup, reissue)."""
-    from datetime import datetime, timedelta, timezone
-
     token = cfg.get("token", "") if secret else ""
     url = _state_url(token)
     raw = cfg.get("last_poll")
-    alive = False
-    if raw:
-        try:
-            alive = datetime.now(timezone.utc) - datetime.fromisoformat(raw) < timedelta(
-                seconds=_ALIVE_S
-            )
-        except (ValueError, TypeError):
-            alive = False
+    alive = _alive(cfg)
     # «Агент есть» = он ПРИМЕНИЛ состояние, а не просто сходил за ним. Запрос по
     # токену может сделать кто угодно - хоть curl из диагностики, - и раньше
     # панель принимала это за работающего агента: показывала его на ноде, где его
@@ -163,8 +174,6 @@ def _out(cfg: dict, wanted_hash: str = "", *, secret: bool = False) -> AgentOut:
 
 
 def _now_iso() -> str:
-    from datetime import datetime, timezone
-
     return datetime.now(timezone.utc).isoformat()
 
 
@@ -547,7 +556,8 @@ async def agent_remove(token: AgentToken, request: Request, session: SessionDep)
 
 @public_router.post("/agent/{token}/applied")
 async def agent_applied(
-    token: AgentToken, h: str, request: Request, session: SessionDep, s: str = "", r: int = 0
+    token: AgentToken, h: str, request: Request, session: SessionDep, s: str = "", r: int = 0,
+    k: int = 0,
 ) -> Response:
     """Агент подтверждает, что ПРИМЕНИЛ состояние (h — sha256 применённого файла).
 
@@ -564,7 +574,7 @@ async def agent_applied(
         # тем, что вообще выпущено: иначе отчёт с заведомо большим числом снимал
         # заказ на обновление, и кнопка «обновить агента» переставала работать
         # незаметно для глаза.
-        session, token, (h or "")[:64], (s or "")[:16], max(0, min(r, agent.release()))
+        session, token, (h or "")[:64], (s or "")[:16], max(0, min(r, agent.release())), k == 1
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -613,6 +623,34 @@ async def agent_ca(token: AgentToken, request: Request, session: SessionDep) -> 
     return Response(content=pem, media_type="application/x-pem-file")
 
 
+async def _read_body(request: Request, limit: int, refusal: str) -> bytes:
+    raw = b""
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > limit:
+            raise HTTPException(413, refusal)
+    return raw
+
+
+@public_router.post("/agent/{token}/sessions")
+async def agent_sessions(token: AgentToken, request: Request, session: SessionDep) -> Response:
+    """Кто сейчас подключен к ноде; в ответ - номера строк, которые пора оборвать.
+
+    Список нигде не хранится: в журнал попадает только то, что обрываем. Ответ -
+    номера из присланного списка, поэтому захваченная панель может оборвать
+    соединения этой ноды, но не передать ей свои данные в команду.
+    """
+    node_id, _ = await _known(request, session, token)
+    settings = get_settings()
+    if not settings.headscale_api_key:
+        return Response(content="", media_type="text/plain")
+    raw = await _read_body(request, 256 * 1024, "слишком длинный список соединений")
+    numbers = await sessions.to_cut(
+        session, get_client(settings), settings, node_id, raw.decode("utf-8", "replace")
+    )
+    return Response(content="".join(f"{n}\n" for n in numbers), media_type="text/plain")
+
+
 async def _node_may_ask(
     session, token: str, name: str, *, check_gone: bool = True, request: Request | None = None
 ) -> str:
@@ -649,13 +687,7 @@ async def agent_csr(token: AgentToken, name: str, request: Request, session: Ses
     # Читаем с потолком: CSR — это пара килобайт, а тело запроса приходит с чужой
     # машины. Без предела нода (или тот, кто добрался до её токена) отправила бы
     # гигабайт и съела память панели одним запросом.
-    raw = b""
-    async for chunk in request.stream():
-        raw += chunk
-        if len(raw) > 16 * 1024:
-            raise HTTPException(
-                413, "CSR не может быть таким большим"
-            )
+    raw = await _read_body(request, 16 * 1024, "CSR не может быть таким большим")
     pem = raw.decode("utf-8", "replace")
     try:
         csr_der = x509.load_pem_x509_csr(pem.encode()).public_bytes(Encoding.DER)

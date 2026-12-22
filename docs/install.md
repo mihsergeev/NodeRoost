@@ -193,7 +193,8 @@ subnet or gateway mode mean a server) and can be set by hand on the node's card.
 **The agent.** Needed if you want the panel to drive what a node advertises:
 subnets, exit mode, routing directions. Its install command is on the node's
 card under "Agent". Without it the node still works — you just configure routes
-on the machine itself.
+on the machine itself. The agent also cuts connections to the server that no rule
+allows any more; without it an SSH session opened earlier can outlive the access.
 
 ---
 

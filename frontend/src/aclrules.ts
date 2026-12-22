@@ -1,6 +1,6 @@
 // Правка набора правил доступа и их сроков. Без React и JSX: этот файл грузят
 // node-тесты (tests/aclrules.test.mjs).
-import type { AclRule, AclSelector } from './api'
+import type { AclRule, AclSelector, Node } from './api'
 
 type Tr = (s: string, p?: Record<string, string | number>) => string
 
@@ -72,6 +72,33 @@ export function setRuleTerm(rules: AclRule[], rule: AclRule, term: RuleTerm): Ac
   const found = all.some((r) => pairKey(r.src, r.dst, r.ports) === key)
   if (!found) return [...all, { src: rule.src, dst: rule.dst, ports: rule.ports, ...term }]
   return all.map((r) => (pairKey(r.src, r.dst, r.ports) === key ? { ...r, ...term } : r))
+}
+
+// Где снятый доступ не оборвет уже открытое соединение: серверы без агента,
+// который это умеет, и адреса за нодой (соединение идет через нее насквозь).
+export function sessionsOutlive(
+  dsts: AclSelector[],
+  nodes: Node[],
+): { servers: string[]; cut: boolean; behind: boolean } {
+  const targets = nodes.filter(
+    (n) =>
+      n.kind === 'server' &&
+      dsts.some(
+        (d) =>
+          d.kind === 'servers' ||
+          d.kind === 'any' ||
+          (d.kind === 'node' && d.value === n.id) ||
+          (d.kind === 'tag' &&
+            n.tags.some((g) => g.replace(/^tag:/, '') === d.value.replace(/^tag:/, '').toLowerCase())) ||
+          (d.kind === 'cidr' && n.ip_addresses.includes(d.value)),
+      ),
+  )
+  const mesh = new Set(nodes.flatMap((n) => n.ip_addresses))
+  return {
+    servers: targets.filter((n) => !n.cuts_sessions).map((n) => n.name),
+    cut: targets.some((n) => n.cuts_sessions),
+    behind: dsts.some((d) => d.kind === 'cidr' && !mesh.has(d.value)),
+  }
 }
 
 // У скольких пар доступ на этот порт уже выдан с другим сроком: выдача его

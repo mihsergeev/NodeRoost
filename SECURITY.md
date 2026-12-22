@@ -45,8 +45,10 @@ version for new nodes and the backup schedule.
 
 **The agent installs nothing the panel could have written.** The agent applies a
 fixed set of commands to what the panel asks for — routes, exit node, certificate
-files — so a compromised panel can rearrange a node's networking, which is bad
-enough, but it cannot run code there. Updating the agent itself is the one thing
+files, open connections to cut — so a compromised panel can rearrange a node's
+networking, which is bad enough, but it cannot run code there. To cut a connection
+the panel only names a line in the list the agent itself has sent (the address and
+port of inbound connections from the network). Updating the agent itself is the one thing
 that would, and it is signed: an administrator asks for the update from the panel,
 and the node installs the new script only if it verifies against the public key
 baked in when a human first installed the agent, matches the sha256 in the signed

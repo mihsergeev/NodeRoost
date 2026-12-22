@@ -196,6 +196,18 @@ async def policy_inputs(
     )
 
 
+def generate(inp: PolicyInputs, settings: Settings, extra_tags: list[str] | None = None) -> str:
+    return aclgen.generate_policy(
+        inp.rules + inp.admin_rules + inp.route_rules,
+        inp.nodes,
+        settings.default_user,
+        inp.server_ips,
+        inp.device_ips,
+        inp.tags + list(extra_tags or []),
+        inp.exit_via,
+    )
+
+
 async def build_policy(
     session: AsyncSession,
     client: HeadscaleClient,
@@ -221,15 +233,7 @@ async def build_policy(
         inp = await policy_inputs(session, client, nodes, rules_override)
         if inp is None:
             return None
-        return aclgen.generate_policy(
-            inp.rules + inp.admin_rules + inp.route_rules,
-            inp.nodes,
-            settings.default_user,
-            inp.server_ips,
-            inp.device_ips,
-            inp.tags + list(extra_tags or []),
-            inp.exit_via,
-        )
+        return generate(inp, settings, extra_tags)
     except HeadscaleError as exc:
         # headscale недоступен - обычное дело при его рестарте, без трейсбека
         log.warning("Политика не собрана: %s", exc)

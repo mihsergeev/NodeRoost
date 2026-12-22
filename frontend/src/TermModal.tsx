@@ -43,7 +43,7 @@ export function TermModal({
             {t('Выдан {date}', { date: new Date(rule.created_at).toLocaleString(lang) })}
           </p>
         )}
-        <TermFields term={term} />
+        <TermFields term={term} dsts={[rule.dst]} nodes={nodes} />
         <div className="modal-actions">
           <button className="ghost" onClick={onClose}>
             {t('Отмена')}

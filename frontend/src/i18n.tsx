@@ -494,6 +494,15 @@ const EN: Record<string, string> = {
   'еще {n} ч': '{n} h left',
   'еще {n} дн.': '{n} d left',
   'Срок доступа вышел': 'Access term ended',
+  'Обрыв соединения без доступа': 'Connection without access cut',
+  'Соединение без доступа не оборвалось': 'Connection without access was not cut',
+  'Открытые соединения с программами на самом сервере агент оборвет примерно за минуту, с контейнерами - нет.':
+    'The agent cuts open connections to programs on the server itself in about a minute, but not to containers.',
+  'Новые подключения закроются везде, а уже открытые на этих серверах останутся: {names}. Чтобы они обрывались, поставьте или обновите там агента.':
+    'New connections will be closed everywhere, but the ones already open to these servers will stay: {names}. Install or update the agent there to have them cut.',
+  'и еще {n}': 'and {n} more',
+  'Уже открытые соединения с адресами за нодой не обрываются.':
+    'Connections already open to addresses behind a node are not cut.',
   // проверка доступа
   'Проверить доступ': 'Check access',
   'Откуда': 'From',

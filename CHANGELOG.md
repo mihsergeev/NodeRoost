@@ -5,6 +5,24 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.36.0] - 2026-12-22
+
+### Added
+
+- Access that has ended or was revoked now closes connections that are already open. Tailscale checks rules only when a connection starts, so an SSH session could outlive the access while the two nodes still saw each other through another rule. Once a minute the agent on the server tells the panel who is connected to it from the network, the panel answers which of these connections no rule allows, and the agent cuts them. Each cut is written to the log, and so is a connection that did not give in.
+- When you set a term, the window names the servers where open connections will stay because the agent is missing or old.
+
+### Fixed
+
+- Two runs of the agent on one node no longer overlap. Right after an installation the timer started a second run next to the first, and both changed the routes and the saved state at the same time.
+
+### Upgrade notes
+
+- Cutting needs agent release 18: the "Update the agent" button on the node's card, or the one for all nodes. Until then everything works as before.
+- After the agent update, connections that no rule allows any more are cut within a minute, including those that have been open since before the update.
+- The agent cuts connections to programs on the server itself. Connections to containers with a published port and to machines behind a node stay open until they are closed: Tailscale hides the client's address from them. The node needs `ss` (iproute2) and a kernel with `CONFIG_INET_DIAG_DESTROY`, which Debian and Ubuntu have.
+- The agent sends only the address and the port of a connection. The panel does not store the list.
+
 ## [0.35.0] - 2026-12-22
 
 ### Added
