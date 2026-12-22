@@ -48,7 +48,7 @@ from app import audit, settings_store
 log = logging.getLogger("noderoost.noderefs")
 
 # {"fp": {id: {"mkey": ..., "created": ...}},
-#  "gone": {id: {"since": iso, "seen": bool}}, "held": [ids],
+#  "gone": {id: {"since": iso, "seen": bool, "mass": true?}}, "held": [ids],
 #  "reused": {id: {"since": iso}}}
 IDENT_KEY = "node_ident"
 # Сколько нода должна не появляться в списке, прежде чем снять ссылки на нее.
@@ -342,6 +342,8 @@ async def prune(
             await settings_store.get_dns_records(session),
         )
         absent = refs - present.keys() - waiting
+        # Сколько нод осталось собой: машины на чужих id в счет не идут.
+        own = len(present) - len(stale)
         # id, занятый другой машиной, на который ничего не ссылается, снимать
         # нечего: достаточно обновить отпечаток.
         stale &= refs
@@ -350,12 +352,18 @@ async def prune(
 
         gone: dict[str, dict] = {}
         confirmed: list[str] = []
+        vanished: list[str] = []
         for nid in sorted(absent):
             since_ts, was_seen = _gone_mark(state["gone"].get(nid), nid in state["fp"])
             if since_ts is None or since_ts > now:
                 gone[nid] = {"since": now.isoformat(), "seen": nid in seen}
+                if nid in seen:
+                    vanished.append(nid)
                 continue
             gone[nid] = {"since": since_ts.isoformat(), "seen": was_seen}
+            mark = state["gone"].get(nid)
+            if isinstance(mark, dict) and mark.get("mass"):
+                gone[nid]["mass"] = True
             if now - since_ts >= GONE_GRACE:
                 confirmed.append(nid)
 
@@ -369,6 +377,12 @@ async def prune(
                 continue
             reused[nid] = {"since": since_ts.isoformat()}
 
+        # Массовость видна в момент пропажи: через GONE_GRACE половина машин уже
+        # могла вернуться под другими id, и остаток сошел бы за обычное удаление.
+        if len(vanished) > MASS_MIN and len(vanished) > own:
+            for nid in vanished:
+                gone[nid]["mass"] = True
+
         # Массовое событие - сбой или подмененная база headscale, а не удаление.
         # Ссылки на исчезнувших инертны (в политику они не попадают), решение -
         # за администратором. Считаются только недавно живые. Удержанное остается
@@ -377,9 +391,14 @@ async def prune(
         held = [nid for nid in confirmed if nid in prev_held]
         confirmed = [nid for nid in confirmed if nid not in prev_held]
         recent = [nid for nid in confirmed if gone[nid]["seen"]]
-        if len(recent) > MASS_MIN and len(recent) > len(present):
-            held += recent
-            confirmed = [nid for nid in confirmed if nid not in recent]
+        if not (len(recent) > MASS_MIN and len(recent) > own):
+            recent = [nid for nid in recent if gone[nid].get("mass")]
+        held += recent
+        confirmed = [nid for nid in confirmed if nid not in recent]
+        if reused:
+            # Есть непринятые машины на чужих id - базу headscale меняли. До
+            # решения администратора недавно живых не снимаем вовсе.
+            confirmed = [nid for nid in confirmed if not gone[nid]["seen"]]
         held = sorted(held)
         new_hold = bool(set(held) - prev_held)
 

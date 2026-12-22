@@ -507,7 +507,7 @@ async def test_failed_push_on_accept_restores_the_old_settings(api, net, monkeyp
             await settings_store.set_agent_all(s, agents)
             await s.commit()
         monkeypatch.setattr(api_nodes, "require_policy", real)
-        raise HeadscaleError("отказ", 502)
+        raise HeadscaleError("отказ", status_code=502)
 
     real = api_nodes.require_policy
     monkeypatch.setattr(api_nodes, "require_policy", poll_and_refuse)
@@ -756,7 +756,8 @@ async def test_first_upgrade_holds_nodes_that_just_disappeared(session):
 
 
 async def test_disappeared_refs_go_but_reused_ids_wait_for_a_decision(session):
-    """Исчезнувшие по времени снимаются, занятые другой машиной - нет."""
+    """Занятые другой машиной id снимает только принятие, исчезнувшие - время,
+    но не раньше, чем приняты все машины на чужих id."""
     gone = ["861", "862", "863"]
     taken = ["864", "865", "866"]
     await _save_fp(session, {nid: _hexkey(nid, "a") for nid in gone + taken + ["860"]})
@@ -766,9 +767,12 @@ async def test_disappeared_refs_go_but_reused_ids_wait_for_a_decision(session):
         _node(nid, f"100.64.8.{nid[-2:]}", mkey=_hexkey(nid, "b"), created=NEW) for nid in taken
     ]
     assert await noderefs.prune(session, nodes, now=T0) == []
-    assert await noderefs.prune(session, nodes, now=LATER) == gone
+    # пока есть непринятые машины, недавно живых не снимаем: базу могут вернуть
+    assert await noderefs.prune(session, nodes, now=LATER) == []
+    assert (await noderefs.accept(session, nodes, taken))[0] == taken
+    assert await noderefs.prune(session, nodes, now=LATER + timedelta(minutes=1)) == gone
     assert await _actions(session, "node_refs_held") == []
-    assert set(await settings_store.get_node_meta(session)) == set(taken)
+    assert await settings_store.get_node_meta(session) == {}
 
 
 async def test_nodes_returning_one_by_one_do_not_erase_the_network(session):
