@@ -12,14 +12,14 @@ project follows [semantic versioning](https://semver.org/).
 - Actions that widen access now need the current password, and the 2FA code when 2FA is on: adding or reconnecting a node, a new or changed access rule, the admin flag, a new role, turning a device into a server, exit gateways with their clients and forced exit, routing directions, newly approved routes and exit nodes. A stolen session token alone no longer lets anyone bring a machine into the network or widen access. Removing access does not ask.
 - One confirmation lasts five minutes in the tab that made it. It is kept in memory only, is tied to that session and ends with sign-out and with a password or 2FA change. Backups, API keys, password and 2FA changes still ask every time.
 - Turning 2FA on or off ends every other session of the account.
-- "Check addresses" accepts a routing domain that moved from a public to an internal address only after the password.
-- If headscale gives a node id to another machine (its database was recreated or restored from an old copy), that machine no longer gets the rules, admin flag, gateway and directions of the previous one.
+- "Check addresses" accepts a routing domain that moved from a public to an internal address only after the password, and always warns about it, even while a confirmation is active.
+- If headscale gives a node id to another machine (its database was recreated or restored from an old copy), the new machine no longer gets the rules, admin flag, gateway, directions, routes and names of the previous one. The panel marks such a node and refuses edits of its access until you accept the machine in its card ("Accept all" when there are several). Accepting removes the settings of the previous machine and revokes the routes the panel approved for it.
 - In-network names and the MagicDNS base domain can no longer take over a public suffix such as `co.uk` or a reverse zone. Names saved earlier stay in the list without a DNS route, and the DNS page points them out.
 - Agent 17: with a forced exit node, a node keeps answering on its public IPv6 address. Before, only IPv4 replies stayed out of the tunnel. Update the agents from the node card.
 
 ### Fixed
 
-- Rules, notes, directions, agent settings and names of a node deleted directly in headscale are removed after five minutes, with an audit entry. If most of the network disappears at once, nothing is removed and the audit log says so.
+- Rules, notes, directions, agent settings and names of a node deleted directly in headscale are removed after five minutes, with an audit entry. If many live nodes disappear at once, nothing is removed and the audit log says so.
 - Rules for a node, "all servers", admin access and exit through allowed gateways also cover the node's IPv6 address inside the network. Before, on installations with an IPv6 prefix, they worked over IPv4 only.
 - A slow headscale no longer stalls agent polls and other edits: the panel saves the change first and pushes it afterwards. If headscale refuses, does not answer or the request is cancelled, the panel puts the change back.
 
