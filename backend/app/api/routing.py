@@ -8,15 +8,16 @@
 import logging
 
 from anyio import CancelScope
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from app import aclgen, audit, policy_apply, routing, settings_store
+from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.hs_client import HeadscaleError, get_client
 from app.hs_util import hs_call, require_hs
 from app.nodekind import effective_kind
-from app.schemas import DirectionIn, DirectionOut, DirectionsOut
+from app.schemas import DirectionIn, DirectionOut, DirectionsOut, StepUpFields
 
 router = APIRouter(prefix="/routing", tags=["routing"])
 log = logging.getLogger("noderoost.routing")
@@ -111,7 +112,7 @@ async def list_directions(_: CurrentUser, session: SessionDep) -> DirectionsOut:
 
 @router.post("", response_model=DirectionOut)
 async def create_direction(
-    body: DirectionIn, user: CurrentUser, session: SessionDep
+    body: DirectionIn, request: Request, user: CurrentUser, session: SessionDep
 ) -> DirectionOut:
     # Ноду-выход из источников выкидываем молча: при групповом выборе она почти
     # всегда там окажется, и падать из-за этого было бы вредно. Ошибка нужна лишь
@@ -174,6 +175,10 @@ async def create_direction(
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
+    # Направление - это правило доступа «источники -> адреса» и маршрут к ним,
+    # то есть расширение доступа, как новое правило в «Доступах». Спрашиваем
+    # после проверки ввода и до замка: bcrypt не должен держать чужие правки.
+    await confirm_step_up(session, request, user, body.password, body.otp)
     async with policy_apply.write_lock():
         nodes = await hs_call(client.get_nodes())
         via_node = next((n for n in nodes if str(n.get("id")) == body.via), None)
@@ -219,17 +224,32 @@ async def delete_direction(
 
 
 @router.post("/refresh", response_model=DirectionsOut)
-async def refresh_directions(user: CurrentUser, session: SessionDep) -> DirectionsOut:
+async def refresh_directions(
+    request: Request, user: CurrentUser, session: SessionDep, body: StepUpFields | None = None,
+) -> DirectionsOut:
     """Перерезолвить адреса всех направлений прямо сейчас (не дожидаясь фонового
-    цикла) — на случай «сайт переехал, а я хочу починить сразу»."""
-    changed = await routing.refresh(session, force=True)
-    settings = get_settings()
-    if changed and settings.headscale_api_key:
-        client = get_client(settings)
-        async with policy_apply.write_lock():
-            await hs_call(policy_apply.require_policy(session, client, settings))
-            await _sync_approvals(session, client, settings)
-    await audit.record(
-        session, user.username, "direction_refresh", "", f"обновлено: {len(changed)}"
-    )
+    цикла) — на случай «сайт переехал, а я хочу починить сразу».
+
+    Домен с публичными адресами, указавший на внутренний, открывает источникам
+    хосты в сети ноды-выхода. Фоновый цикл такую смену не принимает, а здесь она
+    требует подтверждения; остальные направления обновляются и без него."""
+
+    async def op(confirmed: bool) -> None:
+        held: list[str] = []
+        changed = await routing.refresh(
+            session, force=True, accept_private=confirmed, held=held
+        )
+        settings = get_settings()
+        if changed and settings.headscale_api_key:
+            client = get_client(settings)
+            async with policy_apply.write_lock():
+                await hs_call(policy_apply.require_policy(session, client, settings))
+                await _sync_approvals(session, client, settings)
+        await audit.record(
+            session, user.username, "direction_refresh", "", f"обновлено: {len(changed)}"
+        )
+        if held and not confirmed:
+            raise StepUpNeeded
+
+    await with_step_up(session, request, user, body or StepUpFields(), op)
     return await list_directions(user, session)

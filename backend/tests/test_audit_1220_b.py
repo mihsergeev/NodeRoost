@@ -278,6 +278,7 @@ async def _role_env(client, monkeypatch):
     return hs, await _login(client)
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_role_targeted_by_rules_cannot_land_on_a_device(client, monkeypatch):
     """Регрессия: роль-цель правила, выданная устройству (или сервер с ролью,
     переведенный в устройства), выпадала из целей, и правила «-> tag:web»

@@ -824,6 +824,24 @@ const EN: Record<string, string> = {
   'Админ-устройство': 'Admin device',
   'Флаг открывает устройству все серверы сети на всех портах. Подтвердите паролем.':
     'The flag opens every server in the network on every port to this device. Confirm with your password.',
+  'Подтверждение паролем': 'Confirmed with password',
+  'Расширение доступа': 'More access',
+  'Изменение открывает ноде или через нее новый доступ в сети. Подтвердите паролем.':
+    'The change gives the node, or others through it, new access in the network. Confirm with your password.',
+  'Тип ноды': 'Node type',
+  'Нода подключилась. Тип открывает ей или к ней доступ в сети. Подтвердите паролем.':
+    'The node has connected. Its type gives it, or others to it, access in the network. Confirm with your password.',
+  'Тип ноды не сохранен: задайте его в карточке ноды.':
+    'The node type was not saved: set it in the node card.',
+  'Маршрут или Exit-node открывает доступ через эту ноду. Подтвердите паролем.':
+    'A route or an exit node gives access through this node. Confirm with your password.',
+  'Новое направление': 'New direction',
+  'Направление открывает источникам доступ к этому адресу. Подтвердите паролем.':
+    'The direction gives its sources access to this address. Confirm with your password.',
+  'Внутренний адрес': 'Internal address',
+  'Домен направления стал указывать на внутренний адрес: источники получат доступ в сеть ноды-выхода. Подтвердите паролем.':
+    'The domain of a direction now points to an internal address: its sources will reach the network of the exit node. Confirm with your password.',
+  'Принять адрес': 'Accept the address',
   'Новый пароль (мин. 8 символов)': 'New password (min. 8 characters)',
   'Повторите новый пароль': 'Repeat new password',
   'Пароль изменён. Все прежние сессии завершены.':

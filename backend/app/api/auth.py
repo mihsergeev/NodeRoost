@@ -1,8 +1,12 @@
 import asyncio
+import hmac
 import time
+from collections.abc import Awaitable, Callable
+from typing import TypeVar
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi.security.utils import get_authorization_scheme_param
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,9 +16,12 @@ from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.models import User
 from app.schemas import (
+    ElevationOut,
     LoginOptionsOut,
     LoginRequest,
     PasswordChangeRequest,
+    StepUpFields,
+    StepUpIn,
     TokenResponse,
     TwoFASetupOut,
     TwoFASetupRequest,
@@ -25,7 +32,15 @@ from app.schemas import (
     TwoFAVerifyRequest,
     UserOut,
 )
-from app.security import create_access_token, hash_password, verify_password
+from app.security import (
+    ELEVATION_TTL_SECONDS,
+    create_access_token,
+    create_elevation_token,
+    decode_elevation_token,
+    hash_password,
+    session_fingerprint,
+    verify_password,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -134,18 +149,79 @@ async def require_step_up(
     await session.commit()
 
 
+# Подтверждение на несколько минут (POST /auth/step-up). Отдельный заголовок, а не
+# кука: чужая страница его не отправит, и сам собой к запросу он не прикладывается.
+ELEVATION_HEADER = "X-Noderoost-Elevation"
+
+
+def _session_token(request: Request) -> str:
+    return get_authorization_scheme_param(request.headers.get("authorization"))[1]
+
+
+def _elevated(request: Request | None, user: User) -> bool:
+    """Есть ли у запроса действующее подтверждение этой же сессии.
+
+    Версия токенов растет при смене пароля, 2FA и выходе, поэтому подтверждение
+    умирает вместе с сессией, а отпечаток не дает приложить его к чужой.
+    """
+    token = request.headers.get(ELEVATION_HEADER, "") if request is not None else ""
+    if not token:
+        return False
+    payload = decode_elevation_token(token, get_settings().jwt_secret)
+    return (
+        payload is not None
+        and payload["sub"] == user.username
+        and payload.get("ver") == user.token_version
+        and hmac.compare_digest(
+            str(payload.get("sid")), session_fingerprint(_session_token(request))
+        )
+    )
+
+
 async def confirm_step_up(
     session: AsyncSession, request: Request, user: User, password: str | None, otp: str | None,
 ) -> None:
-    """Подтверждение для операций, где поле пароля в запросе необязательное.
+    """Подтверждение для операций, которые расширяют доступ в сети.
 
-    Так устроены подключение ноды и правка доступов: тело запроса то же, что и
-    раньше, а без пароля сервер отвечает 400 «stepup_required». По этому маркеру
-    интерфейс открывает окно подтверждения и повторяет запрос уже с паролем.
+    Годится либо подтверждение на 5 минут в заголовке (так делает интерфейс: одно
+    окно пароля на несколько запросов, хотя код 2FA одноразовый), либо пароль и код
+    в теле запроса. Без них ответ 400 «stepup_required»: по этому маркеру интерфейс
+    открывает окно подтверждения и повторяет запрос.
+
+    Архив бэкапа, API-ключ, смена пароля и 2FA зовут require_step_up и
+    _require_password напрямую: заголовок для них не годится.
     """
+    if _elevated(request, user):
+        return
     if not password:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "stepup_required")
     await require_step_up(session, request, user, password, otp)
+
+
+class StepUpNeeded(Exception):
+    """Операция расширяет доступ, а подтверждения у запроса еще не проверяли."""
+
+
+_T = TypeVar("_T")
+
+
+async def with_step_up(
+    session: AsyncSession, request: Request, user: User, creds: StepUpFields,
+    op: Callable[[bool], Awaitable[_T]],
+) -> _T:
+    """Выполнить op, спросив подтверждение, только если она расширяет доступ.
+
+    op(confirmed) берет замок политики, решает по свежему состоянию и, если доступ
+    расширяется, а confirmed=False, бросает StepUpNeeded до первой записи. Пароль
+    проверяется уже после выхода из-под замков (bcrypt не держит чужие правки), и
+    op выполняется заново: решение снова принимается по свежему состоянию.
+    """
+    try:
+        return await op(False)
+    except StepUpNeeded:
+        pass
+    await confirm_step_up(session, request, user, creds.password, creds.otp)
+    return await op(True)
 
 
 async def notify_sensitive(session: AsyncSession, request: Request, text: str) -> None:
@@ -398,6 +474,23 @@ async def login(
         "без кода, устройство запомнено" if trusted else "",
     )
     return TokenResponse(access_token=token)
+
+
+@router.post("/step-up", response_model=ElevationOut)
+async def step_up(
+    body: StepUpIn, request: Request, user: CurrentUser, session: SessionDep
+) -> ElevationOut:
+    """Пароль (и код 2FA) в обмен на подтверждение операций на 5 минут.
+
+    Проверка та же, что у бэкапа и API-ключа: те же счетчики попыток и то же
+    списание одноразового кода. Продлить подтверждение им самим нельзя.
+    """
+    await require_step_up(session, request, user, body.password, body.otp)
+    token = create_elevation_token(
+        user.username, get_settings().jwt_secret, user.token_version, _session_token(request),
+    )
+    await audit.record(session, user.username, "stepup_ok", _client_key(request))
+    return ElevationOut(elevation_token=token, expires_in=ELEVATION_TTL_SECONDS)
 
 
 @router.post("/password", response_model=TokenResponse)

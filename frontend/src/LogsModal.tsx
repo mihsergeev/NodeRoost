@@ -43,6 +43,7 @@ const ACTIONS: Record<string, string> = {
   login_fail: 'Неверный пароль',
   login_2fa_fail: 'Неверный код 2FA',
   login_lockout: 'Вход заблокирован после неудач',
+  stepup_ok: 'Подтверждение паролем',
   stepup_lockout: 'Подтверждение заблокировано после неудач',
   branding_update: 'Изменено название',
   logout: 'Выход',

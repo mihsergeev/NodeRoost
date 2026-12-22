@@ -20,6 +20,24 @@ directory; keep them somewhere you would keep a private key. `ops/backup-offsite
 ships them into a restic repository, which is encrypted — mail attachments, object
 storage without encryption and ticket systems are not.
 
+**A session token alone does not widen access.** Anything that opens new access in
+the network needs the current password, and the 2FA code when 2FA is on: connecting or
+reconnecting a node, a new or changed access rule, a routing direction, a new role on
+a node, the admin flag, turning a device into a server, an exit gateway, its clients
+and a forced exit, and a new route or exit node. Removing access and neutral edits
+(description, group, name) are not asked about. One confirmation lasts 5 minutes and
+covers all of these; it belongs to the session it was given in, lives only in the
+memory of that browser tab, and ends with a logout or a change of the password or 2FA.
+Downloading a backup, creating an API key and changing the password or 2FA ask every
+time, whatever was confirmed before. Scripts can send `password` and `otp` in the
+request body instead; without either the API answers `400 stepup_required`.
+
+This protects against a stolen or leaked session token. It does not protect against
+code running inside the panel's page (XSS, a malicious browser extension) or a
+hijacked browser: those can use a confirmation you have just given, or read the
+password as you type it. Nor does it cover everything a session can do: it can still
+remove access, delete nodes and change DNS, names inside the network and alerts.
+
 **The agent installs nothing the panel could have written.** The agent applies a
 fixed set of commands to what the panel asks for — routes, exit node, certificate
 files — so a compromised panel can rearrange a node's networking, which is bad

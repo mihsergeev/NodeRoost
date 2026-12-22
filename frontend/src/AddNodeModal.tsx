@@ -48,6 +48,22 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
   const [cmdCopied, setCmdCopied] = useState(false)
   const enrolled = useEffectEvent(onEnrolled)
   const unauthorized = useEffectEvent(onUnauthorized)
+  // Тип «Сервер» открывает ноду всем, у кого есть доступ к серверам. Обычно
+  // хватает подтверждения, данного при выдаче скрипта; если машину подключили
+  // позже, пароль спросят снова.
+  const saveKind = useEffectEvent((id: string) =>
+    stepUp.run(
+      {
+        title: t('Тип ноды'),
+        hint: t('Нода подключилась. Тип открывает ей или к ней доступ в сети. Подтвердите паролем.'),
+        action: t('Сохранить'),
+      },
+      () => setNodeMeta(id, { kind }),
+    ),
+  )
+  const kindNotSaved = useEffectEvent(() =>
+    setError(t('Тип ноды не сохранен: задайте его в карточке ноды.')),
+  )
   // поллинг статуса подключения ноды
   useEffect(() => {
     if (!result) return
@@ -69,10 +85,12 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
           // Записываем только тип и ждём ответа до обновления списка. При
           // повторном подключении описание, группа и подгруппа сохраняются.
           try {
-            await setNodeMeta(s.node.id, { kind })
+            await saveKind(s.node.id)
           } catch (err) {
             if (err instanceof ApiError && err.status === 401) throw err
-            if (active() && err instanceof Error) setError(err.message)
+            if (err instanceof StepUpCancelled) {
+              if (active()) kindNotSaved()
+            } else if (active() && err instanceof Error) setError(err.message)
           }
         }
         if (!active()) return
@@ -113,13 +131,13 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
       // Ключ подключения - это новая машина в сети: сервер выдает его только
       // после пароля (и кода 2FA). Отмена окна - ничего не создано.
       setResult(
-        await stepUp.ask(
+        await stepUp.run(
           {
             title: t('Подключение ноды'),
             hint: t('Скрипт содержит ключ, которым любая машина подключится к сети. Подтвердите паролем.'),
             action: t('Получить скрипт'),
           },
-          (s) => enrollNode(name, os, s),
+          () => enrollNode(name, os),
         ),
       )
     } catch (err) {

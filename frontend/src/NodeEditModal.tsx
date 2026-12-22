@@ -161,9 +161,6 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
     setError(null)
     let changed = false
     try {
-      // Мета идет первой: выдача флага «админ» спрашивает пароль, и отмена
-      // окна подтверждения должна оставить ноду нетронутой целиком, а не
-      // переименованной наполовину.
       const before = applied.current
       const effAdmin = kind === 'device' && admin
       const effGateway = kind === 'server' && exitGateway
@@ -189,21 +186,41 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       if (description.trim() !== (before.description ?? '').trim()) patch.description = description.trim()
       if (group.trim() !== (before.group ?? '').trim()) patch.group = group.trim()
       if (subgroup.trim() !== (before.subgroup ?? '').trim()) patch.subgroup = subgroup.trim()
+      // Роль, набранная в поле и НЕ подтверждённая кнопкой «+ роль», всё равно
+      // сохраняется: человек напечатал её и нажал «Сохранить» — это и есть
+      // намерение. Заставлять нажимать лишнюю кнопку, а иначе молча терять ввод,
+      // — верный способ потерять работу пользователя.
+      const pending = bare(newRole.trim())
+      const effRoles = pending ? new Set(roles).add(pending) : roles
+      const newTags = [...effRoles].map((r) => `tag:${r}`)
+      const oldClients = appliedClients.current.split(',')
+      // Окно сохраняется несколькими запросами. Если хоть один расширяет доступ,
+      // пароль спрашиваем до первого: отмена оставляет ноду нетронутой целиком.
+      // Последнее слово за сервером - непредвиденный отказ спросит пароль в run.
+      const texts = patch.admin
+        ? {
+            title: t('Админ-устройство'),
+            hint: t('Флаг открывает устройству все серверы сети на всех портах. Подтвердите паролем.'),
+            action: t('Сохранить'),
+          }
+        : {
+            title: t('Расширение доступа'),
+            hint: t('Изменение открывает ноде или через нее новый доступ в сети. Подтвердите паролем.'),
+            action: t('Сохранить'),
+          }
+      if (
+        patch.admin ||
+        patch.kind === 'server' ||
+        patch.exit_gateway ||
+        patch.force_exit ||
+        patch.exit_via?.some((id) => !before.exit_via.includes(id)) ||
+        (effGateway && [...exitClients].some((id) => !oldClients.includes(id))) ||
+        newTags.some((tag) => !before.forced_tags.includes(tag.toLowerCase()))
+      ) {
+        await stepUp.ensure(texts)
+      }
       if (Object.keys(patch).length > 0) {
-        if (patch.admin === true) {
-          // Админ-устройство получает доступ ко всем серверам: сервер выдает
-          // флаг только после пароля (и кода 2FA).
-          await stepUp.ask(
-            {
-              title: t('Админ-устройство'),
-              hint: t('Флаг открывает устройству все серверы сети на всех портах. Подтвердите паролем.'),
-              action: t('Сохранить'),
-            },
-            (s) => setNodeMeta(node.id, patch, s),
-          )
-        } else {
-          await setNodeMeta(node.id, patch)
-        }
+        await stepUp.run(texts, () => setNodeMeta(node.id, patch))
         applied.current = { ...before, ...patch }
         changed = true
       }
@@ -220,30 +237,23 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       if (effGateway) {
         const nowClients = [...exitClients].sort()
         if (nowClients.join(',') !== appliedClients.current) {
-          await setExitClients(node.id, nowClients)
+          await stepUp.run(texts, () => setExitClients(node.id, nowClients))
           appliedClients.current = nowClients.join(',')
           changed = true
         }
       }
-      // Роль, набранная в поле и НЕ подтверждённая кнопкой «+ роль», всё равно
-      // сохраняется: человек напечатал её и нажал «Сохранить» — это и есть
-      // намерение. Заставлять нажимать лишнюю кнопку, а иначе молча терять ввод,
-      // — верный способ потерять работу пользователя.
-      const pending = bare(newRole.trim())
-      const effRoles = pending ? new Set(roles).add(pending) : roles
-      const newTags = [...effRoles].map((r) => `tag:${r}`)
       const oldTags = [...applied.current.forced_tags].sort().join(',')
       if (newTags.slice().sort().join(',') !== oldTags) {
-        await setNodeTags(node.id, newTags)
+        await stepUp.run(texts, () => setNodeTags(node.id, newTags))
       }
       onSaved()
     } catch (err) {
+      if (changed) setPartial(true)
       if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
         return
       }
-      if (changed) setPartial(true)
       setError(err instanceof Error ? err.message : t('Ошибка'))
     } finally {
       setBusy(false)

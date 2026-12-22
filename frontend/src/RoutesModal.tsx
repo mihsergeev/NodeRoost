@@ -13,6 +13,7 @@ import { canonCidr } from './cidr'
 import { useI18n } from './i18n'
 import { useHostResolution } from './useHostResolution'
 import { useModalDismiss } from './useModalDismiss'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 
 type Props = {
   node: Node
@@ -32,6 +33,14 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
   const titleId = useId()
   const { close, resolve } = useHostResolution(onClose)
   const dismiss = useModalDismiss(close)
+  // Новый маршрут или Exit-node открывают доступ через ноду: сервер принимает
+  // их только после пароля (и кода 2FA). Снятие проходит сразу.
+  const stepUp = useStepUp(onUnauthorized)
+  const stepUpTexts = {
+    title: t('Маршруты ноды'),
+    hint: t('Маршрут или Exit-node открывает доступ через эту ноду. Подтвердите паролем.'),
+    action: t('Сохранить'),
+  }
 
   const [agent, setAgentCfg] = useState<AgentCfg | null>(null)
   const [dest, setDest] = useState('')
@@ -85,6 +94,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
   }, [load])
 
   function handle(err: unknown) {
+    if (err instanceof StepUpCancelled) return
     if (err instanceof ApiError && err.status === 401) onUnauthorized()
     else setError(err instanceof Error ? err.message : t('Ошибка'))
   }
@@ -94,8 +104,9 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
     setBusy(true)
     setError(null)
     try {
+      const saved = await stepUp.run(stepUpTexts, () => setAgent(node.id, routes, exitNode))
       loadSeq.current += 1  // ответ на сохранение свежее любого поллинга
-      setAgentCfg(await setAgent(node.id, routes, exitNode))
+      setAgentCfg(saved)
       // Окно не закрываем: раньше оно закрывалось после каждого маршрута
       // и переключения Exit-node, и для второго маршрута открывали его заново.
       onChanged()
@@ -171,7 +182,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
     try {
       const approved = [...checked]
       if (node.is_exit_node) approved.push(...EXIT.filter((e) => node.available_routes.includes(e)))
-      await setNodeRoutes(node.id, approved)
+      await stepUp.run(stepUpTexts, () => setNodeRoutes(node.id, approved))
       onSaved()
     } catch (err) {
       handle(err)
@@ -209,6 +220,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
   }
 
   return (
+    <>
     <div className="modal-backdrop" onClick={dismiss}>
       <div
         className="card modal"
@@ -392,5 +404,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
         </div>
       </div>
     </div>
+    {stepUp.modal}
+    </>
   )
 }

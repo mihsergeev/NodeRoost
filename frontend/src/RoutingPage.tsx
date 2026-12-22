@@ -12,6 +12,7 @@ import {
 } from './api'
 import { useI18n } from './i18n'
 import { portLabel } from './aclui'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 
 type Props = { onUnauthorized: () => void }
 
@@ -27,6 +28,9 @@ const SRC_SHOWN = 3
 
 export function RoutingPage({ onUnauthorized }: Props) {
   const { t } = useI18n()
+  // Направление открывает источникам доступ: сервер принимает его только после
+  // пароля (и кода 2FA). Удаление проходит сразу.
+  const stepUp = useStepUp(onUnauthorized)
   const [dirs, setDirs] = useState<Direction[]>([])
   const [nodes, setNodes] = useState<Node[]>([])
   const [loading, setLoading] = useState(true)
@@ -176,11 +180,19 @@ export function RoutingPage({ onUnauthorized }: Props) {
     setBusy(true)
     setError(null)
     try {
-      await addDirection(srcKind, src, dst.trim(), via, ports === 'custom' ? customPort.trim() : ports)
+      await stepUp.run(
+        {
+          title: t('Новое направление'),
+          hint: t('Направление открывает источникам доступ к этому адресу. Подтвердите паролем.'),
+          action: t('Направить'),
+        },
+        () => addDirection(srcKind, src, dst.trim(), via, ports === 'custom' ? customPort.trim() : ports),
+      )
       setDst('')
       await load()
     } catch (err) {
-      handle(err)
+      // отмена окна пароля - ввод остается на месте
+      if (!(err instanceof StepUpCancelled)) handle(err)
     } finally {
       setBusy(false)
     }
@@ -228,21 +240,31 @@ export function RoutingPage({ onUnauthorized }: Props) {
   async function recheck() {
     setBusy(true)
     setError(null)
-    // Новое поколение: ответ опроса, стартовавшего до проверки, иначе пришел бы
-    // позже и вернул на экран старые статусы.
-    const seq = ++loadSeq.current
     try {
-      const r = await refreshDirections()
-      if (seq !== loadSeq.current) return
+      // Пароль нужен, только если домен стал указывать на внутренний адрес.
+      const r = await stepUp.run(
+        {
+          title: t('Внутренний адрес'),
+          hint: t('Домен направления стал указывать на внутренний адрес: источники получат доступ в сеть ноды-выхода. Подтвердите паролем.'),
+          action: t('Принять адрес'),
+        },
+        refreshDirections,
+      )
+      // Новое поколение: ответ опроса, стартовавшего до проверки, иначе пришел
+      // бы позже и вернул на экран старые статусы.
+      loadSeq.current += 1
       setDirs(r.directions)
     } catch (err) {
-      handle(err)
+      // без подтверждения остальные адреса все равно обновились
+      if (err instanceof StepUpCancelled) await load()
+      else handle(err)
     } finally {
       setBusy(false)
     }
   }
 
   return (
+    <>
     <section className="card">
       <div className="clients-head">
         <h3>{t('Маршрутизация')}</h3>
@@ -516,5 +538,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
       </p>
       <pre className="enroll-script cmd-oneline">sudo tailscale set --accept-routes</pre>
     </section>
+    {stepUp.modal}
+    </>
   )
 }

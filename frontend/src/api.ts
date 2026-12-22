@@ -8,7 +8,14 @@ export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)
 }
 
+// Подтверждение паролем (и кодом 2FA) на 5 минут для операций, которые расширяют
+// доступ. Живет только в памяти вкладки: ни в хранилище, ни в куки, ни в адрес не
+// попадает, а смена сессии его стирает.
+const ELEVATION_HEADER = 'X-Noderoost-Elevation'
+let elevation: { token: string; session: string | null; until: number } | null = null
+
 export function setToken(token: string | null) {
+  elevation = null
   if (token) {
     localStorage.setItem(TOKEN_KEY, token)
   } else {
@@ -174,16 +181,37 @@ export async function changePassword(
   )
 }
 
-// Повторное подтверждение для операций, которые выпускают машину в сеть или
-// расширяют доступ: текущий пароль и, при включенной 2FA, код. Без него сервер
-// отвечает 400 «stepup_required» (см. useStepUp в StepUpModal.tsx).
-export type StepUp = { password: string; otp?: string }
+// Обменять пароль и код на подтверждение. Дальше его шлют запросы через elevated().
+export async function elevate(password: string, otp?: string, signal?: AbortSignal): Promise<void> {
+  const session = getToken()
+  const reply = await api<{ elevation_token: string; expires_in: number }>('/api/auth/step-up', {
+    method: 'POST',
+    body: JSON.stringify(otp ? { password, otp } : { password }),
+    signal,
+  })
+  checkSession(session)
+  elevation = { token: reply.elevation_token, session, until: Date.now() + reply.expires_in * 1000 }
+}
 
-function withStepUp<T extends object>(body: T, stepUp?: StepUp): T | (T & StepUp) {
-  if (!stepUp) return body
-  return stepUp.otp
-    ? { ...body, password: stepUp.password, otp: stepUp.otp }
-    : { ...body, password: stepUp.password }
+// Действует ли подтверждение и проживет ли еще leftMs.
+export function isElevated(leftMs = 0): boolean {
+  return !!elevation && elevation.session === getToken() && elevation.until - leftMs > Date.now()
+}
+
+// Запрос, который выпускает машину в сеть или может расширить доступ. Без
+// действующего подтверждения сервер отвечает на расширение 400 «stepup_required»,
+// и окно пароля открывает useStepUp (StepUpModal.tsx). Остальные запросы
+// заголовок не получают.
+async function elevated<T>(path: string, options: RequestInit): Promise<T> {
+  if (!elevation || !isElevated()) return api<T>(path, options)
+  const used = elevation
+  try {
+    return await api<T>(path, { ...options, headers: { [ELEVATION_HEADER]: used.token } })
+  } catch (err) {
+    // сервер его больше не принимает - забываем, чтобы окно спросило заново
+    if (err instanceof ApiError && err.message === 'stepup_required' && elevation === used) elevation = null
+    throw err
+  }
 }
 
 export type PanelConfig = {
@@ -267,13 +295,12 @@ export function renameNode(id: string, name: string): Promise<Node> {
 }
 
 export function setNodeTags(id: string, tags: string[]): Promise<Node> {
-  return api<Node>(`/api/nodes/${id}/tags`, {
+  return elevated<Node>(`/api/nodes/${id}/tags`, {
     method: 'POST',
     body: JSON.stringify({ tags }),
   })
 }
 
-// Выдача флага «админ» требует подтверждения (stepUp), прочие поля - нет.
 export function setNodeMeta(
   id: string,
   meta: {
@@ -288,18 +315,17 @@ export function setNodeMeta(
     group?: string
     subgroup?: string
   },
-  stepUp?: StepUp,
 ): Promise<Node> {
-  return api<Node>(`/api/nodes/${id}/meta`, {
+  return elevated<Node>(`/api/nodes/${id}/meta`, {
     method: 'POST',
-    body: JSON.stringify(withStepUp(meta, stepUp)),
+    body: JSON.stringify(meta),
   })
 }
 
 // серверная сторона выбора выхода: каким устройствам разрешён выход через этот
 // шлюз (обратная проекция device.exit_via — та же связь, редактируется с двух сторон)
 export function setExitClients(id: string, devices: string[]): Promise<Node> {
-  return api<Node>(`/api/nodes/${id}/exit-clients`, {
+  return elevated<Node>(`/api/nodes/${id}/exit-clients`, {
     method: 'POST',
     body: JSON.stringify({ devices }),
   })
@@ -310,7 +336,7 @@ export function expireNode(id: string): Promise<Node> {
 }
 
 export function setNodeRoutes(id: string, routes: string[]): Promise<Node> {
-  return api<Node>(`/api/nodes/${id}/routes`, {
+  return elevated<Node>(`/api/nodes/${id}/routes`, {
     method: 'POST',
     body: JSON.stringify({ routes }),
   })
@@ -347,11 +373,10 @@ export function getPolicyRules(): Promise<AclRules> {
   return api<AclRules>('/api/policy/rules')
 }
 
-// Новое или измененное правило требует подтверждения (stepUp), удаление - нет.
-export function putPolicyRules(rules: AclRule[], revision: string, stepUp?: StepUp): Promise<AclRules> {
-  return api<AclRules>('/api/policy/rules', {
+export function putPolicyRules(rules: AclRule[], revision: string): Promise<AclRules> {
+  return elevated<AclRules>('/api/policy/rules', {
     method: 'PUT',
-    body: JSON.stringify(withStepUp({ rules, revision }, stepUp)),
+    body: JSON.stringify({ rules, revision }),
   })
 }
 
@@ -403,7 +428,7 @@ export function setAgent(
   routes: string[],
   exit_node: boolean,
 ): Promise<AgentCfg> {
-  return api<AgentCfg>(`/api/agent/${nodeId}`, {
+  return elevated<AgentCfg>(`/api/agent/${nodeId}`, {
     method: 'PUT',
     body: JSON.stringify({ routes, exit_node }),
   })
@@ -439,7 +464,7 @@ export function addDirection(
   via: string,
   ports: string,
 ): Promise<Direction> {
-  return api<Direction>('/api/routing', {
+  return elevated<Direction>('/api/routing', {
     method: 'POST',
     body: JSON.stringify({ src_kind, src, dst, via, ports }),
   })
@@ -451,7 +476,7 @@ export function delDirection(id: string): Promise<void> {
 
 // Перерезолвить адреса прямо сейчас — если сайт переехал и чинить надо сразу.
 export function refreshDirections(): Promise<{ directions: Direction[] }> {
-  return api<{ directions: Direction[] }>('/api/routing/refresh', { method: 'POST' })
+  return elevated<{ directions: Direction[] }>('/api/routing/refresh', { method: 'POST' })
 }
 
 export type ResolvedHost = { host: string; ips: string[]; note: string }
@@ -828,10 +853,10 @@ export type EnrollStatus = {
   reused_from?: string | null
 }
 
-export function enrollNode(name: string, os: NodeOs, stepUp?: StepUp): Promise<EnrollResult> {
-  return api<EnrollResult>('/api/enroll', {
+export function enrollNode(name: string, os: NodeOs): Promise<EnrollResult> {
+  return elevated<EnrollResult>('/api/enroll', {
     method: 'POST',
-    body: JSON.stringify(withStepUp({ name, os }, stepUp)),
+    body: JSON.stringify({ name, os }),
   })
 }
 
@@ -844,10 +869,10 @@ export function enrollStatus(
   return api<EnrollStatus>(`/api/enroll/status?${q.toString()}`, { signal })
 }
 
-export function reconnectNode(id: string, os: NodeOs, stepUp?: StepUp): Promise<EnrollResult> {
-  return api<EnrollResult>(`/api/nodes/${id}/reconnect`, {
+export function reconnectNode(id: string, os: NodeOs): Promise<EnrollResult> {
+  return elevated<EnrollResult>(`/api/nodes/${id}/reconnect`, {
     method: 'POST',
-    body: JSON.stringify(withStepUp({ os }, stepUp)),
+    body: JSON.stringify({ os }),
   })
 }
 

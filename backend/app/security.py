@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
@@ -40,15 +41,56 @@ def create_access_token(
         "ver": token_version,
         "iat": now,
         "exp": now + timedelta(minutes=ttl_minutes),
+        # Два входа в одну секунду давали одинаковые токены, а подтверждение
+        # операций привязано к конкретной сессии (см. create_elevation_token).
+        "jti": secrets.token_hex(8),
     }
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
+# Сколько живет подтверждение паролем (см. api/auth.confirm_step_up).
+ELEVATION_TTL_SECONDS = 300
+# Тип токена подтверждения. Он в aud, а не в своем поле: PyJWT отвергает токен с
+# aud там, где его не ждут, и требует aud там, где он задан. Поэтому подтверждение
+# не проходит как сессия (в том числе у панели прошлой версии после отката), а
+# токен сессии - как подтверждение.
+_ELEVATION_AUDIENCE = "noderoost-elevation"
+
+
+def session_fingerprint(session_token: str) -> str:
+    """Отпечаток токена сессии: по нему подтверждение привязано к своей сессии."""
+    return hashlib.sha256(session_token.encode()).hexdigest()
+
+
+def create_elevation_token(
+    username: str, secret: str, token_version: int, session_token: str
+) -> str:
+    """Подтверждение паролем для этой сессии на ELEVATION_TTL_SECONDS."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "aud": _ELEVATION_AUDIENCE,
+        "sub": username,
+        "ver": token_version,
+        "sid": session_fingerprint(session_token),
+        "iat": now,
+        "exp": now + timedelta(seconds=ELEVATION_TTL_SECONDS),
+    }
+    return jwt.encode(payload, secret, algorithm="HS256")
+
+
+def decode_elevation_token(token: str, secret: str) -> dict | None:
+    return _decode(token, secret, _ELEVATION_AUDIENCE)
+
+
 def decode_access_token(token: str, secret: str) -> dict | None:
     """Возвращает payload (sub/ver/…) при валидной подписи и сроке, иначе None."""
+    return _decode(token, secret, None)
+
+
+def _decode(token: str, secret: str, audience: str | None) -> dict | None:
     try:
         payload = jwt.decode(
-            token, secret, algorithms=["HS256"],
+            token, secret, algorithms=["HS256"], audience=audience,
             options={"verify_iat": False, "require": ["iat", "exp"]},
         )
     except jwt.PyJWTError:
