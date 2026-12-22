@@ -83,13 +83,13 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
       // Новый ключ подключения выдается только после пароля (и кода 2FA).
       // Отмена окна - запись ноды не тронута.
       setResult(
-        await stepUp.ask(
+        await stepUp.run(
           {
             title: t('Переподключение ноды'),
             hint: t('Скрипт содержит ключ, которым любая машина подключится к сети с ролями этой ноды. Подтвердите паролем.'),
             action: t('Получить скрипт'),
           },
-          (s) => reconnectNode(node.id, os, s),
+          () => reconnectNode(node.id, os),
         ),
       )
     } catch (err) {

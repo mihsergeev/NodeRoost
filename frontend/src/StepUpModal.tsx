@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ApiError, get2FA, type StepUp } from './api'
+import { ApiError, elevate, get2FA, isElevated } from './api'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 
@@ -162,51 +162,73 @@ export class StepUpCancelled extends Error {
   }
 }
 
-// Сервер просит подтверждение у операции, где пароль необязателен (например,
-// правка доступов без нового правила его не требует).
-export function isStepUpRequired(err: unknown): boolean {
+function isStepUpRequired(err: unknown): boolean {
   return err instanceof ApiError && err.status === 400 && err.message === 'stepup_required'
 }
 
 type StepUpTexts = { title: string; hint: string; action: string }
-type PendingStepUp = StepUpTexts & {
-  run: (stepUp: StepUp) => Promise<void>
-  finish: (done: boolean) => void
-}
+type PendingStepUp = StepUpTexts & { finish: (done: boolean) => void }
 
-// Подтверждение как обещание: ask(тексты, run) открывает окно, выполняет run с
-// паролем и кодом и отдает его результат. Ошибки run (неверный пароль, нужен
-// код) окно показывает само и ждет новой попытки. Отмена - StepUpCancelled, и
-// run тогда не выполнен ни разу успешно. Окно (modal) рендерит вызывающий.
+// Подтверждение операций, которые расширяют доступ. Пароль и код спрашиваются один
+// раз: сервер выдает подтверждение на 5 минут (api.ts, elevate), и следующие
+// запросы, в том числе повтор после ошибки, идут с ним.
+//
+// run(тексты, request) выполняет запрос, а на отказ «stepup_required» открывает
+// окно и повторяет его. Окно закрывается до повтора, поэтому ошибку самой операции
+// показывает вызывающий, как у обычного запроса.
+// ensure(тексты) спрашивает заранее - когда сохранение состоит из нескольких
+// запросов и отмена на втором оставила бы первый выполненным.
+// Отмена окна - StepUpCancelled. Окно (modal) рендерит вызывающий.
 export function useStepUp(onUnauthorized: () => void): {
-  ask: <T>(texts: StepUpTexts, run: (stepUp: StepUp) => Promise<T>) => Promise<T>
+  run: <T>(texts: StepUpTexts, request: () => Promise<T>) => Promise<T>
+  ensure: (texts: StepUpTexts) => Promise<void>
   modal: ReactNode
 } {
   const [pending, setPending] = useState<PendingStepUp | null>(null)
   const current = useRef<PendingStepUp | null>(null)
+  const confirmed = useRef(false)
 
   const ask = useCallback(
-    <T,>(texts: StepUpTexts, run: (stepUp: StepUp) => Promise<T>) =>
-      new Promise<T>((resolve, reject) => {
-        let result: { value: T } | null = null
+    (texts: StepUpTexts) =>
+      new Promise<void>((resolve, reject) => {
         const entry: PendingStepUp = {
           ...texts,
-          run: async (stepUp) => {
-            result = { value: await run(stepUp) }
-          },
           finish: (done) => {
             if (current.current !== entry) return
             current.current = null
             setPending(null)
-            if (done && result) resolve(result.value)
+            if (done) resolve()
             else reject(new StepUpCancelled())
           },
         }
         current.current?.finish(false)
         current.current = entry
+        confirmed.current = false
         setPending(entry)
       }),
     [],
+  )
+
+  const run = useCallback(
+    async <T,>(texts: StepUpTexts, request: () => Promise<T>): Promise<T> => {
+      for (;;) {
+        try {
+          return await request()
+        } catch (err) {
+          if (!isStepUpRequired(err)) throw err
+        }
+        await ask(texts)
+      }
+    },
+    [ask],
+  )
+
+  const ensure = useCallback(
+    async (texts: StepUpTexts) => {
+      // запас в минуту - чтобы подтверждение не истекло посреди сохранения
+      if (!isElevated(60_000)) await ask(texts)
+    },
+    [ask],
   )
 
   // Окно убрали вместе с родителем: ожидающий вызов не должен висеть вечно.
@@ -217,13 +239,16 @@ export function useStepUp(onUnauthorized: () => void): {
       title={pending.title}
       hint={pending.hint}
       action={pending.action}
-      onConfirm={(password, otp) => pending.run(otp ? { password, otp } : { password })}
-      onClose={() => pending.finish(true)}
+      onConfirm={async (password, otp, signal) => {
+        await elevate(password, otp, signal)
+        confirmed.current = true
+      }}
+      onClose={() => pending.finish(confirmed.current)}
       onUnauthorized={() => {
         pending.finish(false)
         onUnauthorized()
       }}
     />
   )
-  return { ask, modal }
+  return { run, ensure, modal }
 }

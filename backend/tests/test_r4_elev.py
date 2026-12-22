@@ -14,7 +14,18 @@ from app import noderefs, policy_apply, ratelimit, routing, security, settings_s
 from app.api import auth as auth_api
 from app.config import get_settings
 from tests.conftest import ADMIN_PASSWORD
-from tests.test_r4_auth import COUNTER, SECRET, STEP_UP, _enable, _login, api  # noqa: F401
+from tests.test_r4_auth import (  # noqa: F401
+    COUNTER,
+    SECRET,
+    STEP_UP,
+    _enable,
+    _login,
+    _put,
+    _rule,
+    acl,
+    api,
+    headscale,
+)
 from tests.test_r4_fin import _Control
 
 HEADER = auth_api.ELEVATION_HEADER
@@ -356,25 +367,13 @@ async def test_password_is_checked_outside_the_locks(api, hs, monkeypatch):
     assert held and set(held) == {(False, False)}
 
 
-async def test_one_confirmation_covers_enroll_reconnect_and_rules(api, monkeypatch):
-    """Прежние защищенные операции принимают тот же заголовок."""
-    asked = []
-
-    async def full_check(*a):
-        asked.append(a)
-
-    h = await _login(api)
-    up = await _elevated(api, h)
-    monkeypatch.setattr(auth_api, "require_step_up", full_check)
-    from starlette.requests import Request
-
-    from app.models import User
-
-    request = Request({"type": "http", "headers": [
-        (k.lower().encode(), v.encode()) for k, v in up.items()
-    ]})
-    async with api.factory() as s:
-        user = await s.get(User, 1)
-        # confirm_step_up общий у enroll, reconnect и правил доступа
-        await auth_api.confirm_step_up(s, request, user, None, None)
-    assert asked == []
+async def test_one_confirmation_covers_enroll_reconnect_and_rules(api, headscale, acl):
+    """Прежние защищенные операции принимают то же подтверждение."""
+    up = await _elevated(api, await _login(api))
+    enrolled = await api.post("/api/enroll", json={"name": "web-1", "os": "linux"}, headers=up)
+    assert enrolled.status_code == 200, enrolled.text
+    again = await api.post("/api/nodes/7/reconnect", json={"os": "linux"}, headers=up)
+    assert again.status_code == 200, again.text
+    rules = await _put(api, up, [_rule("22")])
+    assert rules.status_code == 200, rules.text
+    assert headscale.keys == 2 and acl == [1]

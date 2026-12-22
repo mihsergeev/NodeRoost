@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, getPolicyRules, getToken, putPolicyRules, type AclRule, type AclRules } from './api'
 import { useI18n } from './i18n'
-import { isStepUpRequired, StepUpCancelled, useStepUp } from './StepUpModal'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 
 function validSnapshot(snapshot: AclRules | null) {
   return Array.isArray(snapshot?.rules) && typeof snapshot.revision === 'string' && !!snapshot.revision
@@ -62,30 +62,16 @@ export function useAclRules(onUnauthorized: () => void) {
     setError(null)
     try {
       const revision = snapshot.revision
-      let updated: AclRules
-      try {
-        updated = await putPolicyRules(next, revision)
-      } catch (err) {
-        // Новое или измененное правило сервер сохраняет только после пароля (и
-        // кода 2FA); удаление проходит сразу. Отмена окна - правила не тронуты.
-        if (!isStepUpRequired(err)) throw err
-        const reply = await stepUp.ask(
-          {
-            title: t('Изменение доступов'),
-            hint: t('Новое правило открывает доступ в сети. Подтвердите паролем.'),
-            action: t('Сохранить'),
-          },
-          // Конфликт версий паролем не исправить: закрываем окно и показываем
-          // актуальные правила, как при обычном сохранении.
-          (s) =>
-            putPolicyRules(next, revision, s).catch((e: unknown) => {
-              if (e instanceof ApiError && e.status === 409) return e
-              throw e
-            }),
-        )
-        if (reply instanceof ApiError) throw reply
-        updated = reply
-      }
+      // Новое или измененное правило сервер сохраняет только после пароля (и
+      // кода 2FA); удаление проходит сразу. Отмена окна - правила не тронуты.
+      const updated = await stepUp.run(
+        {
+          title: t('Изменение доступов'),
+          hint: t('Новое правило открывает доступ в сети. Подтвердите паролем.'),
+          action: t('Сохранить'),
+        },
+        () => putPolicyRules(next, revision),
+      )
       if (validSnapshot(updated)) setSnapshot(updated)
       else {
         setSnapshot(null)

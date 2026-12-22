@@ -4,12 +4,15 @@ import {
   api,
   ApiError,
   changePassword,
+  createApiKey,
   disable2FA,
   downloadBackup,
   downloadCa,
+  elevate,
   enable2FA,
   enrollNode,
   getToken,
+  isElevated,
   putPolicyRules,
   setToken,
 } from '../src/api.ts'
@@ -160,18 +163,74 @@ test('turning 2FA on or off switches to the new token and parallel 401s wait for
   }
 })
 
-test('the step-up password and code go with the request only when given', async (t) => {
-  const bodies = []
-  t.mock.method(globalThis, 'fetch', async (_path, init) => {
-    bodies.push(JSON.parse(init.body))
-    return Response.json({})
+const ELEVATION = 'X-Noderoost-Elevation'
+
+// Сервер, который выдает подтверждение и запоминает заголовки запросов.
+function mockElevation(t, reply = () => Response.json({})) {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (path, init = {}) => {
+    calls.push({ path, body: init.body && JSON.parse(init.body), elevation: init.headers[ELEVATION] })
+    return path === '/api/auth/step-up'
+      ? Response.json({ elevation_token: 'fixture-elevation', expires_in: 300 })
+      : reply(path)
   })
+  return calls
+}
+
+test('one confirmation goes with every widening request and only with them', async (t) => {
+  const calls = mockElevation(t)
 
   await enrollNode('web-1', 'linux')
-  await enrollNode('web-1', 'linux', { password: 'fixture-password' })
-  await putPolicyRules([], 'rev', { password: 'fixture-password', otp: '123456' })
+  assert.equal(isElevated(), false)
+  await elevate('fixture-password', '123456')
+  assert.equal(isElevated(60_000), true)
+  await enrollNode('web-1', 'linux')
+  await putPolicyRules([], 'rev')
+  await api('/api/nodes')
+  await createApiKey(30, 'fixture-password')
 
-  assert.deepEqual(bodies[0], { name: 'web-1', os: 'linux' })
-  assert.deepEqual(bodies[1], { name: 'web-1', os: 'linux', password: 'fixture-password' })
-  assert.deepEqual(bodies[2], { rules: [], revision: 'rev', password: 'fixture-password', otp: '123456' })
+  assert.deepEqual(calls[1].body, { password: 'fixture-password', otp: '123456' })
+  assert.deepEqual(
+    calls.map((c) => c.elevation),
+    [undefined, undefined, 'fixture-elevation', 'fixture-elevation', undefined, undefined],
+  )
+  // пароль уходит только в обмен на подтверждение, сам токен - только заголовком
+  assert.deepEqual(calls[2].body, { name: 'web-1', os: 'linux' })
+  assert.equal([...storage.values()].join().includes('fixture-elevation'), false)
+})
+
+test('a new session or a refusal forgets the confirmation', async (t) => {
+  let refuse = false
+  mockElevation(t, () =>
+    refuse ? Response.json({ detail: 'stepup_required' }, { status: 400 }) : Response.json({}),
+  )
+
+  await elevate('fixture-password')
+  setToken('other-session')
+  assert.equal(isElevated(), false)
+
+  await elevate('fixture-password')
+  refuse = true
+  await assert.rejects(putPolicyRules([], 'rev'), { message: 'stepup_required' })
+  assert.equal(isElevated(), false)
+})
+
+test('an operation error keeps the confirmation for the retry', async (t) => {
+  mockElevation(t, () => Response.json({ detail: 'conflict' }, { status: 409 }))
+
+  await elevate('fixture-password')
+  await assert.rejects(putPolicyRules([], 'rev'), { status: 409 })
+  assert.equal(isElevated(), true)
+})
+
+test('a confirmation that arrives after signing out is dropped', async (t) => {
+  const response = Promise.withResolvers()
+  t.mock.method(globalThis, 'fetch', () => response.promise)
+
+  const request = elevate('fixture-password')
+  setToken(null)
+  response.resolve(Response.json({ elevation_token: 'fixture-elevation', expires_in: 300 }))
+
+  await assert.rejects(request, { name: 'AbortError' })
+  assert.equal(isElevated(), false)
 })
