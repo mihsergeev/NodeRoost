@@ -97,6 +97,11 @@ async def test_empty_or_broken_list_never_clears(session, nodes):
 async def test_mass_disappearance_is_held_and_logged_once(session):
     for nid in ("631", "632", "633", "634"):
         await settings_store.set_node_meta(session, nid, description=f"нода {nid}")
+    # панель видела эти ноды живыми (отпечатки есть) - исчезли они недавно
+    await settings_store.set_raw(session, noderefs.IDENT_KEY, json.dumps({"fp": {
+        nid: {"mkey": nid * 2, "created": "2026-01-01T00:00:00+00:00"}
+        for nid in ("630", "631", "632", "633", "634")
+    }}))
     nodes = [_node("630", "100.64.6.30")]
     assert await noderefs.prune(session, nodes, now=T0) == []
     assert await noderefs.prune(session, nodes, now=LATER) == []

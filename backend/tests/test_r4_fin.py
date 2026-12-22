@@ -364,9 +364,9 @@ async def test_admin_flag_password_is_checked_once(session, monkeypatch):
     assert checked == ["secret"]
 
 
-async def test_admin_flag_of_a_reused_node_id_needs_step_up(session, monkeypatch):
-    """headscale отдал id другой машине: флаг admin прежней машины не дает
-    новой оставить его себе без пароля."""
+async def test_admin_flag_of_a_reused_node_id_waits_for_acceptance(session, monkeypatch):
+    """headscale отдал id другой машине: флаг admin прежней машины новая не
+    оставит себе ни без пароля, ни с ним - сначала машину надо принять."""
     from app import noderefs
     from app.api import nodes as api_nodes
 
@@ -379,7 +379,7 @@ async def test_admin_flag_of_a_reused_node_id_needs_step_up(session, monkeypatch
     )
     with pytest.raises(HTTPException) as e:
         await _set_meta(session, "6", admin=True)
-    assert e.value.status_code == 400 and e.value.detail == "stepup_required"
+    assert e.value.status_code == 409 and e.value.detail["code"] == noderefs.REUSED_CODE
     assert hs.pushes == 0
 
     # та же машина (отпечаток совпадает) - флаг уже ее, пароль не нужен

@@ -8,7 +8,7 @@ from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import ValidationError
 
-from app import audit, policy_apply, settings_store
+from app import audit, noderefs, policy_apply, settings_store
 from app.api.auth import confirm_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
@@ -105,6 +105,21 @@ def grants_more(new: list[dict], old: list[dict]) -> bool:
     """
     known = {_rule_key(r) for r in _as_submitted(old)}
     return any(_rule_key(r) not in known for r in new)
+
+
+def new_rule_nodes(new: list[dict], old: list[dict]) -> set[str]:
+    """id нод в новых и измененных правилах. Правило, которое уже лежит в
+    списке как есть, сюда не попадает: правке остальных оно не мешает."""
+    known = {_rule_key(r) for r in _as_submitted(old)}
+    out: set[str] = set()
+    for r in new:
+        if _rule_key(r) in known:
+            continue
+        for side in ("src", "dst"):
+            sel = r.get(side) or {}
+            if sel.get("kind") == "node" and sel.get("value"):
+                out.add(str(sel["value"]))
+    return out
 
 
 def _as_submitted(rules: list[dict]) -> list[dict]:
@@ -240,6 +255,11 @@ async def put_rules(
     current = await settings_store.get_acl_rules(session)
     if body.revision != _rules_revision(current):
         raise _rules_conflict()
+    # Новое правило на id, занятом другой машиной, ждет принятия машины
+    # (noderefs): отказ - до пароля, и еще раз под замком по свежему списку.
+    touched = new_rule_nodes(rules_dicts, current)
+    if touched:
+        await noderefs.refuse_taken(session, lambda: hs_call(client.get_nodes()), touched)
     if grants_more(rules_dicts, current):
         await confirm_step_up(session, request, user, body.password, body.otp)
     async with policy_apply.write_lock():
@@ -252,6 +272,7 @@ async def put_rules(
         # Запросы к headscale - без замка настроек и открытой транзакции:
         # медленный headscale иначе останавливал опросы агентов и все правки.
         nodes = await hs_call(client.get_nodes())
+        await noderefs.refuse_taken(session, nodes, new_rule_nodes(rules_dicts, prev))
         meta = await settings_store.get_node_meta(session)
         await _refuse_inert_rules(body.rules, nodes, meta)
         async with settings_store.atomic_update(session):

@@ -317,8 +317,11 @@ async def test_rights_of_another_machine_with_the_same_id_are_not_kept_silently(
             s, noderefs.IDENT_KEY, json.dumps({"fp": {"6": {"mkey": "old"}}})
         )
         await s.commit()
-    for body in ({"kind": "server"}, {"exit_via": ["5"]}):
-        _refused(await api.post("/api/nodes/6/meta", json=body, headers=h))
+    # id занят другой машиной: любая правка ждет принятия машины, а не пароля
+    for body in ({"kind": "server"}, {"exit_via": ["5"]}, {"description": "x"}):
+        reply = await api.post("/api/nodes/6/meta", json=body, headers=h)
+        assert reply.status_code == 409, reply.text
+        assert reply.json()["detail"]["code"] == noderefs.REUSED_CODE
 
 
 async def test_public_domain_moving_inside_needs_confirmation(api, hs, monkeypatch):

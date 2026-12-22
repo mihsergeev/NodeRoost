@@ -129,11 +129,10 @@ async def collect_once(
                 return False
 
         # Ссылки на ноды, удаленные мимо панели, и на id, которые headscale
-        # отдал другой машине. До переноса отложенных настроек: prune
-        # запоминает, что за таким id числилось у прежней машины, и перенос
-        # на этот id ждет, пока это снимется, - иначе чистка сняла бы и
-        # перенесенное. До имен внутри сети и одобрения маршрутов ниже: иначе
-        # они достались бы новой ноде с тем же id.
+        # отдал другой машине. До переноса отложенных настроек: перенос на
+        # занятый id ждет, пока настройки прежней машины снимутся, - иначе
+        # чистка сняла бы и перенесенное. Имена внутри сети, одобрения
+        # маршрутов и алерты ниже занятые id пропускают сами.
         if raw and await noderefs.prune(session, raw):
             await policy_apply.apply_policy(session, client, settings)
         # Привязки вступают в силу только после установки тега нового шлюза.
@@ -141,7 +140,13 @@ async def collect_once(
             await policy_apply.apply_policy(session, client, settings)
         if raw and await _drop_gone_gateways(session, raw):
             await policy_apply.apply_policy(session, client, settings)
-        meta = await settings_store.get_node_meta(session)
+        # Заметка о ноде на id, занятом другой машиной, - прежней машины: ее тип,
+        # «не беспокоить» и агент к новой не относятся (noderefs).
+        taken = await noderefs.taken_ids(session, raw) if raw else set()
+        meta = {
+            nid: e for nid, e in (await settings_store.get_node_meta(session)).items()
+            if nid not in taken
+        }
         # Список нод и настройки DNS читаем и публикуем под тем же замком,
         # что и сохранение DNS в панели. Алерты могут задержать остальной цикл.
         try:
@@ -169,7 +174,10 @@ async def collect_once(
     # агент на ноде умирает молча (при недоступности панели выходит с кодом 0),
     # поэтому единственный признак — давность его последнего опроса
     async with session_factory() as session:
-        agents = await settings_store.get_agent_all(session)
+        agents = {
+            nid: cfg for nid, cfg in (await settings_store.get_agent_all(session)).items()
+            if nid not in taken
+        }
         await alerts.reconcile_agents(session, settings, agents, names, online_map, muted)
     async with session_factory() as session:
         await _check_key_expiry(session, settings, nodes, muted)

@@ -13,47 +13,56 @@ headscale (`headscale nodes delete`, истечение и чистка, сбо�
 headscale, поднятая заново или возвращенная из старой копии при живой базе
 панели, снова раздает id с единицы: новая машина получала бы чужой флаг
 «админ», чужие правила и маршруты. Поэтому id сверяется с отпечатком ноды
-(machineKey и время регистрации): id, который занят другой машиной, считается
-ссылкой на исчезнувшую ноду - и в политике (strip_stale), и при чистке.
+(machineKey и время регистрации). Пока id занят другой машиной:
+- политика не выдает по нему ничего из сохраненного (strip_stale);
+- одобрения маршрутов, имена внутри сети, перенос отложенных настроек и
+  алерты этот id пропускают;
+- любая правка, которая записала бы настройки за этот id или сослалась на
+  него, отвечает 409 (refuse_taken): иначе новое смешалось бы с настройками
+  прежней машины, и отделить одно от другого потом было бы нельзя.
+Выход - «принять машину» (accept): настройки прежней снимаются, отпечаток
+становится новым. Одиночный случай коллектор принимает сам через GONE_GRACE.
 
-Чистка осторожная: только по успешному и полному списку нод, только после того,
-как нода не видна GONE_GRACE подряд, и не тогда, когда разом исчезает большая
-часть сети (MASS_MIN) - это похоже на сбой или подмененную базу, а не на
-удаление. Каждое снятие пишется в журнал.
-
-Id, занятый другой машиной, проходит ту же защиту. Права прежней ноды политика
-закрывает сразу (strip_stale по сохраненному отпечатку), а хранимое снимается
-только через GONE_GRACE и не при массовой смене машин: база headscale, поднятая
-с нуля, раздает id 1..N заново и в другом порядке, и немедленная чистка стерла
-бы настройки всей сети. Снимается только то, что было записано за id на момент
-обнаружения (снимок): заданное администратором для новой машины после этого
-остается. Пока снимок не снят, отложенный перенос настроек на этот id
-(claim_pending_meta) ждет - иначе он смешал бы прежнюю ноду с новой.
+Чистка осторожная: только по успешному и полному списку нод, только после
+GONE_GRACE, и не тогда, когда разом исчезает или меняет машину большая часть
+сети (MASS_MIN) - это похоже на сбой или подмененную базу, а не на удаление.
+Исчезнувшие и занятые id считаются раздельно, а в счет исчезнувших идут только
+ноды, которые панель недавно видела живыми: старые ссылки на давно удаленные
+ноды массовым событием не считаются. Каждое снятие пишется в журнал.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import string
-from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import audit, settings_store
 
 log = logging.getLogger("noderoost.noderefs")
 
-# {"fp": {id: {"mkey": ..., "created": ...}}, "gone": {id: iso}, "held": [ids],
-#  "reused": {id: {"since": iso, "snap": {...}}}}
+# {"fp": {id: {"mkey": ..., "created": ...}},
+#  "gone": {id: {"since": iso, "seen": bool}}, "held": [ids],
+#  "reused": {id: {"since": iso}}}
 IDENT_KEY = "node_ident"
 # Сколько нода должна не появляться в списке, прежде чем снять ссылки на нее.
 GONE_GRACE = timedelta(minutes=5)
 # Разом исчезло больше нод, чем осталось, и больше этого числа - не чистим.
 MASS_MIN = 3
 AUDIT_USER = "system"
+
+# Отказ правке, которая записала бы настройки за занятый id. Текст - он же
+# ключ перевода в интерфейсе, code - признак для кнопки «Принять машину».
+REUSED_MSG = (
+    "Эта нода получила id, который раньше принадлежал другой машине. Сначала "
+    "примите машину в карточке ноды: настройки прежней будут сняты."
+)
+REUSED_CODE = "node_id_reused"
 
 
 def _norm_ts(value: object) -> str:
@@ -227,6 +236,37 @@ def referenced_ids(
     return out
 
 
+
+
+def reused_conflict(ids: set[str] | list[str]) -> HTTPException:
+    return HTTPException(
+        status.HTTP_409_CONFLICT,
+        {"msg": REUSED_MSG, "code": REUSED_CODE, "ids": sorted({str(i) for i in ids})},
+    )
+
+
+async def taken_ids(session: AsyncSession, nodes: list[dict]) -> set[str]:
+    """id из свежего списка нод, которые сейчас заняты другой машиной."""
+    return stale_ids(nodes, await load(session))
+
+
+async def refuse_taken(session: AsyncSession, nodes, ids) -> None:
+    """409, если среди `ids` есть id, занятый другой машиной (см. модуль).
+
+    `nodes` - свежий список нод или корутина-функция, которая его вернет: без
+    сохраненного отпечатка у этих id список не нужен, и headscale не спрашиваем.
+    """
+    wanted = {str(i) for i in ids if str(i)}
+    state = await load(session)
+    if not wanted & set(state["fp"]):
+        return
+    if callable(nodes):
+        nodes = await nodes()
+    hit = wanted & stale_ids(nodes, state)
+    if hit:
+        raise reused_conflict(hit)
+
+
 async def _forget(session: AsyncSession, node_id: str) -> None:
     """То же, что делает удаление ноды в панели (api/nodes.delete_node)."""
     for nid in await settings_store.drop_gateway(session, node_id):
@@ -235,176 +275,35 @@ async def _forget(session: AsyncSession, node_id: str) -> None:
     await settings_store.forget_node_refs(session, node_id)
 
 
-def _canon(value: object) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+async def _forget_reused(session: AsyncSession, node_id: str) -> None:
+    """Снять за id все настройки прежней машины.
 
-
-def _dir_refs(d: dict) -> dict:
-    """Поля направления, которыми оно ссылается на ноды. Остальное (адреса,
-    время резолва) обновляет фоновое обновление - по ним снимок не сверяем."""
-    src = d.get("src")
-    return {"via": str(d.get("via") or ""), "src": [str(s) for s in src] if isinstance(src, list) else src}
-
-
-def _agent_desired(entry: dict) -> dict:
-    from app.settings_store import _AGENT_INSTALL_FIELDS
-
-    return {k: v for k, v in entry.items() if k not in _AGENT_INSTALL_FIELDS}
-
-
-def _token_hash(entry: dict) -> str:
-    token = str(entry.get("token") or "")
-    return hashlib.sha256(token.encode()).hexdigest() if token else ""
-
-
-def snapshot(
-    nid: str, rules: list[dict], meta: dict, directions: dict, agents: dict,
-    records: list[dict], pending: dict,
-) -> dict:
-    """Что записано за id `nid` сейчас: настройки прежней машины, когда id
-    достался другой. Токен агента - только хешем: копия секрета ни к чему."""
-    one = {nid}
-    agent = agents.get(nid) if isinstance(agents.get(nid), dict) else None
-    return {
-        "rules": sorted(
-            _canon(r) for r in rules or []
-            if isinstance(r, dict) and (_refs_node(r.get("src"), one) or _refs_node(r.get("dst"), one))
-        ),
-        "meta": meta.get(nid) if isinstance(meta.get(nid), dict) else None,
-        "via": sorted(
-            str(k) for k, e in (meta or {}).items()
-            if isinstance(e, dict) and (
-                nid in [str(v) for v in e.get("exit_via") or []]
-                or str(e.get("force_exit") or "") == nid
-            )
-        ),
-        "dirs": {
-            str(did): _dir_refs(d) for did, d in (directions or {}).items()
-            if isinstance(d, dict) and (
-                str(d.get("via") or "") == nid
-                or nid in [str(s) for s in d.get("src") or [] if isinstance(d.get("src"), list)]
-            )
-        },
-        "agent": (
-            {"token": _token_hash(agent), "desired": _canon(_agent_desired(agent))}
-            if agent is not None else None
-        ),
-        "dns": sorted(
-            _canon(r) for r in records or []
-            if isinstance(r, dict) and str(r.get("node_id") or "") == nid
-        ),
-        "pending": sorted(
-            str(name) for name, e in (pending or {}).items()
-            if isinstance(e, dict) and str(e.get("old_id") or "") == nid
-        ),
-    }
-
-
-async def _forget_snapshot(session: AsyncSession, nid: str, snap: dict) -> None:
-    """Снять за id `nid` только то, что было в снимке и с тех пор не менялось.
-
-    Что администратор задал уже новой машине (новое правило, измененное поле
-    заметки, другие источники направления), остается за ней.
+    Правки за занятый id запрещены (refuse_taken), поэтому все, что за ним
+    записано, - прежней машины. Остается только учет одобрений, сделанных
+    панелью (panel_approved): по нему reconcile_approvals отзовет у новой машины
+    маршруты, которые панель одобряла прежней, если headscale их держит.
     """
-    from app.settings_store import _AGENT_INSTALL_FIELDS, NODE_META_KEY, PENDING_META_KEY
-
-    one = {nid}
-    rules = await settings_store.get_acl_rules(session)
-    left = Counter(snap.get("rules") or [])
-    kept = []
-    for r in rules:
-        c = _canon(r)
-        if left[c] > 0 and (_refs_node(r.get("src"), one) or _refs_node(r.get("dst"), one)):
-            left[c] -= 1
-            continue
-        kept.append(r)
-    if len(kept) != len(rules):
-        await settings_store.set_acl_rules(session, kept)
-
-    old_meta = snap.get("meta") if isinstance(snap.get("meta"), dict) else None
-    if snap.get("via") or (old_meta and old_meta.get("exit_gateway")):
-        # Прежняя нода была шлюзом: устройства, выходившие через нее, не
-        # должны оказаться за новой машиной.
-        for device in await settings_store.drop_gateway(session, nid):
-            await settings_store.set_agent_use_exit(session, device, "")
-    if old_meta is not None:
-        meta = await settings_store.get_node_meta(session)
-        cur = meta.get(nid)
-        if isinstance(cur, dict):
-            rest = {k: v for k, v in cur.items() if k not in old_meta or old_meta[k] != v}
-            if rest != cur:
-                if rest:
-                    meta[nid] = rest
-                else:
-                    meta.pop(nid, None)
-                await settings_store.set_raw(session, NODE_META_KEY, json.dumps(meta, ensure_ascii=False))
-
-    snap_dirs = snap.get("dirs") or {}
-    directions = await settings_store.get_routing(session)
-    out_dirs, touched = {}, False
-    for did, d in directions.items():
-        if isinstance(d, dict) and str(did) in snap_dirs and _dir_refs(d) == snap_dirs[str(did)]:
-            if str(d.get("via") or "") == nid:
-                touched = True
-                continue
-            src = d.get("src")
-            if isinstance(src, list):
-                new_src = [s for s in src if str(s) != nid]
-                if new_src != src:
-                    touched = True
-                    if not new_src and d.get("src_kind", "node") == "node":
-                        continue
-                    d = {**d, "src": new_src}
-        out_dirs[did] = d
-    if touched:
-        await settings_store.set_routing(session, out_dirs)
-
-    old_agent = snap.get("agent") if isinstance(snap.get("agent"), dict) else None
     agents = await settings_store.get_agent_all(session)
-    cur_agent = agents.get(nid)
-    if old_agent is not None and isinstance(cur_agent, dict):
-        entry = dict(cur_agent)
-        if old_agent.get("token") and _token_hash(entry) == old_agent["token"]:
-            # агент прежней машины: его токен новой не принадлежит
-            for field in _AGENT_INSTALL_FIELDS:
-                entry.pop(field, None)
-        if _canon(_agent_desired(entry)) == old_agent.get("desired"):
-            entry = {k: v for k, v in entry.items() if k in _AGENT_INSTALL_FIELDS}
-        if entry != cur_agent:
-            if entry:
-                agents[nid] = entry
-            else:
-                agents.pop(nid, None)
-            await settings_store.set_agent_all(session, agents)
+    owned = list((agents.get(node_id) or {}).get("panel_approved") or [])
+    await _forget(session, node_id)
+    if owned:
+        agents = await settings_store.get_agent_all(session)
+        agents[node_id] = {"panel_approved": owned}
+        await settings_store.set_agent_all(session, agents)
 
-    records = await settings_store.get_dns_records(session)
-    left = Counter(snap.get("dns") or [])
-    kept_records = []
-    for r in records:
-        c = _canon(r)
-        if left[c] > 0 and str(r.get("node_id") or "") == nid:
-            left[c] -= 1
-            continue
-        kept_records.append(r)
-    if len(kept_records) != len(records):
-        await settings_store.set_dns_records(session, kept_records)
 
-    names = set(snap.get("pending") or [])
-    if names:
-        raw = await settings_store.get_raw(session, PENDING_META_KEY)
-        try:
-            pending = json.loads(raw) if raw else {}
-        except ValueError:
-            pending = {}
-        if isinstance(pending, dict):
-            kept_pending = {
-                name: e for name, e in pending.items()
-                if not (name in names and isinstance(e, dict) and str(e.get("old_id") or "") == nid)
-            }
-            if len(kept_pending) != len(pending):
-                await settings_store.set_raw(
-                    session, PENDING_META_KEY, json.dumps(kept_pending, ensure_ascii=False)
-                )
+async def _status_ids(session: AsyncSession) -> set[str]:
+    """Ноды, которые коллектор видел в прошлом цикле (таблица статусов). При
+    первом обновлении с версии без отпечатков это единственная история."""
+    from app.models import NodeStatus
+
+    return {str(x) for x in await session.scalars(select(NodeStatus.node_id))}
+
+
+def _gone_mark(mark: object, seen_default: bool) -> tuple[datetime | None, bool]:
+    if isinstance(mark, dict):
+        return _parse_since(mark.get("since")), bool(mark.get("seen"))
+    return _parse_since(mark), seen_default  # формат до 0.32: только время
 
 
 async def prune(
@@ -434,71 +333,77 @@ async def prune(
         # Ноды, ждущие переподключения: их ссылки переведет на новый id
         # claim_pending_meta, снимать их нельзя.
         waiting = {str(v.get("old_id") or "") for v in pending.values() if isinstance(v, dict)}
-        rules = await settings_store.get_acl_rules(session)
-        meta = await settings_store.get_node_meta(session)
-        directions = await settings_store.get_routing(session)
-        agents = await settings_store.get_agent_all(session)
-        records = await settings_store.get_dns_records(session)
-        refs = referenced_ids(rules, meta, directions, agents, records)
+        refs = referenced_ids(
+            await settings_store.get_acl_rules(session),
+            await settings_store.get_node_meta(session),
+            await settings_store.get_routing(session),
+            await settings_store.get_agent_all(session),
+            await settings_store.get_dns_records(session),
+        )
         absent = refs - present.keys() - waiting
         # id, занятый другой машиной, на который ничего не ссылается, снимать
         # нечего: достаточно обновить отпечаток.
         stale &= refs
+        # Кого панель видела живым: отпечатки и прошлые статусы коллектора.
+        seen = set(state["fp"]) | (await _status_ids(session) if absent else set())
 
-        gone: dict[str, str] = {}
+        gone: dict[str, dict] = {}
         confirmed: list[str] = []
         for nid in sorted(absent):
-            since_ts = _parse_since(state["gone"].get(nid))
+            since_ts, was_seen = _gone_mark(state["gone"].get(nid), nid in state["fp"])
             if since_ts is None or since_ts > now:
-                gone[nid] = now.isoformat()
+                gone[nid] = {"since": now.isoformat(), "seen": nid in seen}
                 continue
-            gone[nid] = since_ts.isoformat()
+            gone[nid] = {"since": since_ts.isoformat(), "seen": was_seen}
             if now - since_ts >= GONE_GRACE:
                 confirmed.append(nid)
 
-        # Id, занятые другой машиной: снимок того, что за ними записано, и
-        # отсчет GONE_GRACE. Политика права прежней ноды уже не выдает.
         reused: dict[str, dict] = {}
         noticed: list[str] = []
         reused_confirmed: list[str] = []
         for nid in sorted(stale):
-            mark = state["reused"].get(nid) or {}
-            since_ts = _parse_since(mark.get("since"))
-            if since_ts is None or since_ts > now or not isinstance(mark.get("snap"), dict):
-                reused[nid] = {
-                    "since": now.isoformat(),
-                    "snap": snapshot(nid, rules, meta, directions, agents, records, pending),
-                }
+            since_ts = _parse_since((state["reused"].get(nid) or {}).get("since"))
+            if since_ts is None or since_ts > now:
+                reused[nid] = {"since": now.isoformat()}
                 noticed.append(nid)
                 continue
-            reused[nid] = {"since": since_ts.isoformat(), "snap": mark["snap"]}
+            reused[nid] = {"since": since_ts.isoformat()}
             if now - since_ts >= GONE_GRACE:
                 reused_confirmed.append(nid)
 
-        held: list[str] = []
-        candidates = confirmed + reused_confirmed
-        if len(candidates) > MASS_MIN and len(candidates) > len(present) - len(stale):
-            # Исчезла или сменила машины большая часть сети - так выглядит сбой
-            # или подмененная база headscale, а не удаление. Ссылки на
-            # исчезнувших инертны (в политику они не попадают), а права на id,
-            # занятый другой машиной, закрывает сверка отпечатков. Решение - за
-            # администратором.
-            held = sorted(candidates)
-            confirmed, reused_confirmed = [], []
-        new_hold = bool(held) and held != sorted(state["held"])
+        # Массовое событие - сбой или подмененная база headscale, а не удаление.
+        # Ссылки на исчезнувших инертны (в политику они не попадают), а права на
+        # занятый id закрыты. Решение - за администратором. Исчезнувшие и
+        # занятые считаются порознь; из исчезнувших - только недавно живые.
+        # Удержанное остается удержанным, пока id не вернется или машину не
+        # примут: принятие части машин не должно отпускать остальные в чистку.
+        prev_held = set(state["held"])
+        held = [nid for nid in confirmed + reused_confirmed if nid in prev_held]
+        confirmed = [nid for nid in confirmed if nid not in prev_held]
+        reused_confirmed = [nid for nid in reused_confirmed if nid not in prev_held]
+        recent = [nid for nid in confirmed if gone[nid]["seen"]]
+        if len(recent) > MASS_MIN and len(recent) > len(present):
+            held += recent
+            confirmed = [nid for nid in confirmed if nid not in recent]
+        if len(reused_confirmed) > MASS_MIN and len(reused_confirmed) > len(present) - len(stale):
+            held += reused_confirmed
+            reused_confirmed = []
+        held = sorted(held)
+        new_hold = bool(set(held) - prev_held)
 
         for nid in confirmed:
             await _forget(session, nid)
             gone.pop(nid, None)
         for nid in reused_confirmed:
-            await _forget_snapshot(session, nid, reused.pop(nid)["snap"])
+            await _forget_reused(session, nid)
+            reused.pop(nid, None)
         purge = sorted(set(confirmed) | set(reused_confirmed))
 
         fp = {}
         for nid, n in present.items():
             if nid in reused:
                 # Пока настройки прежней машины не сняты, храним ее отпечаток:
-                # по нему strip_stale закрывает ее права в политике.
+                # по нему strip_stale и refuse_taken узнают занятый id.
                 fp[nid] = state["fp"][nid]
             elif f := fingerprint(n) or state["fp"].get(nid):
                 # Ответ без machineKey не стирает сохраненный отпечаток.
@@ -515,18 +420,18 @@ async def prune(
     # Журнал - после записи настроек: audit.record делает свой commit.
     if noticed:
         log.warning(
-            "id %s заняты другими машинами - права прежних нод закрыты, их настройки "
-            "будут сняты через %s", ", ".join(noticed), GONE_GRACE,
+            "id %s заняты другими машинами - права прежних нод закрыты, правки за "
+            "этими id ждут принятия машины", ", ".join(noticed),
         )
         await audit.record(
             session, AUDIT_USER, "node_id_reused", ",".join(noticed),
             "id достался другой машине (machineKey не совпал): права прежней ноды "
-            "закрыты, ее настройки будут сняты, если машина не вернется",
+            "закрыты, настройки ждут принятия машины",
         )
     if new_hold:
         log.warning(
-            "из headscale разом исчезли или сменили машину %d нод при %d в сети - "
-            "ссылки на них не снимаю: %s", len(held), len(present), ", ".join(held),
+            "разом исчезли или сменили машину %d нод при %d в сети - ссылки на них "
+            "не снимаю: %s", len(held), len(present), ", ".join(held),
         )
         await audit.record(
             session, AUDIT_USER, "node_refs_held", ",".join(held),
@@ -545,6 +450,29 @@ async def prune(
         await audit.record(
             session, AUDIT_USER, "node_refs_cleanup", nid,
             "id достался другой машине: правила, заметки, направления, агент и "
-            "имена прежней ноды сняты, заданное для новой оставлено",
+            "имена прежней ноды сняты",
         )
     return purge
+
+
+async def accept(session: AsyncSession, nodes: list[dict], ids: list[str]) -> list[str]:
+    """Принять машины на занятых id: снять настройки прежних и запомнить
+    отпечатки новых. Вызывающий держит замок политики и пушит политику.
+    Возвращает принятые id - те из `ids`, что действительно заняты."""
+    by_id = {str(n.get("id", "")): n for n in nodes}
+    async with settings_store.atomic_update(session):
+        state = await load(session)
+        taken = sorted({str(i) for i in ids} & stale_ids(nodes, state))
+        for nid in taken:
+            await _forget_reused(session, nid)
+            f = fingerprint(by_id[nid])
+            if f:
+                state["fp"][nid] = f
+            else:
+                state["fp"].pop(nid, None)
+            state["reused"].pop(nid, None)
+            state["gone"].pop(nid, None)
+        if taken:
+            state["held"] = [x for x in state["held"] if x not in taken]
+            await settings_store.set_raw(session, IDENT_KEY, json.dumps(state, sort_keys=True))
+    return taken

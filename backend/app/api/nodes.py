@@ -17,6 +17,8 @@ from app.nodekind import editable_tags, effective_kind, is_online, node_tags
 from app.policy_apply import apply_policy, declare_tags, require_policy, write_lock
 from app.schemas import (  # noqa: I001
     normalize_node_name,
+    AcceptNodesIn,
+    AcceptNodesOut,
     EnrollOut,
     ExitClientsIn,
     NodeMetaIn,
@@ -43,9 +45,17 @@ def _parse(ts: str | None) -> datetime | None:
         return None
 
 
-def _map_node(n: dict, meta: dict | None = None, hinfo: dict | None = None) -> NodeOut:
+def _map_node(
+    n: dict, meta: dict | None = None, hinfo: dict | None = None, taken: set[str] | None = None
+) -> NodeOut:
     # владелец ноды наружу не отдаётся: все ноды под одним техническим
     # пользователем headscale, субъект доступа — сама нода
+    nid = str(n.get("id", ""))
+    reused = nid in (taken or set())
+    if reused:
+        # id занят другой машиной: заметка о ноде - прежней машины, и
+        # показывать ее как настройки новой нельзя (noderefs)
+        meta = {k: v for k, v in (meta or {}).items() if k != nid}
     expiry = norm_ts(n.get("expiry"))
     key_expired = False
     if expiry:
@@ -62,7 +72,6 @@ def _map_node(n: dict, meta: dict | None = None, hinfo: dict | None = None) -> N
     # поломку.
     subnet = [r for r in approved if r in available]
     is_exit = "0.0.0.0/0" in approved
-    nid = str(n.get("id", ""))
     entry = (meta or {}).get(nid) or {}
     hi = (hinfo or {}).get(nid) or {}
     kind = effective_kind(n, meta or {})
@@ -103,6 +112,7 @@ def _map_node(n: dict, meta: dict | None = None, hinfo: dict | None = None) -> N
         force_exit=str(entry.get("force_exit") or ""),
         group=entry.get("group", ""),
         subgroup=entry.get("subgroup", ""),
+        reused=reused,
     )
 
 
@@ -138,6 +148,12 @@ def _normalize_tags(tags: list[str]) -> list[str]:
     return out
 
 
+async def _mapped(session, node: dict | None, meta: dict, hinfo: dict) -> NodeOut:
+    """_map_node одной ноды с признаком занятого id (noderefs)."""
+    taken = await noderefs.taken_ids(session, [node]) if node else set()
+    return _map_node(node or {}, meta, hinfo, taken)
+
+
 @router.get("", response_model=list[NodeOut])
 async def list_nodes(_: CurrentUser, session: SessionDep) -> list[NodeOut]:
     settings = get_settings()
@@ -146,7 +162,8 @@ async def list_nodes(_: CurrentUser, session: SessionDep) -> list[NodeOut]:
     nodes = await hs_call(client.get_nodes())
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
-    return [_map_node(n, meta, hinfo) for n in nodes]
+    taken = await noderefs.taken_ids(session, nodes)
+    return [_map_node(n, meta, hinfo, taken) for n in nodes]
 
 
 @router.get("/{node_id}", response_model=NodeOut)
@@ -159,7 +176,7 @@ async def get_node(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) -> 
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
-    return _map_node(node, meta, hinfo)
+    return _map_node(node, meta, hinfo, await noderefs.taken_ids(session, [node]))
 
 
 def _kind_ctx(meta: dict | None, node_id, kind: str | None) -> dict:
@@ -346,11 +363,15 @@ async def _set_meta(
         # политики, а он здесь взят, так что прочитанное не устареет до записи.
         meta = await settings_store.get_node_meta(session)
         stored = meta.get(node_id) or {}
-        # Права прежней машины с тем же id (headscale отдал id другой) новой
-        # машине не принадлежат: политика их и так не выдает (noderefs), и
-        # «оставить» их без пароля тоже нельзя.
-        stale = node_id in noderefs.stale_ids([node], await noderefs.load(session))
-        held = {} if stale else stored
+        # Нода на id, занятом другой машиной, и новый шлюз на таком id: записанное
+        # смешалось бы с настройками прежней машины (noderefs). Шлюз, уже
+        # выбранный раньше, правке остального не мешает.
+        new_refs = {node_id} | (
+            set(map(str, body.exit_via or [])) - set(map(str, stored.get("exit_via") or []))
+        )
+        if body.force_exit and body.force_exit != str(stored.get("force_exit") or ""):
+            new_refs.add(body.force_exit)
+        await noderefs.refuse_taken(session, lambda: hs_call(client.get_nodes()), new_refs)
         was_gateway = bool(stored.get("exit_gateway"))
         gateway = was_gateway if body.exit_gateway is None else body.exit_gateway
         agents = await settings_store.get_agent_all(session)
@@ -425,17 +446,16 @@ async def _set_meta(
         # Все, что открывает ноде новый доступ (или открывает доступ к ней),
         # одним токеном сессии не выдается - как правило в «Доступах». Снятие
         # прав, описание, группа, «не слать алерты» подтверждения не требуют.
-        held_meta = {**meta, node_id: held}
         if not confirmed and (
             # «админ» открывает все серверы на всех портах
-            (body.admin and not held.get("admin"))
+            (body.admin and not stored.get("admin"))
             # шлюз принимает интернет-трафик других нод
-            or (gateway and not held.get("exit_gateway"))
+            or (gateway and not stored.get("exit_gateway"))
             # новый разрешенный выход и увод всего трафика ноды на другой шлюз
-            or (via is not None and set(map(str, via)) - set(map(str, held.get("exit_via") or [])))
-            or (force and force != str(held.get("force_exit") or ""))
+            or (via is not None and set(map(str, via)) - set(map(str, stored.get("exit_via") or [])))
+            or (force and force != str(stored.get("force_exit") or ""))
             or _kind_widens(
-                node, held_meta, node, _kind_ctx(held_meta, node_id, body.kind),
+                node, meta, node, _kind_ctx(meta, node_id, body.kind),
                 await settings_store.get_routing(session),
             )
         ):
@@ -465,13 +485,15 @@ async def _set_meta(
                 wanted = previous_tags
                 if was_gateway:
                     await _set_agent_exit(session, node_id, False)
-        meta = await settings_store.get_node_meta(session)
-        updated = meta.get(node_id) or {}
 
         # Пуш - после записи и уже без замка настроек. Отказ, потерянный ответ
         # или отмена возвращают записанное и сверяют с ним теги и политику.
         tags_started = False
         try:
+            # Чтение - тоже внутри: сбой здесь откатывает записанное, как и отказ
+            # headscale.
+            meta = await settings_store.get_node_meta(session)
+            updated = meta.get(node_id) or {}
             if set(wanted) != set(previous_tags):
                 tags_started = True
                 node = await _set_policy_tags(
@@ -492,6 +514,67 @@ async def _set_meta(
     await audit.record(session, username, "node_meta", node_id, body.kind or "")
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
     return _map_node(node, meta, hinfo)
+
+
+# Что снимает принятие машины: все, что панель держит по id ноды.
+_ACCEPT_KEYS = (
+    settings_store.ACL_RULES_KEY, settings_store.NODE_META_KEY, settings_store.ROUTING_KEY,
+    settings_store.AGENT_KEY, settings_store.DNS_RECORDS_KEY, settings_store.PENDING_META_KEY,
+    noderefs.IDENT_KEY,
+)
+
+
+@router.post("/accept", response_model=AcceptNodesOut)
+async def accept_nodes(body: AcceptNodesIn, user: CurrentUser, session: SessionDep) -> AcceptNodesOut:
+    """Принять машины на id, которые раньше принадлежали другим (noderefs).
+
+    Снимает все настройки прежних машин за этими id (правила, заметки, шлюз и
+    выход через него, направления, агента, имена, отложенный перенос) и
+    запоминает новые машины. Доступ это только сужает: пока id занят, политика
+    и так ничего из этого не выдает. Поэтому пароль не нужен, а безвозвратность
+    интерфейс объясняет в окне подтверждения.
+    """
+    settings = get_settings()
+    require_hs(settings)
+    client = get_client(settings)
+    async with write_lock():
+        nodes = await hs_call(client.get_nodes())
+        before = {k: await settings_store.get_raw(session, k) for k in _ACCEPT_KEYS}
+        accepted = await noderefs.accept(session, nodes, body.ids)
+        if not accepted:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Эти ноды уже приняты или их id не занят другой машиной. Обновите список.",
+            )
+        after = {k: await settings_store.get_raw(session, k) for k in _ACCEPT_KEYS}
+        try:
+            await hs_call(require_policy(session, client, settings))
+        except BaseException:
+            # Отказ, потерянный ответ или отмена: возвращаем то, что сняли, если
+            # с тех пор этого никто не поменял, и сверяем политику.
+            with CancelScope(shield=True):
+                try:
+                    async with settings_store.atomic_update(session):
+                        for key, value in before.items():
+                            if await settings_store.get_raw(session, key) == after[key]:
+                                await settings_store.set_raw(session, key, value or "")
+                    await apply_policy(session, client, settings)
+                except Exception:
+                    log.exception("Не удалось вернуть настройки после принятия машин")
+            raise
+    for nid in accepted:
+        await audit.record(
+            session, user.username, "node_accept", nid,
+            "машина на id принята: настройки прежней машины сняты",
+        )
+    # Маршруты, которые панель одобряла прежней машине, отзовет сверка: учет
+    # одобрений за id остался (noderefs._forget_reused).
+    try:
+        if await routing.reconcile_approvals(session, client):
+            await apply_policy(session, client, settings)
+    except HeadscaleError:
+        log.warning("не удалось сверить одобрения после принятия машин", exc_info=True)
+    return AcceptNodesOut(accepted=accepted)
 
 
 @router.post("/{node_id}/exit-clients", response_model=NodeOut)
@@ -528,13 +611,15 @@ async def _set_exit_clients(
         device_ids = [
             str(n.get("id", "")) for n in nodes if effective_kind(n, meta) != "server"
         ]
-        # Новый клиент получает выход в интернет через шлюз. Запись прежней машины
-        # с тем же id (см. noderefs) новой машине выхода не дает.
-        stale = noderefs.stale_ids(nodes, await noderefs.load(session))
         allowed = {
             did for did in device_ids
-            if did not in stale and node_id in map(str, (meta.get(did) or {}).get("exit_via") or [])
+            if node_id in map(str, (meta.get(did) or {}).get("exit_via") or [])
         }
+        # Шлюз на занятом id и новый клиент на таком id ждут принятия машины
+        # (noderefs). Снятие клиента проходит.
+        await noderefs.refuse_taken(
+            session, nodes, {node_id, *((set(device_ids) & set(body.devices)) - allowed)}
+        )
         if not confirmed and (set(device_ids) & set(body.devices)) - allowed:
             raise StepUpNeeded
         # Запись - короткой транзакцией, пуш - после нее, без замка настроек.
@@ -598,6 +683,12 @@ async def reconnect_node(
     """Переподключить ноду: удаляет её запись в headscale (освобождает IP) и отдаёт
     скрипт для запуска на самой ноде (logout+up с новым ключом → новый IP из текущего
     диапазона). Имя ноды сохраняется."""
+    # Занятый id - отказ до пароля: спрашивать его ради 409 незачем.
+    settings = get_settings()
+    require_hs(settings)
+    node = await hs_call(get_client(settings).get_node(node_id))
+    if node:
+        await noderefs.refuse_taken(session, [node], {node_id})
     # Ответ - одноразовый ключ подключения, то есть машина в сети с ролями этой
     # ноды. Как и обычное подключение, требует пароля (и кода при 2FA).
     await confirm_step_up(session, request, user, body.password, body.otp)
@@ -614,6 +705,9 @@ async def _reconnect_node(
     node = await hs_call(client.get_node(node_id))
     if not node:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+    # Заметка и правила за занятым id - прежней машины: перенос отдал бы их
+    # новой (noderefs).
+    await noderefs.refuse_taken(session, [node], {node_id})
     # Имя приходит из headscale, а уходит в root-скрипт, который человек
     # запускает на машине. Через обычное подключение оно валидируется схемой, и
     # тут проверка стоит одну строку: своё имя нода выбирает сама
@@ -745,7 +839,7 @@ async def rename_node(
     await audit.record(session, user.username, "node_rename", node_id, body.name)
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)
-    return _map_node(node or {}, meta, hinfo)
+    return await _mapped(session, node, meta, hinfo)
 
 
 @router.post("/{node_id}/tags", response_model=NodeOut)
@@ -787,6 +881,9 @@ async def _set_tags(
         if not current:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
         previous = editable_tags(current)
+        if set(tags) - set(node_tags(current)):
+            # Новая роль на занятом id ждет принятия машины, снятие проходит.
+            await noderefs.refuse_taken(session, [current], {node_id})
         keep = [t for t in previous if exitvia.is_service_tag(t)]
         # При снятии последней роли остаётся служебный маркер Headscale.
         want = exitvia.keep_tagged(tags + keep)
@@ -842,7 +939,7 @@ async def _set_tags(
     await audit.record(session, user.username, "node_tags", node_id, ", ".join(tags))
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)
-    return _map_node(node or {}, meta, hinfo)
+    return await _mapped(session, node, meta, hinfo)
 
 
 @router.post("/{node_id}/routes", response_model=NodeOut)
@@ -879,6 +976,9 @@ async def _set_routes(
         if not node:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
         previous = node.get("approvedRoutes") or []
+        if set(routes) - routing.approved_route_set(previous):
+            # Новое одобрение на занятом id ждет принятия машины, снятие проходит.
+            await noderefs.refuse_taken(session, [node], {node_id})
         meta = await settings_store.get_node_meta(session)
         gateway = node_id in exitvia.gateways(meta)
         # Галочки модалки относятся к subnet-маршрутам. Exit-маршруты
@@ -935,7 +1035,7 @@ async def _set_routes(
                 raise
     await audit.record(session, user.username, "node_routes", node_id, ", ".join(routes))
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)
-    return _map_node(node or {}, meta, hinfo)
+    return await _mapped(session, node, meta, hinfo)
 
 
 @router.post("/{node_id}/expire", response_model=NodeOut)
@@ -949,7 +1049,7 @@ async def expire_node(
     await audit.record(session, user.username, "node_expire", node_id)
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)
-    return _map_node(node or {}, meta, hinfo)
+    return await _mapped(session, node, meta, hinfo)
 
 
 async def _delete_if_present(client, node_id: str) -> None:

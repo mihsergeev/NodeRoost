@@ -10,7 +10,7 @@ import logging
 from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
 
-from app import aclgen, audit, policy_apply, routing, settings_store
+from app import aclgen, audit, noderefs, policy_apply, routing, settings_store
 from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
@@ -178,9 +178,14 @@ async def create_direction(
     # Направление - это правило доступа «источники -> адреса» и маршрут к ним,
     # то есть расширение доступа, как новое правило в «Доступах». Спрашиваем
     # после проверки ввода и до замка: bcrypt не должен держать чужие правки.
+    # Источник или нода-выход на id, занятом другой машиной, ждут принятия
+    # машины (noderefs) - отказ до пароля и еще раз под замком.
+    touched = {body.via, *(src_ids if body.src_kind == "node" else [])}
+    await noderefs.refuse_taken(session, lambda: hs_call(client.get_nodes()), touched)
     await confirm_step_up(session, request, user, body.password, body.otp)
     async with policy_apply.write_lock():
         nodes = await hs_call(client.get_nodes())
+        await noderefs.refuse_taken(session, nodes, touched)
         via_node = next((n for n in nodes if str(n.get("id")) == body.via), None)
         if via_node is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Нода-выход не найдена")

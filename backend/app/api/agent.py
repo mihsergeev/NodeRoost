@@ -16,7 +16,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from app import agent, audit, ca, certs, policy_apply, ratelimit, routing, settings_store
+from app import agent, audit, ca, certs, noderefs, policy_apply, ratelimit, routing, settings_store
 from app.api.auth import StepUpNeeded, with_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, NodeIdPath, PublicRateLimit, SessionDep
@@ -210,6 +210,25 @@ async def _agent_entry_lock(session, node_id: str, *, check: bool = False):
             yield
 
 
+async def _refuse_taken(session, node_id: str) -> None:
+    """409, если id ноды занят другой машиной (noderefs): запись агента за ним -
+    прежней машины, и токен, маршруты или заказ обновления ей и достались бы.
+    Недоступный headscale проверку пропускает: запись без ноды отсечет
+    _require_node."""
+    settings = get_settings()
+    if not settings.headscale_api_key:
+        return
+
+    async def nodes() -> list[dict]:
+        try:
+            node = await get_client(settings).get_node(node_id)
+        except HeadscaleError:
+            return []
+        return [node] if node else []
+
+    await noderefs.refuse_taken(session, nodes, {node_id})
+
+
 async def _node_gone(node_id: str) -> bool:
     """Headscale подтвердил, что такой ноды больше нет.
 
@@ -288,6 +307,7 @@ async def update_outdated_agents(
 
 @router.get("/{node_id}", response_model=AgentOut)
 async def get_agent(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) -> AgentOut:
+    await _refuse_taken(session, node_id)
     async with _agent_entry_lock(session, node_id):
         all_cfg = await settings_store.get_agent_all(session)
         cfg = all_cfg.get(node_id, {})
@@ -303,6 +323,7 @@ async def get_agent(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) ->
 async def put_agent(
     node_id: NodeIdPath, body: AgentIn, request: Request, user: CurrentUser, session: SessionDep
 ) -> AgentOut:
+    await _refuse_taken(session, node_id)
     return await with_step_up(
         session, request, user, body,
         lambda confirmed: _put_agent(node_id, body, user, session, confirmed),
@@ -382,6 +403,7 @@ async def reissue_agent_token(
 
     После перевыпуска агента на ноде надо поставить заново - команда в ответе.
     """
+    await _refuse_taken(session, node_id)
     async with _agent_entry_lock(session, node_id):
         all_cfg = await settings_store.get_agent_all(session)
         cfg = all_cfg.get(node_id, {})
@@ -409,6 +431,7 @@ async def request_agent_update(
     и всё равно откажется ставить неподписанное — так что кнопка не даёт панели
     власти выполнить на ноде произвольный код.
     """
+    await _refuse_taken(session, node_id)
     if not agent.signed_and_current():
         raise HTTPException(
             status.HTTP_409_CONFLICT,

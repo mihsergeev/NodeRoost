@@ -13,7 +13,7 @@ import httpx
 import yaml
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from app import audit, ca, certs, dnsreach, dnsrecords, policy_apply, settings_store, tsmirror
+from app import audit, ca, certs, dnsreach, dnsrecords, noderefs, policy_apply, settings_store, tsmirror
 from app.api.auth import notify_sensitive, require_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
@@ -451,7 +451,10 @@ async def _records_out(
 ) -> DnsRecordsOut:
     settings = get_settings()
     cfg_root = await ca.root_cert(session)
-    by_id = {str(n.get("id", "")): n for n in nodes}
+    # Имя на id, занятом другой машиной, ведет в никуда (в файл имен не
+    # попадает, см. dnsrecords.own_nodes) - так и показываем.
+    taken = await noderefs.taken_ids(session, nodes) if nodes else set()
+    by_id = {str(n.get("id", "")): n for n in nodes if str(n.get("id", "")) not in taken}
     # Кто получит имя, но не дойдет до цели (нет правила): ему имя подменит
     # внешний адрес на адрес в меше, и сервис для него пропадет. Считаем по
     # той же политике, что уходит в headscale; без нод - не считаем.
@@ -469,7 +472,9 @@ async def _records_out(
             else ([str(rec.get("ip"))] if rec.get("ip") else [])
         )
         note = ""
-        if node_id and node is None:
+        if node_id and node_id in taken:
+            note = "id занят другой машиной - примите ее в карточке ноды"
+        elif node_id and node is None:
             note = "нода не найдена" if nodes else "headscale недоступен"
         cert = (
             await certs.get_for_node(session, str(rec.get("name") or ""), node_id)
@@ -592,6 +597,15 @@ async def update_dns_records(
         }
         previous = await settings_store.get_dns_records(session)
         stored_names = {str(r.get("name") or "") for r in previous}
+        # Имя на id, занятый другой машиной, - только уже сохраненное как есть:
+        # новое или измененное ждет принятия машины (noderefs).
+        kept_as_is = {
+            (str(r.get("name") or ""), str(r.get("node_id") or "")) for r in previous
+        }
+        await noderefs.refuse_taken(session, nodes, {
+            r.node_id for r in body.records
+            if r.node_id and (r.name, r.node_id) not in kept_as_is
+        })
         for r in body.records:
             wide = dnsrecords.wide_record_error(r.name)
             if wide and r.name not in stored_names:
@@ -658,7 +672,7 @@ async def update_dns_records(
         try:
             dnsrecords.write_file(
                 settings.headscale_extra_records_path,
-                dnsrecords.entries_for(stored, nodes),
+                dnsrecords.entries_for(stored, await dnsrecords.own_nodes(session, nodes)),
             )
         except OSError as e:
             raise HTTPException(

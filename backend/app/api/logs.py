@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter
 from sqlalchemy import desc, select
 
-from app import settings_store
+from app import noderefs, settings_store
 from app.api.nodes import _map_node
 from app.api.settings import _read_hs_config
 from app.backup import list_backups
@@ -108,7 +108,8 @@ async def summary(_: CurrentUser, session: SessionDep) -> SummaryOut:
         try:
             nodes = await client.get_nodes()
             meta = await settings_store.get_node_meta(session)
-            mapped = [_map_node(n, meta) for n in nodes]
+            taken = await noderefs.taken_ids(session, nodes)
+            mapped = [_map_node(n, meta, None, taken) for n in nodes]
             out.nodes_total = len(mapped)
             out.servers = sum(1 for m in mapped if m.kind == "server")
             out.devices = out.nodes_total - out.servers
