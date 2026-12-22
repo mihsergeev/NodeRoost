@@ -10,6 +10,7 @@ import {
   type DnsRecord,
   type Node,
 } from './api'
+import { ReusedBanner } from './AcceptMachine'
 import { dnsGrantTarget, dnsTargetIsDevice, groupGrants, portLabel, selLabel, toggleRule } from './aclui'
 import { GrantModal } from './GrantModal'
 import { Menu } from './Menu'
@@ -73,7 +74,8 @@ export function NodeDetail({
   const [copied, setCopied] = useState<string | null>(null)
   // Состояние агента показываем прямо здесь: раньше оно жило только в окне
   // «Маршруты», и на вопрос «обновлён ли агент» приходилось искать его там.
-  const [agent, setAgentCfg] = useState<AgentCfg | null>(null)
+  const [loadedAgent, setAgentCfg] = useState<AgentCfg | null>(null)
+  const agent = node.reused ? null : loadedAgent
   const [agentBusy, setAgentBusy] = useState(false)
   const [agentMsg, setAgentMsg] = useState<string | null>(null)
 
@@ -89,6 +91,8 @@ export function NodeDetail({
 
   useEffect(() => {
     let alive = true
+    // Агент на занятом id - прежней машины: до принятия его не показываем.
+    if (node.reused) return
     getAgent(node.id)
       .then((a) => alive && setAgentCfg(a))
       .catch((err) => {
@@ -97,7 +101,7 @@ export function NodeDetail({
     return () => {
       alive = false
     }
-  }, [node.id, routesOpen])
+  }, [node.id, node.reused, routesOpen])
 
   // Имена внутри сети, которые нода получит, а до цели не дойдет (нет правила).
   // Пересчитываем при смене правил: панель считает доступ по той же политике.
@@ -255,6 +259,11 @@ export function NodeDetail({
           />
         </div>
       </div>
+
+      {/* id занят другой машиной: правки ждут принятия */}
+      {node.reused && (
+        <ReusedBanner nodes={[node]} onAccepted={onChanged} onUnauthorized={onUnauthorized} />
+      )}
 
       {/* инфо: компактная сетка «ярлык сверху — значение снизу».
           Вертикальный список label-слева/значение-справа читался «зигзагом»

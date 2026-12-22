@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from app import audit, ca, enroll, hostinfo, settings_store
+from app import audit, ca, enroll, hostinfo, noderefs, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, PublicRateLimit, SessionDep
 from app.api.auth import confirm_step_up
@@ -182,7 +182,9 @@ async def enroll_status(
         meta = await settings_store.get_node_meta(session)
         hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
         return EnrollStatusOut(
-            connected=True, node=_map_node(n, meta, hinfo), reused_from=reused
+            connected=True,
+            node=_map_node(n, meta, hinfo, await noderefs.taken_ids(session, [n])),
+            reused_from=reused,
         )
     return EnrollStatusOut(connected=False)
 

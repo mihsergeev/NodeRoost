@@ -3191,3 +3191,16 @@ button.node-row-select {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* id ноды раньше принадлежал другой машине: объяснение и «Принять машину» */
+.reused-banner {
+  border-left: 3px solid var(--warn);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.reused-banner p {
+  margin: 0;
+}

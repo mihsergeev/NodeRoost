@@ -134,7 +134,16 @@ async def sync(session: AsyncSession, settings: Settings, nodes: list[dict]) -> 
     path = settings.headscale_extra_records_path
     if not stored and not os.path.exists(path):
         return False  # фичей не пользовались — не сорим файлом в каталоге конфига
-    return write_file(path, entries_for(stored, nodes))
+    return write_file(path, entries_for(stored, await own_nodes(session, nodes)))
+
+
+async def own_nodes(session: AsyncSession, nodes: list[dict]) -> list[dict]:
+    """Ноды без занятых другой машиной id (noderefs): имя, заданное прежней
+    машине, не должно вести на новую, пока ее не приняли."""
+    from app import noderefs
+
+    taken = await noderefs.taken_ids(session, nodes)
+    return [n for n in nodes if str(n.get("id", "")) not in taken]
 
 # These are local to each Tailscale client, not recursive upstreams.
 MESH_RESOLVERS = {

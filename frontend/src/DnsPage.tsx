@@ -409,6 +409,9 @@ export function DnsPage({ onUnauthorized }: Props) {
                   <span className="dns-rec-addr small">
                     {!r.enabled ? (
                       t('ведёт наружу')
+                    ) : nodes.find((n) => n.id === r.node_id)?.reused ? (
+                      // имя в файл не идет, пока машину на этом id не приняли
+                      t('id занят другой машиной - примите ее в карточке ноды')
                     ) : nodeAddr(r.node_id) ? (
                       <code className="chip">{nodeAddr(r.node_id)}</code>
                     ) : (

@@ -220,6 +220,9 @@ class NodeOut(BaseModel):
     force_exit: str = ""  # id шлюза: весь трафик этой ноды принудительно через него
     group: str = ""  # группировка списков: организация…
     subgroup: str = ""  # …и проект внутри неё
+    # id раньше принадлежал другой машине (база headscale поднята заново):
+    # настройки за ним - прежней машины, правки ждут «Принять машину»
+    reused: bool = False
 
 
 # Имя ноды = ОДНА DNS-метка: именно так его проверяет headscale, и именно из
@@ -381,6 +384,18 @@ class NodeRoutesIn(StepUpFields):
             _wide_or_local(r)
             out.append(str(net))
         return out
+
+
+class AcceptNodesIn(RequestModel):
+    """Принять машины на id, которые раньше принадлежали другим (noderefs)."""
+
+    ids: list[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]] = Field(
+        min_length=1, max_length=500
+    )
+
+
+class AcceptNodesOut(BaseModel):
+    accepted: list[str] = []
 
 
 class ExitClientsIn(StepUpFields):

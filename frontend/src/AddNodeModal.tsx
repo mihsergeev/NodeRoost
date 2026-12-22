@@ -6,10 +6,13 @@ import {
   enrollNode,
   enrollStatus,
   OS_TABS,
+  reusedIds,
   setNodeMeta,
   type EnrollResult,
+  type Node,
   type NodeOs,
 } from './api'
+import { useAcceptMachines } from './AcceptMachine'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 import { NODE_NAME_RE, suggestNodeName } from './nodename'
@@ -40,6 +43,10 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
   const [connected, setConnected] = useState(false)
   // имя старой записи, если машина уже была в сети
   const [reused, setReused] = useState<string | null>(null)
+  // headscale дал новой машине id, который раньше был у другой: тип и агента
+  // можно задать только после «Принять машину»
+  const [taken, setTaken] = useState<Pick<Node, 'id' | 'name'> | null>(null)
+  const acceptMachines = useAcceptMachines(onUnauthorized)
   // команда установки агента — только для серверов и только после подключения:
   // токен привязан к id ноды, а его до регистрации не существует
   const [agentCmd, setAgentCmd] = useState('')
@@ -51,7 +58,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
   // Тип «Сервер» открывает ноду всем, у кого есть доступ к серверам. Обычно
   // хватает подтверждения, данного при выдаче скрипта; если машину подключили
   // позже, пароль спросят снова.
-  const saveKind = useEffectEvent((id: string) =>
+  const storeKind = (id: string) =>
     stepUp.run(
       {
         title: t('Тип ноды'),
@@ -59,8 +66,9 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         action: t('Сохранить'),
       },
       () => setNodeMeta(id, { kind }),
-    ),
-  )
+    )
+  const saveKind = useEffectEvent(storeKind)
+  const markTaken = useEffectEvent((n: Pick<Node, 'id' | 'name'>) => setTaken({ id: n.id, name: n.name }))
   const kindNotSaved = useEffectEvent(() =>
     setError(t('Тип ноды не сохранен: задайте его в карточке ноды.')),
   )
@@ -81,23 +89,27 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         if (!active() || !s.connected) return
         clearInterval(poll)
         setError(null)
-        if (s.node) {
+        // id занят другой машиной: тип ждет принятия (кнопка ниже), а не 409
+        let isTaken = !!s.node?.reused
+        if (s.node && !isTaken) {
           // Записываем только тип и ждём ответа до обновления списка. При
           // повторном подключении описание, группа и подгруппа сохраняются.
           try {
             await saveKind(s.node.id)
           } catch (err) {
             if (err instanceof ApiError && err.status === 401) throw err
-            if (err instanceof StepUpCancelled) {
+            if (reusedIds(err)) isTaken = true
+            else if (err instanceof StepUpCancelled) {
               if (active()) kindNotSaved()
             } else if (active() && err instanceof Error) setError(err.message)
           }
         }
+        if (s.node && isTaken && active()) markTaken(s.node)
         if (!active()) return
         setConnected(true)
         setReused(s.reused_from || null)
         enrolled()
-        if (kind === 'server' && s.node) {
+        if (kind === 'server' && s.node && !isTaken) {
           try {
             const agent = await getAgent(s.node.id)
             if (active()) setAgentCmd(agent.setup_oneline)
@@ -123,6 +135,32 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
       clearInterval(poll)
     }
   }, [result, kind])
+
+  // Принять машину на занятом id, затем то, что ждало: тип и команда агента.
+  async function acceptTaken() {
+    if (!taken || !(await acceptMachines.accept([taken]))) return
+    const id = taken.id
+    setTaken(null)
+    setError(null)
+    try {
+      await storeKind(id)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized()
+        return
+      }
+      if (err instanceof StepUpCancelled) kindNotSaved()
+      else setError(err instanceof Error ? err.message : t('Ошибка'))
+    }
+    onEnrolled()
+    if (kind !== 'server') return
+    try {
+      setAgentCmd((await getAgent(id)).setup_oneline)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onUnauthorized()
+      /* иначе токен можно получить позже из карточки ноды */
+    }
+  }
 
   async function create() {
     setBusy(true)
@@ -322,6 +360,18 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
                   : t('Ждём подключения ноды — статус обновится сам…')}
               </span>
             </div>
+
+            {connected && taken && (
+              <div className="card reused-banner" role="status">
+                <p>
+                  {t('Новая машина получила id {id}, который раньше принадлежал другой машине. Тип и агента для нее можно задать после принятия: настройки прежней машины будут сняты.', { id: taken.id })}
+                </p>
+                <button type="button" className="primary" disabled={acceptMachines.busy} onClick={acceptTaken}>
+                  {acceptMachines.busy ? t('Принимаем…') : t('Принять машину')}
+                </button>
+                {acceptMachines.error && <p className="form-error" role="alert">{acceptMachines.error}</p>}
+              </div>
+            )}
 
             {connected && reused && (
               <p className="muted small">

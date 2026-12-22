@@ -516,7 +516,7 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
     между запросами, headscale не подтверждает набор) остальные ноды не получали
     новых одобрений и не теряли устаревших - бесконечно, в каждом цикле.
     """
-    from app import policy_apply
+    from app import noderefs, policy_apply
     from app.hs_client import HeadscaleError
 
     log = logging.getLogger("noderoost.routing")
@@ -532,8 +532,15 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
             return False
         meta = await settings_store.get_node_meta(session)
         kind_changed = False
-        for node in await client.get_nodes():
+        nodes = await client.get_nodes()
+        # id, занятый другой машиной: маршруты и учет одобрений в панели -
+        # прежней машины. Новой ничего не одобряем и учет не пишем, пока
+        # машину не примут (noderefs).
+        taken = noderefs.stale_ids(nodes, await noderefs.load(session))
+        for node in nodes:
             nid = str(node["id"])
+            if nid in taken:
+                continue
             cfg = agents.get(nid) or {}
             # Сохраненные до проверки широкие, машинно-локальные маршруты и
             # маршруты внутрь меша не одобряем: проверка схемы стоит только на входе.

@@ -7,6 +7,7 @@ import {
   getDirections,
   listNodes,
   refreshDirections,
+  isElevated,
   type Direction,
   type Node,
 } from './api'
@@ -242,14 +243,29 @@ export function RoutingPage({ onUnauthorized }: Props) {
     setError(null)
     try {
       // Пароль нужен, только если домен стал указывать на внутренний адрес.
-      const r = await stepUp.run(
-        {
-          title: t('Внутренний адрес'),
-          hint: t('Домен направления стал указывать на внутренний адрес: источники получат доступ в сеть ноды-выхода. Подтвердите паролем.'),
-          action: t('Принять адрес'),
-        },
-        refreshDirections,
-      )
+      // Первый запрос - без подтверждения, даже если оно уже действует: иначе
+      // такой адрес принимался бы молча, без предупреждения.
+      let r: Awaited<ReturnType<typeof refreshDirections>>
+      try {
+        r = await refreshDirections()
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 400 && err.message === 'stepup_required')) throw err
+        // Подтверждение действует - пароль не спрашиваем, но о смене говорим.
+        if (
+          isElevated(60_000) &&
+          !window.confirm(t('Домен направления стал указывать на внутренний адрес: источники получат доступ в сеть ноды-выхода. Принять новый адрес?'))
+        ) {
+          throw new StepUpCancelled()
+        }
+        r = await stepUp.run(
+          {
+            title: t('Внутренний адрес'),
+            hint: t('Домен направления стал указывать на внутренний адрес: источники получат доступ в сеть ноды-выхода. Подтвердите паролем.'),
+            action: t('Принять адрес'),
+          },
+          () => refreshDirections(true),
+        )
+      }
       // Новое поколение: ответ опроса, стартовавшего до проверки, иначе пришел
       // бы позже и вернул на экран старые статусы.
       loadSeq.current += 1

@@ -37,6 +37,7 @@ code running inside the panel's page (XSS, a malicious browser extension) or a
 hijacked browser: those can use a confirmation you have just given, or read the
 password as you type it. Nor does it cover everything a session can do: it can still
 remove access, delete nodes and change DNS, names inside the network and alerts.
+A node's agent token is also shown to any signed-in session without a confirmation.
 
 **The agent installs nothing the panel could have written.** The agent applies a
 fixed set of commands to what the panel asks for — routes, exit node, certificate
