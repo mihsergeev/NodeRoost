@@ -154,6 +154,82 @@ def _resolve(sel: dict, by_id: dict[str, list[str]], server_ips: list[str]) -> l
     return []
 
 
+def split_dst(entry: str) -> tuple[str, str]:
+    """«100.64.0.5:443» -> («100.64.0.5», «443»), «tag:web:*» -> («tag:web», «*»)."""
+    host, _, ports = str(entry).rpartition(":")
+    return (host, ports) if host else (str(entry), "*")
+
+
+def selector_matches(selector: str, ip: str, tags: list[str]) -> bool:
+    """Подходит ли адрес политики («*», адрес, сеть, тег) ноде с этим адресом и тегами."""
+    if selector == "*" or selector == ip or selector in tags:
+        return True
+    if "/" in selector and ip:
+        try:
+            return ipaddress.ip_address(ip) in ipaddress.ip_network(selector, strict=False)
+        except ValueError:
+            return False
+    return False
+
+
+class RuleResolver:
+    """Во что превращается правило в политике: (источники, назначения).
+
+    Один на генератор политики и на проверку доступа (accesscheck): второй
+    толкователь правил разошелся бы с тем, что на самом деле действует в сети.
+    """
+
+    def __init__(self, nodes: list[dict], server_ips: list[str], device_ips: list[str]):
+        self.server_ips = list(server_ips)
+        self.devices = set(device_ips)
+        self.by_id: dict[str, list[str]] = {}
+        self.device_tags: set[str] = set()
+        for n in nodes:
+            ips = _ips(n)
+            if ips:
+                self.by_id[str(n.get("id", ""))] = ips
+            if any(ip in self.devices for ip in ips):
+                # тег, висящий на устройстве, нельзя пускать в назначение: headscale
+                # развернёт его и в это устройство — снова взаимная видимость
+                self.device_tags.update(_node_tags(n))
+
+    def resolve(self, r: dict) -> tuple[list[str], list[str]] | None:
+        """None - правило ничего не дает и в политику не попадает."""
+        srcs = _resolve(r.get("src") or {}, self.by_id, self.server_ips)
+        dsts = _resolve(r.get("dst") or {}, self.by_id, self.server_ips)
+        # ИНВАРИАНТ: устройство не бывает назначением — иначе устройства увидят
+        # друг друга в netmap (в Tailscale грант делает стороны взаимно видимыми).
+        # Фильтруем здесь, а не в UI: так правило не протащить ни через API, ни
+        # через «cidr» с tailnet-IP устройства, ни выбором ноды-устройства целью.
+        # «*» как назначение тоже опасен (охватывает и устройства) → это «все серверы».
+        dsts = [
+            d
+            for d in dsts
+            if d not in self.devices
+            and d not in self.device_tags
+            and not covers_mesh(d, self.devices)
+        ]
+        if "*" in dsts:
+            dsts = [d for d in dsts if d != "*"] + list(self.server_ips)
+        # Нода сама себе доступ не выдаёт: ACL не фильтрует трафик ноды к
+        # собственному адресу, так что правило инертно и остаётся мусором в
+        # политике. Проверка здесь, а не только в модалке: через API и через
+        # выдачу внутри карточки ноды такое правило раньше проходило.
+        #
+        # РОЛЬ на саму себя при этом НЕ трогаем: «tag:web → tag:web» означает
+        # «серверы этой роли видят друг друга» — законное правило, которое просто
+        # ждёт второго участника. Отбросить его значило бы решить за админа.
+        if (
+            (r.get("src") or {}).get("kind") == "node"
+            and (r.get("dst") or {}).get("kind") == "node"
+            and srcs == dsts
+        ):
+            return None
+        if not srcs or not dsts:
+            return None  # нода удалена / пустой селектор / цель-устройство — пропускаем
+        return srcs, dsts
+
+
 def generate_policy(
     rules: list[dict],
     nodes: list[dict],
@@ -173,51 +249,15 @@ def generate_policy(
     `via` (headscale 0.29): устройство видит в трее и может выходить в интернет
     ТОЛЬКО через ноды с этими тегами. Так «юзеру A можно через ноды 1,2, юзеру B
     только через 1» — headscale фильтрует и видимость, и сам выход по via."""
-    server_ips = server_ips or []
-    devices = set(device_ips or [])
-    by_id: dict[str, list[str]] = {}
-    device_tags: set[str] = set()
-    for n in nodes:
-        ips = _ips(n)
-        if ips:
-            by_id[str(n.get("id", ""))] = ips
-        if any(ip in devices for ip in ips):
-            # тег, висящий на устройстве, нельзя пускать в назначение: headscale
-            # развернёт его и в это устройство — снова взаимная видимость
-            device_tags.update(_node_tags(n))
+    resolver = RuleResolver(nodes, server_ips or [], device_ips or [])
+    device_tags = resolver.device_tags
     acls: list[dict] = []
     used_tags: set[str] = set()
     for r in rules:
-        srcs = _resolve(r.get("src") or {}, by_id, server_ips)
-        dsts = _resolve(r.get("dst") or {}, by_id, server_ips)
-        # ИНВАРИАНТ: устройство не бывает назначением — иначе устройства увидят
-        # друг друга в netmap (в Tailscale грант делает стороны взаимно видимыми).
-        # Фильтруем здесь, а не в UI: так правило не протащить ни через API, ни
-        # через «cidr» с tailnet-IP устройства, ни выбором ноды-устройства целью.
-        # «*» как назначение тоже опасен (охватывает и устройства) → это «все серверы».
-        dsts = [
-            d
-            for d in dsts
-            if d not in devices and d not in device_tags and not covers_mesh(d, devices)
-        ]
-        if "*" in dsts:
-            dsts = [d for d in dsts if d != "*"] + list(server_ips)
-        # Нода сама себе доступ не выдаёт: ACL не фильтрует трафик ноды к
-        # собственному адресу, так что правило инертно и остаётся мусором в
-        # политике. Проверка здесь, а не только в модалке: через API и через
-        # выдачу внутри карточки ноды такое правило раньше проходило.
-        #
-        # РОЛЬ на саму себя при этом НЕ трогаем: «tag:web → tag:web» означает
-        # «серверы этой роли видят друг друга» — законное правило, которое просто
-        # ждёт второго участника. Отбросить его значило бы решить за админа.
-        if (
-            (r.get("src") or {}).get("kind") == "node"
-            and (r.get("dst") or {}).get("kind") == "node"
-            and srcs == dsts
-        ):
+        resolved = resolver.resolve(r)
+        if resolved is None:
             continue
-        if not srcs or not dsts:
-            continue  # нода удалена / пустой селектор / цель-устройство — пропускаем
+        srcs, dsts = resolved
         ports = (r.get("ports") or "*").strip() or "*"
         acls.append(
             {"action": "accept", "src": srcs, "dst": [f"{d}:{ports}" for d in dsts]}

@@ -142,7 +142,7 @@
     "/api/policy/rules": {
       "rules": [
         {"src": {"kind": "node", "value": "11"}, "dst": {"kind": "servers", "value": ""}, "ports": "*"},
-        {"src": {"kind": "node", "value": "12"}, "dst": {"kind": "node", "value": "2"}, "ports": "443"},
+        {"src": {"kind": "node", "value": "12"}, "dst": {"kind": "node", "value": "2"}, "ports": "443", "expires_at": "2099-01-01T00:00:00+00:00", "note": "contractor, release audit"},
         {"src": {"kind": "tag", "value": "tag:web"}, "dst": {"kind": "tag", "value": "tag:database"}, "ports": "5432"},
         {"src": {"kind": "tag", "value": "tag:monitoring"}, "dst": {"kind": "servers", "value": ""}, "ports": "9100"}
       ],

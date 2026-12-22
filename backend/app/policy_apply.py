@@ -7,10 +7,11 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import aclgen, exitvia, noderefs, routing, settings_store
+from app import aclgen, exitvia, noderefs, routing, ruleterm, settings_store
 from app.config import Settings
 from app.hs_client import HeadscaleClient, HeadscaleError
 from app.nodekind import effective_kind, node_tags
@@ -69,6 +70,132 @@ def _expects_nodes(rules: list[dict], meta: dict, directions: dict) -> bool:
     )
 
 
+@dataclass
+class PolicyInputs:
+    """Из чего собирается политика. Отдельно от сборки, чтобы проверка доступа
+    (accesscheck) видела те же правила, что уходят в headscale."""
+
+    nodes: list[dict]
+    meta: dict
+    rules: list[dict]
+    admin_rules: list[dict]
+    route_rules: list[dict]
+    server_ips: list[str]
+    device_ips: list[str]
+    tags: list[str]
+    exit_via: list[dict]
+    reused: set[str]
+
+
+async def policy_inputs(
+    session: AsyncSession,
+    client: HeadscaleClient,
+    nodes: list[dict] | None = None,
+    rules_override: list[dict] | None = None,
+) -> PolicyInputs | None:
+    """None - headscale вернул пустой список при том, что ноды были."""
+    rules = (
+        rules_override
+        if rules_override is not None
+        else await settings_store.get_acl_rules(session)
+    )
+    if nodes is None:
+        nodes = await client.get_nodes()
+    meta = await settings_store.get_node_meta(session)
+    directions = await settings_store.get_routing(session)
+    # id, который headscale отдал другой машине (база headscale поднята
+    # заново или возвращена из старой копии), не должен приносить новой
+    # машине права прежней: ни правила, ни «админ», ни шлюз, ни направления.
+    # Хранимое снимет noderefs.prune в коллекторе, а до того - не выдаем.
+    reused = noderefs.stale_ids(nodes, await noderefs.load(session))
+    rules, meta, directions = noderefs.strip_stale(reused, rules, meta, directions)
+    if not nodes and _expects_nodes(rules, meta, directions):
+        # Пустой список при том, что панель знает ноды, - сбой ответа
+        # headscale (200 без поля nodes, прокси, полуподнятый сервер), а не
+        # «все ноды исчезли». Политика из такого списка теряет все правила на
+        # ноды и серверы, а пуш ее закрывает сеть. Коллектор это уже ловит, а
+        # запросы панели (сохранение правил, карточка ноды, удаление) пушили.
+        log.warning("Политика не собрана: headscale вернул пустой список нод")
+        return None
+    # Доступ с истекшим сроком не выдаем при любой сборке: снятие из списка
+    # (access_expiry) может отстать, а список - приехать из старого бэкапа.
+    rules = ruleterm.live(rules)
+    # Все адреса нод - IPv4 и IPv6: правило должно действовать одинаково
+    # по обоим, иначе нода «наполовину» открыта или закрыта.
+    server_ips = [
+        ip
+        for n in nodes
+        if effective_kind(n, meta) == "server"
+        for ip in aclgen._ips(n)
+    ]
+    # устройства не могут быть назначением — их IP отдаём генератору,
+    # чтобы он вычистил их из dst любого правила (см. aclgen.generate_policy)
+    device_ips = [
+        ip
+        for n in nodes
+        if effective_kind(n, meta) != "server"
+        for ip in aclgen._ips(n)
+    ]
+    admin_rules = [
+        {
+            "src": {"kind": "node", "value": nid},
+            "dst": {"kind": "servers", "value": ""},
+            "ports": "*",
+        }
+        for nid, e in meta.items()
+        if isinstance(e, dict) and e.get("admin")
+    ]
+    # правила направлений («кто → куда через ноду») тоже синтетические:
+    # хранится намерение, правило выводится из него (см. app/routing.py).
+    # id нод нужны, чтобы раскрыть групповые источники «все устройства» и
+    # «все серверы» — они хранятся группой, а не снимком списка
+    device_ids = [
+        str(n.get("id", "")) for n in nodes if effective_kind(n, meta) != "server"
+    ]
+    server_node_ids = [
+        str(n.get("id", "")) for n in nodes if effective_kind(n, meta) == "server"
+    ]
+    servers = set(server_node_ids)
+    route_rules = routing.acl_rules(
+        {did: d for did, d in directions.items() if str(d.get("via") or "") in servers},
+        device_ids,
+        server_node_ids,
+    )
+    # Теги, УЖЕ висящие на нодах, объявляем всегда — иначе следующий пуш
+    # выбросил бы из tagOwners роль, которая ни в одном правиле не участвует,
+    # и созданная роль тихо перестала бы существовать для headscale.
+    on_nodes = [t for n in nodes for t in node_tags(n)]
+    # выход в интернет через разрешённые шлюзы (via). id → IP для устройств,
+    # плюс служебные теги шлюзов надо объявить, даже если ни одно устройство
+    # их пока не использует (иначе тег «повиснет» и via сломается на следующем
+    # устройстве).
+    ip_by_id = {str(n.get("id", "")): ips for n in nodes if (ips := aclgen._ips(n))}
+    gateways = set(exitvia.gateways(meta)) & servers
+    active_gateways = {
+        nid for n in nodes
+        if (nid := str(n.get("id", ""))) in gateways
+        and exitvia.gateway_tag(nid) in node_tags(n)
+    }
+    exit_meta = {
+        nid: ({**entry, "exit_gateway": False} if nid not in active_gateways else entry)
+        for nid, entry in meta.items() if isinstance(entry, dict)
+    }
+    exit_via = exitvia.exit_via_grants(exit_meta, ip_by_id)
+    gw_tags = [exitvia.gateway_tag(i) for i in sorted(gateways)]
+    return PolicyInputs(
+        nodes=nodes,
+        meta=meta,
+        rules=rules,
+        admin_rules=admin_rules,
+        route_rules=route_rules,
+        server_ips=server_ips,
+        device_ips=device_ips,
+        tags=on_nodes + gw_tags,
+        exit_via=exit_via,
+        reused=reused,
+    )
+
+
 async def build_policy(
     session: AsyncSession,
     client: HeadscaleClient,
@@ -91,99 +218,17 @@ async def build_policy(
     а _last_pushed при этом не обновлялся — и самоисцеление расхождения не
     замечало. Сборщик должен быть один."""
     try:
-        rules = (
-            rules_override
-            if rules_override is not None
-            else await settings_store.get_acl_rules(session)
-        )
-        if nodes is None:
-            nodes = await client.get_nodes()
-        meta = await settings_store.get_node_meta(session)
-        directions = await settings_store.get_routing(session)
-        # id, который headscale отдал другой машине (база headscale поднята
-        # заново или возвращена из старой копии), не должен приносить новой
-        # машине права прежней: ни правила, ни «админ», ни шлюз, ни направления.
-        # Хранимое снимет noderefs.prune в коллекторе, а до того - не выдаем.
-        reused = noderefs.stale_ids(nodes, await noderefs.load(session))
-        rules, meta, directions = noderefs.strip_stale(reused, rules, meta, directions)
-        if not nodes and _expects_nodes(rules, meta, directions):
-            # Пустой список при том, что панель знает ноды, - сбой ответа
-            # headscale (200 без поля nodes, прокси, полуподнятый сервер), а не
-            # «все ноды исчезли». Политика из такого списка теряет все правила на
-            # ноды и серверы, а пуш ее закрывает сеть. Коллектор это уже ловит, а
-            # запросы панели (сохранение правил, карточка ноды, удаление) пушили.
-            log.warning("Политика не собрана: headscale вернул пустой список нод")
+        inp = await policy_inputs(session, client, nodes, rules_override)
+        if inp is None:
             return None
-        # Все адреса нод - IPv4 и IPv6: правило должно действовать одинаково
-        # по обоим, иначе нода «наполовину» открыта или закрыта.
-        server_ips = [
-            ip
-            for n in nodes
-            if effective_kind(n, meta) == "server"
-            for ip in aclgen._ips(n)
-        ]
-        # устройства не могут быть назначением — их IP отдаём генератору,
-        # чтобы он вычистил их из dst любого правила (см. aclgen.generate_policy)
-        device_ips = [
-            ip
-            for n in nodes
-            if effective_kind(n, meta) != "server"
-            for ip in aclgen._ips(n)
-        ]
-        admin_rules = [
-            {
-                "src": {"kind": "node", "value": nid},
-                "dst": {"kind": "servers", "value": ""},
-                "ports": "*",
-            }
-            for nid, e in meta.items()
-            if isinstance(e, dict) and e.get("admin")
-        ]
-        # правила направлений («кто → куда через ноду») тоже синтетические:
-        # хранится намерение, правило выводится из него (см. app/routing.py).
-        # id нод нужны, чтобы раскрыть групповые источники «все устройства» и
-        # «все серверы» — они хранятся группой, а не снимком списка
-        device_ids = [
-            str(n.get("id", "")) for n in nodes if effective_kind(n, meta) != "server"
-        ]
-        server_node_ids = [
-            str(n.get("id", "")) for n in nodes if effective_kind(n, meta) == "server"
-        ]
-        servers = set(server_node_ids)
-        route_rules = routing.acl_rules(
-            {did: d for did, d in directions.items() if str(d.get("via") or "") in servers},
-            device_ids,
-            server_node_ids,
-        )
-        # Теги, УЖЕ висящие на нодах, объявляем всегда — иначе следующий пуш
-        # выбросил бы из tagOwners роль, которая ни в одном правиле не участвует,
-        # и созданная роль тихо перестала бы существовать для headscale.
-        on_nodes = [t for n in nodes for t in node_tags(n)]
-        # выход в интернет через разрешённые шлюзы (via). id → IP для устройств,
-        # плюс служебные теги шлюзов надо объявить, даже если ни одно устройство
-        # их пока не использует (иначе тег «повиснет» и via сломается на следующем
-        # устройстве).
-        ip_by_id = {str(n.get("id", "")): ips for n in nodes if (ips := aclgen._ips(n))}
-        gateways = set(exitvia.gateways(meta)) & servers
-        active_gateways = {
-            nid for n in nodes
-            if (nid := str(n.get("id", ""))) in gateways
-            and exitvia.gateway_tag(nid) in node_tags(n)
-        }
-        exit_meta = {
-            nid: ({**entry, "exit_gateway": False} if nid not in active_gateways else entry)
-            for nid, entry in meta.items() if isinstance(entry, dict)
-        }
-        exit_via = exitvia.exit_via_grants(exit_meta, ip_by_id)
-        gw_tags = [exitvia.gateway_tag(i) for i in sorted(gateways)]
         return aclgen.generate_policy(
-            rules + admin_rules + route_rules,
-            nodes,
+            inp.rules + inp.admin_rules + inp.route_rules,
+            inp.nodes,
             settings.default_user,
-            server_ips,
-            device_ips,
-            on_nodes + gw_tags + list(extra_tags or []),
-            exit_via,
+            inp.server_ips,
+            inp.device_ips,
+            inp.tags + list(extra_tags or []),
+            inp.exit_via,
         )
     except HeadscaleError as exc:
         # headscale недоступен - обычное дело при его рестарте, без трейсбека

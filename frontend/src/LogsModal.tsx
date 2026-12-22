@@ -31,6 +31,7 @@ const ACTIONS: Record<string, string> = {
   node_refs_forget: 'Сняты настройки пропавшей ноды',
   node_id_reused: 'id ноды занят другой машиной',
   acl_rules_set: 'Изменён доступ',
+  acl_rule_expired: 'Срок доступа вышел',
   policy_set: 'Изменена политика',
   dns_update: 'Изменён DNS',
   apikey_create: 'Создан API-ключ',

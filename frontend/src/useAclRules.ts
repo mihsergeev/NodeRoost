@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { expiresMs } from './aclrules'
 import { ApiError, getPolicyRules, getToken, putPolicyRules, reusedIds, type AclRule, type AclRules } from './api'
 import { useI18n } from './i18n'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
@@ -54,6 +55,30 @@ export function useAclRules(onUnauthorized: () => void) {
     void reload()
   }, [reload])
 
+  // Срок ближайшего доступа вышел - панель его сняла: перечитываем список, иначе
+  // правка ушла бы со старой версией набора и вернулась отказом. Ошибку не
+  // показываем: человек ничего не нажимал, а список на экране еще годен.
+  useEffect(() => {
+    if (!snapshot) return
+    const next = Math.min(...snapshot.rules.map(expiresMs))
+    if (!Number.isFinite(next)) return
+    // 5 с сверх срока - на снятие; не чаще раза в 15 с и не дольше предела setTimeout
+    const wait = Math.min(Math.max(next - Date.now() + 5_000, 15_000), 2_000_000_000)
+    let stale = false
+    const id = setTimeout(async () => {
+      // requestInFlight не занимаем: пока идет этот запрос, человек может
+      // сохранять правку, и она важнее - ответ тогда отбрасываем
+      const current = await getPolicyRules().catch(() => null)
+      if (stale) return
+      const fresh = !requestInFlight.current && validSnapshot(current) ? current : null
+      setSnapshot((s) => fresh ?? (s && { ...s })) // копия - взвести таймер заново
+    }, wait)
+    return () => {
+      stale = true
+      clearTimeout(id)
+    }
+  }, [snapshot])
+
   async function save(next: AclRule[]) {
     if (!snapshot || requestInFlight.current) return
     const token = getToken()
@@ -67,7 +92,7 @@ export function useAclRules(onUnauthorized: () => void) {
       const updated = await stepUp.run(
         {
           title: t('Изменение доступов'),
-          hint: t('Новое правило открывает доступ в сети. Подтвердите паролем.'),
+          hint: t('Новое правило или более долгий срок открывает доступ в сети. Подтвердите паролем.'),
           action: t('Сохранить'),
         },
         () => putPolicyRules(next, revision),

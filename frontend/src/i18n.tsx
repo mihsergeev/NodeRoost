@@ -471,8 +471,76 @@ const EN: Record<string, string> = {
   'Ни одна нода не раздаёт маршрут к этому адресу — правило ничего не изменит.':
     'No node advertises a route to this address — the rule will change nothing.',
   'Убрать доступ': 'Revoke access',
-  'Убрать доступ — крестиком на нужном чипе. Выдать сразу нескольким — кнопкой выше; точечно — внутри карточки ноды.':
-    'Revoke with the cross on a chip. Grant to several at once with the button above; one by one from a node’s card.',
+  // срок и заметка доступа
+  'Срок и заметка': 'Term and note',
+  'Срок доступа': 'Access term',
+  'Без срока': 'No end date',
+  '1 час': '1 hour',
+  '1 день': '1 day',
+  '3 дня': '3 days',
+  '7 дней': '7 days',
+  '30 дней': '30 days',
+  'До даты…': 'Until a date…',
+  'Заметка': 'Note',
+  'кому и зачем': 'for whom and why',
+  'Эта дата уже прошла': 'This date has already passed',
+  'Когда срок выйдет, панель сама снимет доступ.': 'When the term ends, the panel revokes the access itself.',
+  'За сутки придет алерт, если они настроены.': 'An alert comes a day before, if alerts are set up.',
+  'Доступ на этот порт здесь уже выдан (пар: {n}) - срок у него станет новым.':
+    'Access to this port is already granted here (pairs: {n}) - its term will be replaced.',
+  'Выдан {date}': 'Granted {date}',
+  'срок вышел': 'term ended',
+  'еще {n} мин': '{n} min left',
+  'еще {n} ч': '{n} h left',
+  'еще {n} дн.': '{n} d left',
+  'Срок доступа вышел': 'Access term ended',
+  // проверка доступа
+  'Проверить доступ': 'Check access',
+  'Откуда': 'From',
+  'IP-адрес (например, за нодой)': 'IP address (for example, behind a node)',
+  'IP-адрес': 'IP address',
+  'Дойдет': 'Gets through',
+  'Дойдет до порта {port}': 'Gets through to port {port}',
+  'Дойдет. Открыто: {open}': 'Gets through. Open: {open}',
+  'Не дойдет': 'Does not get through',
+  'Идет мимо сети': 'Goes outside the network',
+  'Через ноду «{name}»': 'Through node “{name}”',
+  'Это адрес ноды «{name}».': 'This is the address of node “{name}”.',
+  'Правила для этой пары:': 'Rules for this pair:',
+  'админ-устройство': 'admin device',
+  'направление': 'direction',
+  'Нет правила: доступ к этой цели не выдан ни на один порт.':
+    'No rule: access to this target is not granted on any port.',
+  'Порт {port} закрыт. Открыто: {open}.': 'Port {port} is closed. Open: {open}.',
+  '«{name}» - устройство, а к устройствам доступ не открывают. Сделайте его сервером, если к нему нужно ходить.':
+    '“{name}” is a device, and devices cannot be opened for access. Make it a server if others need to reach it.',
+  '«{name}» не в сети.': '“{name}” is offline.',
+  '«{name}» получила id другой машины: выданное самой ноде на нее не действует. Примите машину в карточке ноды.':
+    '“{name}” got the id of another machine: rules for the node itself do not apply to it. Accept the machine in the node card.',
+  'Если в клиенте выбран выход через шлюз ({name}), соединение идет через него.':
+    'If the client uses a gateway ({name}) for the internet, the connection goes through it.',
+  'Весь интернет этой ноды идет через шлюз «{name}».': 'All internet traffic of this node goes through the gateway “{name}”.',
+  'Интернет этой ноды идет через шлюз «{name}», а он сейчас не раздает выход: не в сети или выход не одобрен.':
+    'The internet of this node goes through the gateway “{name}”, which gives no exit now: it is offline or the exit is not approved.',
+  'Это адрес внутри сети, но ни у одной ноды его нет.':
+    'This address belongs to the mesh, but no node has it.',
+  'Этот адрес раздает «{name}», а она не в сети.': 'This address is served by “{name}”, which is offline.',
+  '«{name}» предлагает маршрут к этому адресу, но он не одобрен. Одобрите его в карточке ноды.':
+    '“{name}” offers a route to this address, but it is not approved. Approve it in the node card.',
+  'Ни одна нода не раздает маршрут к этому адресу.': 'No node serves a route to this address.',
+  'Это одна и та же нода, правило ей не нужно.': 'This is the same node, it needs no rule.',
+  '«{name}» сама раздает эту сеть и ходит туда напрямую. Правила на это не действуют.':
+    '“{name}” serves this network itself and reaches it directly. The rules do not apply to that.',
+  'Адрес публичный, и ни одна нода его не раздает: соединение идет мимо сети, правила на него не действуют.':
+    'The address is public and no node serves it: the connection goes outside the mesh and the rules do not apply to it.',
+  'Источник должен принимать маршруты. На Linux это включают отдельно: tailscale set --accept-routes.':
+    'The source must accept routes. On Linux this is turned on separately: tailscale set --accept-routes.',
+  'В headscale сейчас другая политика. Панель сверяет ее раз в минуту, повторите проверку позже.':
+    'headscale has a different policy right now. The panel reconciles it once a minute, check again later.',
+  'Проверены правила, связь и маршруты. Если соединения нет, смотрите на самой машине: запущена ли программа на этом порту и пускает ли файрвол.':
+    'Rules, connectivity and routes were checked. If there is still no connection, look at the machine itself: is the program running on this port and does the firewall let it in.',
+  'Убрать доступ — крестиком на нужном чипе, срок и заметка — нажатием на него. Выдать сразу нескольким — кнопкой выше; точечно — внутри карточки ноды.':
+    'Revoke with the cross on a chip; click the chip for the end date and the note. Grant to several at once with the button above; one by one from a node’s card.',
   'Кому разрешить и куда. Слева можно отметить несколько, справа — один вариант назначения.':
     'Who is allowed, and where. Tick as many as you like on the left; pick one kind of destination on the right.',
   'Отдельные серверы': 'Specific servers',
@@ -869,8 +937,8 @@ const EN: Record<string, string> = {
   'Скрипт содержит ключ, которым любая машина подключится к сети с ролями этой ноды. Подтвердите паролем.':
     'The script contains a key that lets any machine join the network with the roles of this node. Confirm with your password.',
   'Изменение доступов': 'Change access rules',
-  'Новое правило открывает доступ в сети. Подтвердите паролем.':
-    'A new rule opens access in the network. Confirm with your password.',
+  'Новое правило или более долгий срок открывает доступ в сети. Подтвердите паролем.':
+    'A new rule or a longer term opens access in the network. Confirm with your password.',
   'Админ-устройство': 'Admin device',
   'Флаг открывает устройству все серверы сети на всех портах. Подтвердите паролем.':
     'The flag opens every server in the network on every port to this device. Confirm with your password.',

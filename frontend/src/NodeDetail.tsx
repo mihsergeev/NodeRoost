@@ -5,13 +5,17 @@ import {
   getAgent,
   getDnsRecords,
   updateAgent,
-  type AclSelector,
+  type AclRule,
   type AgentCfg,
   type DnsRecord,
   type Node,
 } from './api'
 import { ReusedBanner } from './AcceptMachine'
-import { dnsGrantTarget, dnsTargetIsDevice, groupGrants, portLabel, selLabel, toggleRule } from './aclui'
+import { AccessCheckModal } from './AccessCheckModal'
+import { selKey, toggleRule } from './aclrules'
+import { dnsGrantTarget, dnsTargetIsDevice, groupGrants, portLabel } from './aclui'
+import { RuleChip } from './RuleChip'
+import { TermModal } from './TermModal'
 import { GrantModal } from './GrantModal'
 import { Menu } from './Menu'
 import { NodeEditModal } from './NodeEditModal'
@@ -70,6 +74,8 @@ export function NodeDetail({
   // доступ к цели имени из предупреждения DNS: окно «кто может подключаться» к
   // той ноде, с этой нодой уже отмеченной
   const [dnsGrant, setDnsGrant] = useState<Node | null>(null)
+  const [editRule, setEditRule] = useState<AclRule | null>(null)
+  const [checkOpen, setCheckOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   // Состояние агента показываем прямо здесь: раньше оно жило только в окне
@@ -166,33 +172,25 @@ export function NodeDetail({
     else setError(err instanceof Error ? err.message : t('Ошибка'))
   }
 
-  // role 'target' — вход (src=other, dst=нода); 'source' — исход (src=нода, dst=other).
-  function removePair(other: AclSelector, port: string, role: 'target' | 'source') {
-    if (rules === null) return
-    const self: AclSelector = { kind: 'node', value: node.id }
-    const [src, dst] = role === 'target' ? [other, self] : [self, other]
-    void saveRules(toggleRule(rules, src, dst, port, false))
-  }
-
-  // редактируемые строки доступа (порт → чипы «×»); role задаёт стрелку и удаление
+  // редактируемые строки доступа (порт → чипы); role задаёт стрелку
   const renderRows = (rows: typeof inRows, role: 'target' | 'source') =>
     rows.map((row) => (
       <div key={row.port} className="grant-row">
         <span className="port-badge">{portLabel(row.port, t)}</span>
         <span className="grant-arrow">{role === 'target' ? '←' : '→'}</span>
         <span className="ent-chips">
-          {row.others.map((o) => (
-            <span key={`${o.kind}:${o.value}`} className="ent-chip">
-              {selLabel(o, nodes, t)}
-              <button
-                className="chip-x"
-                disabled={saving || rulesLoading}
-                aria-label={t('Убрать')}
-                onClick={() => removePair(o, row.port, role)}
-              >
-                ×
-              </button>
-            </span>
+          {row.others.map(({ sel, rule }) => (
+            <RuleChip
+              key={selKey(sel)}
+              sel={sel}
+              rule={rule}
+              nodes={nodes}
+              disabled={saving || rulesLoading}
+              onEdit={() => setEditRule(rule)}
+              onRemove={() => {
+                if (rules) void saveRules(toggleRule(rules, rule.src, rule.dst, rule.ports, false))
+              }}
+            />
           ))}
         </span>
       </div>
@@ -451,7 +449,12 @@ export function NodeDetail({
 
       {/* ДОСТУП — редактируется прямо здесь */}
       <div className="card">
-        <h3>{t('Доступ')}</h3>
+        <div className="access-block-head">
+          <h3>{t('Доступ')}</h3>
+          <button className="ghost small" onClick={() => setCheckOpen(true)}>
+            {t('Проверить доступ')}
+          </button>
+        </div>
         {error && <p className="form-error">{error}</p>}
         {rulesError && <p className="form-error" role="alert">{rulesError}</p>}
         {node.admin && (
@@ -672,6 +675,28 @@ tailscale set --exit-node=`}</pre>
             setAddRole(null)
             saveRules(next)
           }}
+        />
+      )}
+      {editRule && rules && (
+        <TermModal
+          rule={editRule}
+          rules={rules}
+          nodes={nodes}
+          onClose={() => setEditRule(null)}
+          onApply={(next) => {
+            setEditRule(null)
+            saveRules(next)
+          }}
+        />
+      )}
+      {checkOpen && (
+        <AccessCheckModal
+          nodes={nodes}
+          // к серверу спрашивают «кто дойдет сюда», у устройства - «куда дойдет оно»
+          initialSrc={node.kind === 'server' ? '' : node.id}
+          initialDst={node.kind === 'server' ? node.id : ''}
+          onClose={() => setCheckOpen(false)}
+          onUnauthorized={onUnauthorized}
         />
       )}
       {stepUpModal}

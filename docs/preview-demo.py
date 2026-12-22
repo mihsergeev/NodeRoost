@@ -197,6 +197,13 @@ class DemoState:
         if method == "POST" and path == "/api/policy/resolve-host":
             host = str(body.get("host", "example.com"))
             return 200, {"host": host, "ips": self.resolve(host), "note": "Local demo resolution"}
+        if method == "POST" and path == "/api/policy/check":
+            # Demo answer for a pair of nodes: only rules between the two nodes themselves.
+            rules = [{"origin": "rule", "expires_at": "", "note": "", "covers": True, **x}
+                     for x in r["/api/policy/rules"]["rules"]
+                     if x["src"]["value"] == body.get("src") and x["dst"]["value"] == body.get("dst_node")]
+            return 200, {"verdict": "ok" if rules else "blocked", "rules": rules, "notes": [], "via": "",
+                         "dst_name": "", "problems": [] if rules else [{"code": "no_rule", "name": ""}]}
         if method == "PUT" and path == "/api/policy/rules":
             rules = body.get("rules", [])
             r[path] = {"rules": rules, "generated": json.dumps({"demo_rules": rules}, indent=2)}

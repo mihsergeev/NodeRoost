@@ -22,6 +22,7 @@ from app.api import (
     settings as settings_api,
 )
 from app import geoip
+from app.access_expiry import access_expiry_loop
 from app.autobackup import backup_loop
 from app.bootstrap import ensure_admin
 from app.collector import collector_loop
@@ -90,12 +91,14 @@ def create_app() -> FastAPI:
         collector_task = asyncio.create_task(collector_loop(session_factory, settings))
         backup_task = asyncio.create_task(backup_loop(session_factory, settings))
         routing_task = asyncio.create_task(routing_loop(session_factory, settings))
+        expiry_task = asyncio.create_task(access_expiry_loop(session_factory, settings))
         yield
         warm_task.cancel()
         hb_task.cancel()
         collector_task.cancel()
         backup_task.cancel()
         routing_task.cancel()
+        expiry_task.cancel()
         await engine.dispose()
 
     # доки/схему API отдаём только в debug — в проде не раскрываем поверхность API

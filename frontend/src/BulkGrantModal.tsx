@@ -1,7 +1,9 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { ApiError, type AclRule, type AclSelector, type Node } from './api'
-import { PORT_OPTS, parseSel, portHint, roleList, toggleRule } from './aclui'
+import { replacedTerms, toggleRule } from './aclrules'
+import { PORT_OPTS, parseSel, portHint, roleList } from './aclui'
 import { useI18n } from './i18n'
+import { TermFields, useTerm } from './TermFields'
 import { useHostResolution } from './useHostResolution'
 import { useModalDismiss } from './useModalDismiss'
 
@@ -48,6 +50,7 @@ export function BulkGrantModal({
   const [busy, setBusy] = useState(false)
   const [destErr, setDestErr] = useState<string | null>(null)
   const [portTouched, setPortTouched] = useState(false)
+  const term = useTerm()
 
   const allTargets = destKind === 'all'
 
@@ -182,10 +185,31 @@ export function BulkGrantModal({
     destKind === 'all' ||
     (destKind === 'servers' && targets.size > 0) ||
     (destKind === 'external' && !!dest.trim())
-  const canApply = who.size > 0 && hasTarget && !!portVal && totalPairs > 0 && !busy
+  const termVal = term.value()
+  const canApply =
+    who.size > 0 && hasTarget && !!portVal && totalPairs > 0 && !!termVal && !busy
+  // сайт еще не разрешен в IP - о повторной выдаче предупреждаем только для
+  // введенных прямо адреса или подсети
+  const knownDsts: AclSelector[] =
+    destKind === 'all'
+      ? [{ kind: 'servers', value: '' }]
+      : destKind === 'servers'
+        ? [...targets].map(parseSel)
+        : [{ kind: 'cidr', value: dest.trim() }]
+  const replaced = termVal
+    ? replacedTerms(
+        rules,
+        [...who].flatMap((w) =>
+          knownDsts.map((d): [AclSelector, AclSelector] => [parseSel(w), d]),
+        ),
+        portVal,
+        termVal.expires_at,
+      )
+    : 0
 
   async function apply() {
-    if (!canApply) return
+    const chosen = term.value()
+    if (!canApply || !chosen) return
     setBusy(true)
     setDestErr(null)
     try {
@@ -209,7 +233,7 @@ export function BulkGrantModal({
         const src = parseSel(wk)
         for (const dst of dsts) {
           if (src.kind === 'node' && dst.kind === 'node' && src.value === dst.value) continue
-          next = toggleRule(next, src, dst, portVal, true)
+          next = toggleRule(next, src, dst, portVal, true, chosen)
         }
       }
       onApply(next)
@@ -383,6 +407,13 @@ export function BulkGrantModal({
             <span className="muted small port-hint">{portHint(customPort, t)}</span>
           )}
         </div>
+
+        <TermFields term={term} />
+        {replaced > 0 && (
+          <p className="muted small grant-note grant-warn">
+            {t('Доступ на этот порт здесь уже выдан (пар: {n}) - срок у него станет новым.', { n: replaced })}
+          </p>
+        )}
 
         {/* то, что получится, одной строкой: иначе из двух списков и трёх
             переключателей не собирается понимание, что именно сейчас выдастся */}

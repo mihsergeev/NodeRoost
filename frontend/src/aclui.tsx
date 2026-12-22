@@ -1,4 +1,5 @@
 import type { AclRule, AclSelector, DnsRecord, Node } from './api'
+import { expandRules, selKey } from './aclrules'
 
 type Tr = (s: string, p?: Record<string, string | number>) => string
 
@@ -12,10 +13,6 @@ export const PORT_OPTS: [string, string][] = [
   ['*', 'любой порт'],
 ]
 const PORT_ORDER = new Map(PORT_OPTS.map(([p], i) => [p, i] as const))
-
-export function selKey(sel: AclSelector): string {
-  return `${sel.kind}:${sel.value}`
-}
 
 export function parseSel(s: string): AclSelector {
   const i = s.indexOf(':')
@@ -70,43 +67,10 @@ export function portHint(port: string, t: Tr): string {
     : t('порт {p} — нестандартный', { p })
 }
 
-// Разворачиваем правила в «одно правило = один порт» (сплит по запятой) с дедупом.
-export function expandRules(rules: AclRule[]): AclRule[] {
-  const out: AclRule[] = []
-  const seen = new Set<string>()
-  for (const r of rules) {
-    for (const p of String(r.ports)
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)) {
-      const k = `${selKey(r.src)}>${selKey(r.dst)}|${p}`
-      if (seen.has(k)) continue
-      seen.add(k)
-      out.push({ src: r.src, dst: r.dst, ports: p })
-    }
-  }
-  return out
-}
-
-// Включить/выключить связь src→dst:port, вернуть новый (развёрнутый) набор.
-export function toggleRule(
-  rules: AclRule[],
-  src: AclSelector,
-  dst: AclSelector,
-  port: string,
-  on: boolean,
-): AclRule[] {
-  const sk = selKey(src)
-  const dk = selKey(dst)
-  const next = expandRules(rules).filter(
-    (r) => !(selKey(r.src) === sk && selKey(r.dst) === dk && r.ports === port),
-  )
-  if (on) next.push({ src, dst, ports: port })
-  return next
-}
-
 // Группировка выдач: lens 'who' — по источнику (кому дали), 'server' — по назначению (кто ходит сюда).
-export type GrantRow = { port: string; others: AclSelector[] }
+// other - вторая сторона выдачи вместе с самим правилом (срок, заметка).
+export type GrantOther = { sel: AclSelector; rule: AclRule }
+export type GrantRow = { port: string; others: GrantOther[] }
 export type Grant = { entity: AclSelector; rows: GrantRow[] }
 
 const KIND_ORDER: Record<AclSelector['kind'], number> = {
@@ -121,7 +85,7 @@ const KIND_ORDER: Record<AclSelector['kind'], number> = {
 export function groupGrants(rules: AclRule[], lens: 'who' | 'server'): Grant[] {
   const map = new Map<
     string,
-    { entity: AclSelector; ports: Map<string, Map<string, AclSelector>> }
+    { entity: AclSelector; ports: Map<string, Map<string, GrantOther>> }
   >()
   for (const r of expandRules(rules)) {
     const entity = lens === 'who' ? r.src : r.dst
@@ -137,7 +101,7 @@ export function groupGrants(rules: AclRule[], lens: 'who' | 'server'): Grant[] {
       pm = new Map()
       g.ports.set(r.ports, pm)
     }
-    pm.set(selKey(other), other)
+    pm.set(selKey(other), { sel: other, rule: r })
   }
   const grants = [...map.values()].map((g) => ({
     entity: g.entity,

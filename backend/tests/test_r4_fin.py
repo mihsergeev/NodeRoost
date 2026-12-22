@@ -110,6 +110,14 @@ def _ports(policy):
             if d.startswith("100.64.0.5:")}
 
 
+async def _saved_rules(session) -> list[dict]:
+    """Правила в хранилище без даты выдачи: ее ставит сервер."""
+    return [
+        {k: v for k, v in r.items() if k != "created_at"}
+        for r in await settings_store.get_acl_rules(session)
+    ]
+
+
 async def test_rules_push_runs_outside_the_settings_lock(session, monkeypatch, _no_step_up):
     from app.api import policy as api_policy
     from app.api.policy import _rules_revision
@@ -126,7 +134,7 @@ async def test_rules_push_runs_outside_the_settings_lock(session, monkeypatch, _
         await _put_rules(session, [_rule("80")], _rules_revision([]))
     assert e.value.status_code == 409
     assert hs.pushes == pushes
-    assert await settings_store.get_acl_rules(session) == [_rule("22")]
+    assert await _saved_rules(session) == [_rule("22")]
 
 
 async def test_refused_rules_push_restores_previous_rules(session, monkeypatch, _no_step_up):
@@ -138,9 +146,9 @@ async def test_refused_rules_push_restores_previous_rules(session, monkeypatch, 
     await _put_rules(session, [_rule("22")], _rules_revision([]))
     hs.refuse_push = hs.pushes + 1
     with pytest.raises(HTTPException) as e:
-        await _put_rules(session, [_rule("22"), _rule("443")], _rules_revision([_rule("22")]))
+        await _put_rules(session, [_rule("22"), _rule("443")], _rules_revision(await settings_store.get_acl_rules(session)))
     assert e.value.status_code == 400 and "policy refused" in e.value.detail
-    assert await settings_store.get_acl_rules(session) == [_rule("22")]
+    assert await _saved_rules(session) == [_rule("22")]
     # политика сверена с прежними правилами повторным пушем
     assert hs.pushes == hs.refuse_push + 1
     assert "22" in ",".join(_ports(hs.policy))
@@ -168,9 +176,9 @@ async def test_cancelled_rules_push_is_rolled_back(session, monkeypatch, _no_ste
 
     monkeypatch.setattr(hs, "set_policy", cancel_first)
     with scope:
-        await _put_rules(session, [_rule("22"), _rule("443")], _rules_revision([_rule("22")]))
+        await _put_rules(session, [_rule("22"), _rule("443")], _rules_revision(await settings_store.get_acl_rules(session)))
     assert scope.cancelled_caught
-    assert await settings_store.get_acl_rules(session) == [_rule("22")]
+    assert await _saved_rules(session) == [_rule("22")]
     assert "22" in ",".join(_ports(hs.policy))
     assert "443" not in ",".join(_ports(hs.policy))
 

@@ -15,28 +15,10 @@
 
 from __future__ import annotations
 
-import ipaddress
 import json
 
-from app.aclgen import VIS_PORT, _ipv4
+from app.aclgen import VIS_PORT, _ipv4, selector_matches, split_dst
 from app.nodekind import node_tags
-
-
-def _split_dst(entry: str) -> tuple[str, str]:
-    """«100.64.0.5:443» -> («100.64.0.5», «443»), «tag:web:*» -> («tag:web», «*»)."""
-    host, _, ports = str(entry).rpartition(":")
-    return (host, ports) if host else (str(entry), "*")
-
-
-def _matches(selector: str, ip: str, tags: list[str]) -> bool:
-    if selector == "*" or selector == ip or selector in tags:
-        return True
-    if "/" in selector and ip:
-        try:
-            return ipaddress.ip_address(ip) in ipaddress.ip_network(selector, strict=False)
-        except ValueError:
-            return False
-    return False
 
 
 def _reachable(acls: list[dict], src_ip: str, src_tags: list[str], dst_ip: str, dst_tags: list[str]) -> bool:
@@ -45,11 +27,11 @@ def _reachable(acls: list[dict], src_ip: str, src_tags: list[str], dst_ip: str, 
     for acl in acls:
         if acl.get("action", "accept") != "accept":
             continue
-        if not any(_matches(str(s), src_ip, src_tags) for s in acl.get("src") or []):
+        if not any(selector_matches(str(s), src_ip, src_tags) for s in acl.get("src") or []):
             continue
         for entry in acl.get("dst") or []:
-            host, ports = _split_dst(entry)
-            if ports != VIS_PORT and _matches(host, dst_ip, dst_tags):
+            host, ports = split_dst(entry)
+            if ports != VIS_PORT and selector_matches(host, dst_ip, dst_tags):
                 return True
     return False
 

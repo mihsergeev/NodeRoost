@@ -463,7 +463,8 @@ async def test_mass_change_refuses_edits_until_accepted_then_the_edit_applies(ap
     # принятое больше не снимается и не удерживается
     async with api.factory() as s:
         assert await noderefs.prune(s, list(net.nodes.values()), now=LATER + timedelta(minutes=10)) == []
-        assert await settings_store.get_acl_rules(s) == [_rule("811", "22")]
+        (kept,) = await settings_store.get_acl_rules(s)
+        assert kept.pop("created_at") and kept == _rule("811", "22")
     # остальные ждут своего принятия
     _taken_reply(await api.post("/api/nodes/813/meta", json={"description": "x"}, headers=h), "813")
     assert await _actions_api(api, "node_accept") == ["811", "812"]

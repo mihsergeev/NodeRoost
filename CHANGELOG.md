@@ -5,6 +5,27 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.35.0] - 2026-12-22
+
+### Added
+
+- Access for a while: a rule can have an end date (from an hour to any date). When it passes, the panel removes the rule from the network and from the list and writes it to the log. An alert comes a day before the end; access granted for a day or less does not send one. If headscale does not take the policy and the access cannot be removed for 10 minutes, an alert says so. A rule whose term has passed is never put into the policy, even if the list of rules comes from an old backup.
+- A note at a rule, up to 200 characters: who it is for and why. The panel also keeps the date when a rule was granted. Rules created before this version have no date.
+- "Check access" on the Access page and in the node card: whether one node gets through to another node or to an address behind a node, on a given port, by which rule, and if not, why (no rule, the port is closed, a node is offline, the target is a device, the route is not approved). It uses the same rules the panel sends to headscale. API: `POST /api/policy/check`.
+- The log says which rules were granted, changed and revoked. Before, it only had their number.
+
+### Changed
+
+- Changing a note or making a term shorter does not ask for the password. A new rule, a longer term and removing the term do.
+- Splitting or merging the ports of a rule without adding any no longer asks for the password.
+
+### Upgrade notes
+
+- Rules that exist now stay without an end date.
+- `PUT /api/policy/rules` keeps the term and the note of a rule if the request does not have these fields; if several old rules match, the earliest term is taken. Send an empty string to clear them.
+- After rules have been saved in 0.35.0, the Access page of 0.34.0 does not open them. To go back to 0.34.0, restore the backup made before the update.
+- When access ends, new connections are closed. A TCP connection that is already open can live on while the two nodes still see each other through another rule: Tailscale checks rules when a connection starts.
+
 ## [0.34.0] - 2026-12-22
 
 ### Added

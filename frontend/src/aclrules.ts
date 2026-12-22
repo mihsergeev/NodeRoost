@@ -1,0 +1,126 @@
+// Правка набора правил доступа и их сроков. Без React и JSX: этот файл грузят
+// node-тесты (tests/aclrules.test.mjs).
+import type { AclRule, AclSelector } from './api'
+
+type Tr = (s: string, p?: Record<string, string | number>) => string
+
+// Срок и заметка выдачи. expires_at: ISO 8601, пусто - бессрочно.
+export type RuleTerm = { expires_at: string; note: string }
+
+export function selKey(sel: AclSelector): string {
+  return `${sel.kind}:${sel.value}`
+}
+
+function pairKey(src: AclSelector, dst: AclSelector, port: string): string {
+  return `${selKey(src)}>${selKey(dst)}|${port}`
+}
+
+// До какого момента действует правило, мс; бессрочное - бесконечность.
+export function expiresMs(rule: { expires_at?: string }): number {
+  return rule.expires_at ? Date.parse(rule.expires_at) : Infinity
+}
+
+// Разворачиваем правила в «одно правило = один порт» (сплит по запятой). Из двух
+// правил на одно и то же остается более долгое: именно оно и действует в сети.
+export function expandRules(rules: AclRule[]): AclRule[] {
+  const out = new Map<string, AclRule>()
+  for (const r of rules) {
+    for (const p of String(r.ports)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      const k = pairKey(r.src, r.dst, p)
+      const seen = out.get(k)
+      if (!seen || expiresMs(r) > expiresMs(seen)) out.set(k, { ...r, ports: p })
+    }
+  }
+  return [...out.values()]
+}
+
+// Включить/выключить связь src→dst:port, вернуть новый (развёрнутый) набор.
+// Повторная выдача заменяет срок, а прежнюю заметку без новой не стирает.
+export function toggleRule(
+  rules: AclRule[],
+  src: AclSelector,
+  dst: AclSelector,
+  port: string,
+  on: boolean,
+  term: RuleTerm = { expires_at: '', note: '' },
+): AclRule[] {
+  const key = pairKey(src, dst, port)
+  const all = expandRules(rules)
+  const prev = all.find((r) => pairKey(r.src, r.dst, r.ports) === key)
+  const next = all.filter((r) => r !== prev)
+  if (on) {
+    next.push({
+      src,
+      dst,
+      ports: port,
+      expires_at: term.expires_at,
+      note: term.note || prev?.note || '',
+      ...(prev?.created_at ? { created_at: prev.created_at } : {}),
+    })
+  }
+  return next
+}
+
+// Поменять срок и заметку уже выданного доступа, не трогая остальное. Если срок
+// вышел, пока окно было открыто, доступа в наборе уже нет - выдаем его заново.
+export function setRuleTerm(rules: AclRule[], rule: AclRule, term: RuleTerm): AclRule[] {
+  const key = pairKey(rule.src, rule.dst, rule.ports)
+  const all = expandRules(rules)
+  const found = all.some((r) => pairKey(r.src, r.dst, r.ports) === key)
+  if (!found) return [...all, { src: rule.src, dst: rule.dst, ports: rule.ports, ...term }]
+  return all.map((r) => (pairKey(r.src, r.dst, r.ports) === key ? { ...r, ...term } : r))
+}
+
+// У скольких пар доступ на этот порт уже выдан с другим сроком: выдача его
+// заменит, в том числе бессрочный - временным. Об этом окно предупреждает.
+export function replacedTerms(
+  rules: AclRule[],
+  pairs: [AclSelector, AclSelector][],
+  port: string,
+  expiresAt: string,
+): number {
+  const known = new Map(
+    expandRules(rules).map((r) => [pairKey(r.src, r.dst, r.ports), r.expires_at ?? '']),
+  )
+  return pairs.filter(([src, dst]) => {
+    const was = known.get(pairKey(src, dst, port))
+    return was !== undefined && was !== expiresAt
+  }).length
+}
+
+export const TERM_OPTS: [string, string][] = [
+  ['', 'Без срока'],
+  ['1', '1 час'],
+  ['24', '1 день'],
+  ['72', '3 дня'],
+  ['168', '7 дней'],
+  ['720', '30 дней'],
+  ['custom', 'До даты…'],
+]
+
+// Выбор в форме → ISO. null - дата не введена или уже прошла.
+export function termExpiry(choice: string, custom: string, now = Date.now()): string | null {
+  if (!choice) return ''
+  const at = choice === 'custom' ? new Date(custom).getTime() : now + Number(choice) * 3_600_000
+  return Number.isFinite(at) && at > now ? new Date(at).toISOString() : null
+}
+
+// ISO → значение поля datetime-local (в часовом поясе браузера).
+export function toLocalInput(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+// Сколько осталось доступу: «еще 3 дн.», «еще 5 ч», «еще 12 мин».
+export function leftText(expiresAt: string, t: Tr, now = Date.now()): string {
+  const minutes = Math.ceil((Date.parse(expiresAt) - now) / 60_000)
+  if (!(minutes > 0)) return t('срок вышел')
+  if (minutes < 60) return t('еще {n} мин', { n: minutes })
+  if (minutes < 48 * 60) return t('еще {n} ч', { n: Math.floor(minutes / 60) })
+  return t('еще {n} дн.', { n: Math.floor(minutes / 1440) })
+}

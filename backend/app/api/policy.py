@@ -8,7 +8,7 @@ from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import ValidationError
 
-from app import audit, noderefs, policy_apply, settings_store
+from app import accesscheck, audit, noderefs, policy_apply, ruleterm, settings_store
 from app.api.auth import confirm_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
@@ -16,6 +16,8 @@ from app.hs_client import HeadscaleError, get_client
 from app.hs_util import hs_call, norm_ts, require_hs
 from app.nodekind import effective_kind, node_tags
 from app.schemas import (
+    AccessCheckIn,
+    AccessCheckOut,
     AclRule,
     AclRulesIn,
     AclRulesOut,
@@ -91,35 +93,48 @@ def _rules_revision(rules: list[dict]) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def _rule_key(rule: dict) -> str:
-    return json.dumps(rule, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
 def grants_more(new: list[dict], old: list[dict]) -> bool:
-    """Есть ли в новом наборе правило, которого не было в старом.
+    """Открывает ли новый набор больше прежнего (ruleterm.widening).
 
-    Правила панели только разрешают (accept), поэтому удаление правила или
-    перестановка доступа не расширяют. Подтверждение паролем спрашиваем только
-    когда появляется новое или измененное правило: снять лишний доступ должно
-    быть можно быстро и без лишних вопросов.
+    Правила панели только разрешают (accept), поэтому удаление правила,
+    перестановка, заметка и более ранний срок доступа не расширяют.
+    Подтверждение паролем спрашиваем, только когда появляется новый доступ или
+    срок уходит дальше: снять лишнее должно быть можно быстро и без вопросов.
     """
-    known = {_rule_key(r) for r in _as_submitted(old)}
-    return any(_rule_key(r) not in known for r in new)
+    return bool(ruleterm.widening(new, _as_submitted(old)))
 
 
 def new_rule_nodes(new: list[dict], old: list[dict]) -> set[str]:
-    """id нод в новых и измененных правилах. Правило, которое уже лежит в
-    списке как есть, сюда не попадает: правке остальных оно не мешает."""
-    known = {_rule_key(r) for r in _as_submitted(old)}
+    """id нод в правилах, которые открывают новый доступ. Правило, которое уже
+    лежит в списке, сюда не попадает: правке остальных оно не мешает."""
     out: set[str] = set()
-    for r in new:
-        if _rule_key(r) in known:
-            continue
+    for r in ruleterm.widening(new, _as_submitted(old)):
         for side in ("src", "dst"):
             sel = r.get(side) or {}
             if sel.get("kind") == "node" and sel.get("value"):
                 out.add(str(sel["value"]))
     return out
+
+
+def _shown(rules: list[dict]) -> list[AclRule]:
+    """Правила для ответа: пустые срок и заметка - строкой, а не null."""
+    return [
+        AclRule(**{**dict.fromkeys(ruleterm.EXTRA_FIELDS, ""), **r}) for r in rules
+    ]
+
+
+def _refuse_past_terms(new: list[dict], old: list[dict]) -> None:
+    """Новый срок в прошлом - опечатка в дате: правило исчезло бы сразу после
+    ответа «сохранено». Уже истекшее правило, которое панель еще не сняла,
+    правке остальных не мешает."""
+    known = {(key, r.get("expires_at") or "") for r in old for key in ruleterm.grants(r)}
+    for r in new:
+        if ruleterm.is_expired(r) and any(
+            (key, r["expires_at"]) not in known for key in ruleterm.grants(r)
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "Срок доступа уже прошел - выберите дату в будущем"
+            )
 
 
 def _as_submitted(rules: list[dict]) -> list[dict]:
@@ -133,7 +148,7 @@ def _as_submitted(rules: list[dict]) -> list[dict]:
     out: list[dict] = []
     for r in rules:
         try:
-            out.append(AclRule.model_validate(r).model_dump())
+            out.append(AclRule.model_validate(r).model_dump(exclude_none=True))
         except ValidationError:
             continue
     return out
@@ -147,7 +162,7 @@ async def get_rules(_: CurrentUser, session: SessionDep) -> AclRulesOut:
     rules = await settings_store.get_acl_rules(session)
     nodes = await hs_call(client.get_nodes())
     return AclRulesOut(
-        rules=[AclRule(**r) for r in rules],
+        rules=_shown(rules),
         generated=await policy_apply.build_policy(
             session, client, settings, nodes, rules_override=rules
         ) or "",
@@ -247,7 +262,7 @@ async def put_rules(
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
-    rules_dicts = [r.model_dump() for r in body.rules]
+    submitted = [r.model_dump() for r in body.rules]
     # Новое правило - это расширенный доступ в сети: одного токена сессии для
     # него мало (без пароля 400 «stepup_required»). Пароль проверяем до
     # блокировки записи, чтобы bcrypt не держал правки.
@@ -255,6 +270,10 @@ async def put_rules(
     current = await settings_store.get_acl_rules(session)
     if body.revision != _rules_revision(current):
         raise _rules_conflict()
+    # Версия набора под замком проверяется еще раз, поэтому prev там - тот же
+    # набор, что current здесь.
+    rules_dicts = ruleterm.carry(submitted, current, ruleterm.now_utc())
+    _refuse_past_terms(rules_dicts, current)
     # Новое правило на id, занятом другой машиной, ждет принятия машины
     # (noderefs): отказ - до пароля, и еще раз под замком по свежему списку.
     touched = new_rule_nodes(rules_dicts, current)
@@ -303,10 +322,35 @@ async def put_rules(
                 session, client, settings, nodes, rules_override=rules_dicts
             ) or ""
         )
+    names = {
+        str(n.get("id", "")): str(n.get("givenName") or n.get("name") or "") for n in nodes
+    }
+    changed = ruleterm.changes(rules_dicts, prev, names)
     await audit.record(
-        session, user.username, "acl_rules_set", "", f"{len(rules_dicts)} правил"
+        session, user.username, "acl_rules_set", "",
+        f"{len(rules_dicts)} правил" + (f": {changed}" if changed else ""),
     )
-    return AclRulesOut(rules=body.rules, generated=generated, revision=_rules_revision(rules_dicts))
+    return AclRulesOut(
+        rules=_shown(rules_dicts), generated=generated, revision=_rules_revision(rules_dicts)
+    )
+
+
+@router.post("/check", response_model=AccessCheckOut)
+async def check_access(
+    body: AccessCheckIn, _: CurrentUser, session: SessionDep
+) -> AccessCheckOut:
+    """Дойдет ли нода до цели и по какому правилу. Ничего не меняет."""
+    settings = get_settings()
+    require_hs(settings)
+    found = await hs_call(
+        accesscheck.check(
+            session, get_client(settings), settings,
+            body.src, body.dst_node, body.dst_ip, body.port,
+        )
+    )
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+    return AccessCheckOut(**found)
 
 
 @router.post("/resolve-host", response_model=ResolveHostOut)

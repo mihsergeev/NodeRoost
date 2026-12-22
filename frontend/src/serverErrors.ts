@@ -157,6 +157,9 @@ export const SERVER_EN: [string, string][] = [
     'Role "{a}" is also set on a device, so it cannot be a target: access to a personal machine would open too. Remove the role from the device or choose another one.',
   ],
   ['Ноды {a} больше нет — обновите список', 'Node {a} no longer exists - refresh the list'],
+  ['Срок доступа уже прошел - выберите дату в будущем', 'The access term has already passed - choose a date in the future'],
+  // accesscheck.py
+  ['headscale вернул пустой список нод', 'headscale returned an empty list of nodes'],
   [
     '«{a}» — устройство, а к устройствам доступ не открывают: они видят серверы, но не видны никому. Сделайте его сервером, если к нему нужно ходить.',
     '"{a}" is a device, and devices cannot be opened for access: they see servers but nobody sees them. Make it a server if others need to reach it.',
@@ -266,6 +269,10 @@ export const SERVER_EN: [string, string][] = [
   // routing.py
   ['Headscale не подтвердил одобрения маршрутов', 'Headscale did not confirm the route approvals'],
   // schemas.py
+  ['срок доступа - дата и время с часовым поясом (ISO 8601)', 'the access term is a date and time with a time zone (ISO 8601)'],
+  ['заметка к правилу длиннее 200 символов', 'the rule note is longer than 200 characters'],
+  ['укажите цель: ноду или IP-адрес', 'specify the target: a node or an IP address'],
+  ['цель проверки - один IP-адрес, без маски и порта', 'the target is one IP address, without a mask or a port'],
   [
     'Имя ноды — латинские буквы, цифры и дефис (до 63 символов), без точек, подчёркиваний и дефиса по краям',
     'A node name is Latin letters, digits and hyphens (up to 63 characters), with no dots or underscores and no hyphen at either end',

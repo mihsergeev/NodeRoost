@@ -1,7 +1,9 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { ApiError, type AclRule, type AclSelector, type Node } from './api'
-import { PORT_OPTS, parseSel, portHint, roleList, toggleRule } from './aclui'
+import { replacedTerms, toggleRule } from './aclrules'
+import { PORT_OPTS, parseSel, portHint, roleList } from './aclui'
 import { useI18n } from './i18n'
+import { TermFields, useTerm } from './TermFields'
 import { useHostResolution } from './useHostResolution'
 import { useModalDismiss } from './useModalDismiss'
 
@@ -45,6 +47,7 @@ export function GrantModal({
   const [busy, setBusy] = useState(false)
   const [destErr, setDestErr] = useState<string | null>(null)
   const [portTouched, setPortTouched] = useState(false)
+  const term = useTerm()
 
   // для IP/подсети разумный порт по умолчанию — «любой» (а не SSH:22), пока
   // пользователь сам не выбрал порт
@@ -90,20 +93,27 @@ export function GrantModal({
 
   const portVal = port === 'custom' ? customPort.trim() : port
   const hasDest = role === 'source' && !!dest.trim()
-  const canApply = (picked.size > 0 || hasDest) && !!portVal && !busy
+  const termVal = term.value()
+  const canApply = (picked.size > 0 || hasDest) && !!portVal && !!termVal && !busy
+  const self: AclSelector = { kind: 'node', value: node.id }
+  const pairs = [...picked].map((pk): [AclSelector, AclSelector] =>
+    role === 'target' ? [parseSel(pk), self] : [self, parseSel(pk)],
+  )
+  // введенный адрес или подсеть; сайт в IP еще не разрешен, о нем не предупреждаем
+  if (hasDest) pairs.push([self, { kind: 'cidr', value: dest.trim() }])
+  const replaced = termVal ? replacedTerms(rules, pairs, portVal, termVal.expires_at) : 0
 
   async function apply() {
-    if (!canApply) return
+    const chosen = term.value()
+    if (!canApply || !chosen) return
     setBusy(true)
     setDestErr(null)
     try {
-      const self: AclSelector = { kind: 'node', value: node.id }
       let next = rules
-      for (const pk of picked) {
-        const other = parseSel(pk)
-        const [src, dst] = role === 'target' ? [other, self] : [self, other]
+      for (const [src, dst] of pairs) {
+        if (dst.kind === 'cidr') continue // адрес добавляем ниже, после проверки
         if (src.kind === 'node' && dst.kind === 'node' && src.value === dst.value) continue
-        next = toggleRule(next, src, dst, portVal, true)
+        next = toggleRule(next, src, dst, portVal, true, chosen)
       }
       // назначение по IP/подсети/сайту: резолвим (сайт → IP), пиним каждый IP
       if (hasDest) {
@@ -114,7 +124,7 @@ export function GrantModal({
           return
         }
         for (const ip of r.ips) {
-          next = toggleRule(next, self, { kind: 'cidr', value: ip }, portVal, true)
+          next = toggleRule(next, self, { kind: 'cidr', value: ip }, portVal, true, chosen)
         }
       }
       onApply(next)
@@ -210,6 +220,13 @@ export function GrantModal({
             </span>
             {destErr && <span className="form-error">{destErr}</span>}
           </label>
+        )}
+
+        <TermFields term={term} />
+        {replaced > 0 && (
+          <p className="muted small grant-note grant-warn">
+            {t('Доступ на этот порт здесь уже выдан (пар: {n}) - срок у него станет новым.', { n: replaced })}
+          </p>
         )}
 
         <div className="modal-actions">

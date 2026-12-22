@@ -48,8 +48,9 @@ no bastion host needed, and you grant a port rather than the whole machine.
 **A contractor gets exactly what they need.** Access is granted to a port, not to the
 whole machine: give them 5432 and they see the database and nothing else — no SSH, no
 admin panel. It can go to a role — a group of servers: add another one to it and it
-shows up for them on its own. Job done — delete their device, and the access is gone
-everywhere at once.
+shows up for them on its own. If you know when the job ends, set that date at once and
+the access goes away by itself. Done earlier — delete their device, and the access is
+gone everywhere at once.
 
 **Internet through a chosen server.** Mark a server as a gateway and the traffic of
 whoever you allowed leaves for the internet from its address. People switch between

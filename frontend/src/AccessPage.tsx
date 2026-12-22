@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ApiError, listNodes, type AclSelector, type Node } from './api'
-import { groupGrants, portLabel, selLabel, toggleRule } from './aclui'
+import { AccessCheckModal } from './AccessCheckModal'
+import { ApiError, listNodes, type AclRule, type AclSelector, type Node } from './api'
+import { selKey, toggleRule } from './aclrules'
+import { groupGrants, portLabel, selLabel } from './aclui'
 import { BulkGrantModal } from './BulkGrantModal'
 import { useI18n } from './i18n'
+import { RuleChip } from './RuleChip'
+import { TermModal } from './TermModal'
 import { useAclRules } from './useAclRules'
 
 type Lens = 'who' | 'server'
@@ -26,6 +30,8 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [nodesErr, setNodesErr] = useState<string | null>(null)
   const [lens, setLens] = useState<Lens>('who')
   const [addOpen, setAddOpen] = useState(false)
+  const [checkOpen, setCheckOpen] = useState(false)
+  const [editRule, setEditRule] = useState<AclRule | null>(null)
 
   const loadNodes = useCallback(() => {
     listNodes()
@@ -57,6 +63,9 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           }}>
             {t('Обновить')}
           </button>
+          <button className="ghost" disabled={!nodes.length} onClick={() => setCheckOpen(true)}>
+            {t('Проверить доступ')}
+          </button>
           <button onClick={() => setAddOpen(true)} disabled={busy || rules === null}>
             {t('+ Выдать доступ')}
           </button>
@@ -72,7 +81,7 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
         </button>
       </div>
       <p className="muted small access-hint">
-        {t('Убрать доступ — крестиком на нужном чипе. Выдать сразу нескольким — кнопкой выше; точечно — внутри карточки ноды.')}
+        {t('Убрать доступ — крестиком на нужном чипе, срок и заметка — нажатием на него. Выдать сразу нескольким — кнопкой выше; точечно — внутри карточки ноды.')}
       </p>
       {error && <p className="form-error" role="alert">{error}</p>}
       {nodesErr && (
@@ -106,31 +115,16 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                   <span className="port-badge">{portLabel(row.port, t)}</span>
                   <span className="grant-arrow">{lens === 'who' ? '→' : '←'}</span>
                   <span className="ent-chips">
-                    {row.others.map((o) => (
-                      <span key={`${o.kind}:${o.value}`} className="ent-chip">
-                        {entityLabel(o, nodes, t)}
-                        <button
-                          className="chip-x"
-                          disabled={busy}
-                          aria-label={t('Убрать доступ')}
-                          title={t('Убрать доступ')}
-                          onClick={() =>
-                            save(
-                              // в разрезе «по кому» карточка — источник, чип — цель;
-                              // в разрезе «по серверам» наоборот
-                              toggleRule(
-                                rules,
-                                lens === 'who' ? g.entity : o,
-                                lens === 'who' ? o : g.entity,
-                                row.port,
-                                false,
-                              ),
-                            )
-                          }
-                        >
-                          ×
-                        </button>
-                      </span>
+                    {row.others.map(({ sel, rule }) => (
+                      <RuleChip
+                        key={selKey(sel)}
+                        sel={sel}
+                        rule={rule}
+                        nodes={nodes}
+                        disabled={busy}
+                        onEdit={() => setEditRule(rule)}
+                        onRemove={() => save(toggleRule(rules, rule.src, rule.dst, rule.ports, false))}
+                      />
                     ))}
                   </span>
                 </div>
@@ -150,6 +144,25 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
             setAddOpen(false)
             save(next)
           }}
+        />
+      )}
+      {editRule && rules && (
+        <TermModal
+          rule={editRule}
+          rules={rules}
+          nodes={nodes}
+          onClose={() => setEditRule(null)}
+          onApply={(next) => {
+            setEditRule(null)
+            save(next)
+          }}
+        />
+      )}
+      {checkOpen && (
+        <AccessCheckModal
+          nodes={nodes}
+          onClose={() => setCheckOpen(false)}
+          onUnauthorized={onUnauthorized}
         />
       )}
       {stepUpModal}

@@ -1,6 +1,6 @@
 import ipaddress
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -578,8 +578,85 @@ class AclRule(RequestModel):
     dst: AclSelector
     # порт(ы): «*», «22», «5430», «80,443», «1000-2000»
     ports: str = Field(default="*", max_length=200)
+    # Срок и заметка. None - поля в запросе нет: сервер сохранит то, что у
+    # правила было (ruleterm.carry). Пустая строка - без срока, без заметки.
+    expires_at: str | None = Field(default=None, max_length=64)
+    note: str | None = Field(default=None, max_length=1000)
+    # Когда выдано: ставит сервер, присланное значение не учитывается.
+    created_at: str | None = Field(default=None, max_length=64)
 
     _ports = field_validator("ports")(validate_ports)
+
+    @field_validator("expires_at")
+    @classmethod
+    def _check_expires(cls, v: str | None) -> str | None:
+        """ISO 8601 с часовым поясом -> UTC. Без пояса не гадаем: ошибка на
+        несколько часов продлила бы доступ."""
+        if not v:
+            return v
+        try:
+            moment = datetime.fromisoformat(v.strip())
+            if moment.tzinfo is None:
+                raise ValueError
+            return moment.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+        except (ValueError, OverflowError):
+            raise ValueError("срок доступа - дата и время с часовым поясом (ISO 8601)") from None
+
+    @field_validator("note")
+    @classmethod
+    def _check_note(cls, v: str | None) -> str | None:
+        """Одна строка до 200 символов: заметка идет в журнал и в алерты."""
+        if v is None:
+            return None
+        v = " ".join("".join(ch if ch.isprintable() else " " for ch in v).split())
+        if len(v) > 200:
+            raise ValueError("заметка к правилу длиннее 200 символов")
+        return v
+
+
+class AccessCheckIn(RequestModel):
+    """Проверка доступа: нода -> нода либо адрес, порт необязателен."""
+
+    src: str = Field(min_length=1, max_length=32)
+    dst_node: str = Field(default="", max_length=32)
+    dst_ip: str = Field(default="", max_length=64)
+    port: int | None = Field(default=None, ge=1, le=65535)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> "AccessCheckIn":
+        self.dst_ip = self.dst_ip.strip()
+        if bool(self.dst_node) == bool(self.dst_ip):
+            raise ValueError("укажите цель: ноду или IP-адрес")
+        if self.dst_ip:
+            try:
+                self.dst_ip = str(ipaddress.ip_address(self.dst_ip))
+            except ValueError:
+                raise ValueError("цель проверки - один IP-адрес, без маски и порта") from None
+        return self
+
+
+class AccessCheckRule(BaseModel):
+    origin: Literal["rule", "admin", "direction"]
+    src: AclSelector
+    dst: AclSelector
+    ports: str
+    expires_at: str = ""
+    note: str = ""
+    covers: bool
+
+
+class AccessCheckHint(BaseModel):
+    code: str
+    name: str = ""
+
+
+class AccessCheckOut(BaseModel):
+    verdict: Literal["ok", "blocked", "direct"]
+    rules: list[AccessCheckRule] = []
+    problems: list[AccessCheckHint] = []
+    notes: list[AccessCheckHint] = []
+    via: str = ""
+    dst_name: str = ""
 
 
 class AclRulesIn(StepUpFields):

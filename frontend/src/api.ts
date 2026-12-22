@@ -416,7 +416,15 @@ export type AclSelector = {
   kind: 'any' | 'node' | 'tag' | 'servers' | 'internet' | 'cidr'
   value: string
 }
-export type AclRule = { src: AclSelector; dst: AclSelector; ports: string }
+export type AclRule = {
+  src: AclSelector
+  dst: AclSelector
+  ports: string
+  // срок (ISO 8601, пусто - бессрочно), заметка и дата выдачи (ставит сервер)
+  expires_at?: string
+  note?: string
+  created_at?: string
+}
 export type AclRules = { rules: AclRule[]; generated: string; revision: string }
 
 export function getPolicyRules(): Promise<AclRules> {
@@ -428,6 +436,35 @@ export function putPolicyRules(rules: AclRule[], revision: string): Promise<AclR
     method: 'PUT',
     body: JSON.stringify({ rules, revision }),
   })
+}
+
+// --- проверка доступа: дойдет ли нода до цели и по какому правилу ---
+
+export type AccessCheckHint = { code: string; name: string }
+export type AccessCheck = {
+  verdict: 'ok' | 'blocked' | 'direct'
+  rules: {
+    origin: 'rule' | 'admin' | 'direction'
+    src: AclSelector
+    dst: AclSelector
+    ports: string
+    expires_at: string
+    note: string
+    covers: boolean
+  }[]
+  problems: AccessCheckHint[]
+  notes: AccessCheckHint[]
+  via: string
+  dst_name: string
+}
+
+export function checkAccess(body: {
+  src: string
+  dst_node: string
+  dst_ip: string
+  port: number | null
+}): Promise<AccessCheck> {
+  return api<AccessCheck>('/api/policy/check', { method: 'POST', body: JSON.stringify(body) })
 }
 
 // --- агент ноды: маршруты/exit задаются в панели, нода применяет сама ---
