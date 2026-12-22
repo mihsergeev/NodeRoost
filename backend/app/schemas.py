@@ -1,7 +1,7 @@
 import ipaddress
 import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -832,6 +832,10 @@ class DnsRecordIn(RequestModel):
     # Выпускать ли для имени сертификат. Только для имён, ведущих на ноду: ключ
     # живёт на ней, и класть сертификат больше некуда.
     cert: bool = False
+    # Проверять ли ширину зоны имени (dnsrecords.wide_record_error). Список
+    # имен в API заменяется целиком, и там проверку делает сам обработчик: он
+    # знает сохраненные записи (см. DnsRecordsUpdateIn).
+    check_wide: ClassVar[bool] = True
 
     @field_validator("name")
     @classmethod
@@ -839,17 +843,15 @@ class DnsRecordIn(RequestModel):
         v = v.strip().rstrip(".").lower()
         if not _DOMAIN_RE.match(v):
             raise ValueError(f"Некорректное имя: {v or '(пусто)'} (пример: nas.example.com)")
-        from app.dnsrecords import route_zone, wide_zone
+        if not cls.check_wide:
+            return v
+        from app.dnsrecords import wide_record_error
 
         # Имя уводит в MagicDNS свою зону на всех нодах сети (split DNS). Зона,
         # которая шире одного владельца, ломала бы им имена за пределами сети.
-        zone = route_zone(v)
-        reason = wide_zone(zone)
-        if reason:
-            raise ValueError(
-                f"Имя {v} перехватило бы зону {zone} целиком ({reason}). "
-                "Укажите имя внутри своего домена"
-            )
+        error = wide_record_error(v)
+        if error:
+            raise ValueError(error)
         return v
 
     @field_validator("ip")
@@ -899,8 +901,17 @@ class DnsRecordOut(BaseModel):
     unreachable: list[DnsNodeRef] = []
 
 
+class DnsRecordListItem(DnsRecordIn):
+    """Запись в списке PUT /hs-info/dns-records. Список заменяется целиком, и
+    одна запись с широкой зоной, сохраненная до появления проверки, ломала бы
+    любую правку (422). Ширину проверяет обработчик: новые такие имена
+    запрещены, сохраненные пропускаются (маршрута они и так не получают)."""
+
+    check_wide: ClassVar[bool] = False
+
+
 class DnsRecordsUpdateIn(RequestModel):
-    records: list[DnsRecordIn] = Field(default_factory=list, max_length=200)
+    records: list[DnsRecordListItem] = Field(default_factory=list, max_length=200)
 
     @model_validator(mode="after")
     def _no_dupes(self) -> "DnsRecordsUpdateIn":

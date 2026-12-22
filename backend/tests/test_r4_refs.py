@@ -132,3 +132,71 @@ def test_reverse_zone_with_resolver_is_an_ordinary_corporate_split():
     assert dnsrecords.wide_zone("10.in-addr.arpa", "", ["", " "])
     # имя внутри сети по-прежнему не может забрать обратную зону
     assert dnsrecords.wide_zone("10.in-addr.arpa")
+
+
+# --- сохраненная «широкая» DNS-запись не блокирует правку списка --------------
+
+
+class _DnsHS:
+    async def get_nodes(self):
+        return [{"id": "701", "givenName": "web", "ipAddresses": ["100.64.7.1"]}]
+
+
+@pytest.fixture
+def dns_env(tmp_path, monkeypatch):
+    from app.api import settings as api_settings
+    from app.config import get_settings
+
+    cfg_dir = tmp_path / "headscale" / "config"
+    cfg_dir.mkdir(parents=True)
+    cfg = cfg_dir / "config.yaml"
+    cfg.write_text(
+        "server_url: https://hs.example.com\n"
+        "dns:\n"
+        "  magic_dns: true\n"
+        "  base_domain: mesh.internal\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("NODEROOST_HEADSCALE_CONFIG_PATH", str(cfg))
+    monkeypatch.setenv("NODEROOST_HEADSCALE_EXTRA_RECORDS_PATH", str(cfg_dir / "extra-records.json"))
+    monkeypatch.setenv(
+        "NODEROOST_HEADSCALE_EXTRA_RECORDS_PATH_IN_HS", "/etc/headscale/extra-records.json"
+    )
+    get_settings.cache_clear()
+    monkeypatch.setattr(api_settings, "get_client", lambda _s: _DnsHS())
+    monkeypatch.setattr(api_settings, "require_hs", lambda _s: None)
+    yield cfg
+    get_settings.cache_clear()
+
+
+async def test_stored_wide_record_does_not_block_saving_the_list(client, dns_env):
+    from app import settings_store
+    from tests.conftest import ADMIN_PASSWORD
+
+    r = await client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD})
+    headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    wide = {"name": "x.10.in-addr.arpa", "node_id": "", "ip": "192.0.2.10", "enabled": True, "cert": False}
+    nas = {"name": "nas.lan", "node_id": "", "ip": "192.0.2.11", "enabled": True, "cert": False}
+    # запись сохранена до появления проверки
+    factory = client._transport.app.state.session_factory
+    async with factory() as s:
+        await settings_store.set_dns_records(s, [wide, nas])
+
+    async def put(records):
+        return await client.put("/api/hs-info/dns-records", json={"records": records}, headers=headers)
+
+    # правка соседней записи проходит, сохраненная остается
+    r = await put([wide, {**nas, "ip": "192.0.2.12"}])
+    assert r.status_code == 200, r.text
+    async with factory() as s:
+        names = [x["name"] for x in await settings_store.get_dns_records(s)]
+    assert names == ["x.10.in-addr.arpa", "nas.lan"]
+
+    # новую такую запись не принимаем и называем ее в отказе
+    r = await put([wide, nas, {**nas, "name": "y.10.in-addr.arpa"}])
+    assert r.status_code == 400
+    assert "y.10.in-addr.arpa" in r.json()["detail"]
+
+    # удалить сохраненную можно
+    r = await put([nas])
+    assert r.status_code == 200, r.text

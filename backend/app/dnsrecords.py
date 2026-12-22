@@ -223,6 +223,19 @@ def route_zone(name: str) -> str:
     return name if ca.tld_of(name) in set(ca.public_tlds()) else zone_of(name)
 
 
+def wide_record_error(name: str) -> str:
+    """Отказ для имени внутри сети, которое увело бы слишком широкую зону.
+    Пусто - имя годится. Один текст для схемы и для API (он же ключ перевода)."""
+    zone = route_zone(name)
+    reason = wide_zone(zone)
+    if not reason:
+        return ""
+    return (
+        f"Имя {name} перехватило бы зону {zone} целиком ({reason}). "
+        "Укажите имя внутри своего домена"
+    )
+
+
 def routes_for_split(
     records: list[dict],
     base_domain: str = "",

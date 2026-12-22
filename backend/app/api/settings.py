@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import re
 import time
@@ -51,6 +52,7 @@ _latest_cache: tuple[float, "TsLatestOut"] | None = None
 _dns_write_lock = asyncio.Lock()
 
 router = APIRouter(tags=["settings"])
+log = logging.getLogger("noderoost.settings")
 
 
 @router.get("/branding", response_model=BrandingOut)
@@ -588,7 +590,16 @@ async def update_dns_records(
             for n in nodes
             if base_domain
         }
+        previous = await settings_store.get_dns_records(session)
+        stored_names = {str(r.get("name") or "") for r in previous}
         for r in body.records:
+            wide = dnsrecords.wide_record_error(r.name)
+            if wide and r.name not in stored_names:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, wide)
+            if wide:
+                # Сохранена до появления проверки: маршрута она не получает
+                # (routes_for_split), а отказ ломал бы правку всего списка.
+                log.warning("имя %s оставлено, хотя зона слишком широкая: %s", r.name, wide)
             if r.node_id and r.node_id not in known:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
@@ -626,7 +637,6 @@ async def update_dns_records(
         # Снимается он при ближайшей правке конфига: здесь, если перезапуск нужен
         # и так, или при сохранении настроек DNS.
         base, upstreams, have_routes = _dns_routes_in(cfg)
-        previous = await settings_store.get_dns_records(session)
         prev_routes = dnsrecords.routes_for_split(previous, base, upstreams, include_wide=True)
         for zone in await dnsrecords.get_kept_routes(session):
             prev_routes.setdefault(zone, [])
