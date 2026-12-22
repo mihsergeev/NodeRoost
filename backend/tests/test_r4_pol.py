@@ -182,7 +182,7 @@ async def test_reused_id_gets_no_rights_of_the_old_node(session):
     assert any("100.64.6.61" in a["src"] and "100.64.6.99:*" in a["dst"] for a in pol["acls"])
 
 
-async def test_reused_id_refs_cleared_after_grace_and_fingerprint_updated(session):
+async def test_reused_id_refs_cleared_on_accept_and_fingerprint_updated(session):
     await _admin_setup(session, "662", "aaaa", "2026-01-01T00:00:00+00:00")
     stranger = _node("662", "100.64.6.62", mkey="bbbb", created="2026-12-22T09:00:00Z")
     nodes = [stranger, _node("699", "100.64.6.99")]
@@ -191,8 +191,10 @@ async def test_reused_id_refs_cleared_after_grace_and_fingerprint_updated(sessio
     assert (await settings_store.get_node_meta(session))["662"] == {"admin": True}
     assert await _actions(session, "node_id_reused") == ["662"]
     assert (await noderefs.load(session))["fp"]["662"]["mkey"] == "aaaa"
-    # после GONE_GRACE настройки прежней ноды сняты, отпечаток - новой машины
-    assert await noderefs.prune(session, nodes, now=LATER) == ["662"]
+    # по времени ничего не снимается, только «Принять машину»
+    assert await noderefs.prune(session, nodes, now=LATER) == []
+    assert (await settings_store.get_node_meta(session))["662"] == {"admin": True}
+    assert (await noderefs.accept(session, nodes, ["662"]))[0] == ["662"]
     assert "662" not in await settings_store.get_node_meta(session)
     assert (await noderefs.load(session))["fp"]["662"]["mkey"] == "bbbb"
     # новая машина теперь «своя»: ее собственные настройки больше не снимаются

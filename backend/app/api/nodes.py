@@ -369,7 +369,7 @@ async def _set_meta(
         new_refs = {node_id} | (
             set(map(str, body.exit_via or [])) - set(map(str, stored.get("exit_via") or []))
         )
-        if body.force_exit and body.force_exit != str(stored.get("force_exit") or ""):
+        if body.force_exit:
             new_refs.add(body.force_exit)
         await noderefs.refuse_taken(session, lambda: hs_call(client.get_nodes()), new_refs)
         was_gateway = bool(stored.get("exit_gateway"))
@@ -516,11 +516,12 @@ async def _set_meta(
     return _map_node(node, meta, hinfo)
 
 
-# Что снимает принятие машины: все, что панель держит по id ноды.
+# Что снимает принятие машины: все, что панель держит по id ноды. Заметки и блок
+# агентов откатываются отдельно и по полям (revert_tracked): за время пуша опросы
+# нод переписывают блок агентов, и сравнение целиком откат бы пропустило.
 _ACCEPT_KEYS = (
-    settings_store.ACL_RULES_KEY, settings_store.NODE_META_KEY, settings_store.ROUTING_KEY,
-    settings_store.AGENT_KEY, settings_store.DNS_RECORDS_KEY, settings_store.PENDING_META_KEY,
-    noderefs.IDENT_KEY,
+    settings_store.ACL_RULES_KEY, settings_store.ROUTING_KEY, settings_store.DNS_RECORDS_KEY,
+    settings_store.PENDING_META_KEY, noderefs.IDENT_KEY,
 )
 
 
@@ -540,7 +541,7 @@ async def accept_nodes(body: AcceptNodesIn, user: CurrentUser, session: SessionD
     async with write_lock():
         nodes = await hs_call(client.get_nodes())
         before = {k: await settings_store.get_raw(session, k) for k in _ACCEPT_KEYS}
-        accepted = await noderefs.accept(session, nodes, body.ids)
+        accepted, tracked = await noderefs.accept(session, nodes, body.ids)
         if not accepted:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -560,6 +561,7 @@ async def accept_nodes(body: AcceptNodesIn, user: CurrentUser, session: SessionD
                                 continue  # принятие этот ключ не меняло
                             if await settings_store.get_raw(session, key) == after[key]:
                                 await settings_store.set_raw(session, key, value or "")
+                    await settings_store.revert_tracked(session, tracked)
                     await apply_policy(session, client, settings)
                 except Exception:
                     log.exception("Не удалось вернуть настройки после принятия машин")

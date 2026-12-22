@@ -20,13 +20,14 @@ headscale, поднятая заново или возвращенная из с
 - любая правка, которая записала бы настройки за этот id или сослалась на
   него, отвечает 409 (refuse_taken): иначе новое смешалось бы с настройками
   прежней машины, и отделить одно от другого потом было бы нельзя.
-Выход - «принять машину» (accept): настройки прежней снимаются, отпечаток
-становится новым. Одиночный случай коллектор принимает сам через GONE_GRACE.
+Выход один - «принять машину» (accept): настройки прежней снимаются, отпечаток
+становится новым. Сам коллектор занятые id не снимает никогда: ноды в поднятую
+заново сеть возвращаются по одной, и чистка по времени стерла бы настройки всей
+сети раньше, чем администратор успеет вернуть старую базу headscale.
 
 Чистка осторожная: только по успешному и полному списку нод, только после
-GONE_GRACE, и не тогда, когда разом исчезает или меняет машину большая часть
-сети (MASS_MIN) - это похоже на сбой или подмененную базу, а не на удаление.
-Исчезнувшие и занятые id считаются раздельно, а в счет исчезнувших идут только
+GONE_GRACE, и не тогда, когда разом исчезает большая часть сети (MASS_MIN) -
+это похоже на сбой или подмененную базу, а не на удаление. В счет идут только
 ноды, которые панель недавно видела живыми: старые ссылки на давно удаленные
 ноды массовым событием не считаются. Каждое снятие пишется в журнал.
 """
@@ -309,9 +310,9 @@ def _gone_mark(mark: object, seen_default: bool) -> tuple[datetime | None, bool]
 async def prune(
     session: AsyncSession, nodes: list[dict], now: datetime | None = None
 ) -> list[str]:
-    """Снять ссылки на ноды, которых больше нет в headscale, и настройки прежних
-    машин на id, которые headscale отдал другим. Возвращает id, ссылки на
-    которые сняты (вызывающему - перепушить политику).
+    """Снять ссылки на ноды, которых больше нет в headscale, и отметить id,
+    которые headscale отдал другим машинам. Возвращает id, ссылки на которые
+    сняты (вызывающему - перепушить политику).
 
     `nodes` - ПОЛНЫЙ список, только что успешно полученный от headscale. Пустой
     список или нода без id - не повод что-то снимать: это сбой ответа.
@@ -360,7 +361,6 @@ async def prune(
 
         reused: dict[str, dict] = {}
         noticed: list[str] = []
-        reused_confirmed: list[str] = []
         for nid in sorted(stale):
             since_ts = _parse_since((state["reused"].get(nid) or {}).get("since"))
             if since_ts is None or since_ts > now:
@@ -368,36 +368,24 @@ async def prune(
                 noticed.append(nid)
                 continue
             reused[nid] = {"since": since_ts.isoformat()}
-            if now - since_ts >= GONE_GRACE:
-                reused_confirmed.append(nid)
 
         # Массовое событие - сбой или подмененная база headscale, а не удаление.
-        # Ссылки на исчезнувших инертны (в политику они не попадают), а права на
-        # занятый id закрыты. Решение - за администратором. Исчезнувшие и
-        # занятые считаются порознь; из исчезнувших - только недавно живые.
-        # Удержанное остается удержанным, пока id не вернется или машину не
-        # примут: принятие части машин не должно отпускать остальные в чистку.
+        # Ссылки на исчезнувших инертны (в политику они не попадают), решение -
+        # за администратором. Считаются только недавно живые. Удержанное остается
+        # удержанным, пока id не вернется.
         prev_held = set(state["held"])
-        held = [nid for nid in confirmed + reused_confirmed if nid in prev_held]
+        held = [nid for nid in confirmed if nid in prev_held]
         confirmed = [nid for nid in confirmed if nid not in prev_held]
-        reused_confirmed = [nid for nid in reused_confirmed if nid not in prev_held]
         recent = [nid for nid in confirmed if gone[nid]["seen"]]
         if len(recent) > MASS_MIN and len(recent) > len(present):
             held += recent
             confirmed = [nid for nid in confirmed if nid not in recent]
-        if len(reused_confirmed) > MASS_MIN and len(reused_confirmed) > len(present) - len(stale):
-            held += reused_confirmed
-            reused_confirmed = []
         held = sorted(held)
         new_hold = bool(set(held) - prev_held)
 
         for nid in confirmed:
             await _forget(session, nid)
             gone.pop(nid, None)
-        for nid in reused_confirmed:
-            await _forget_reused(session, nid)
-            reused.pop(nid, None)
-        purge = sorted(set(confirmed) | set(reused_confirmed))
 
         fp = {}
         for nid, n in present.items():
@@ -430,13 +418,12 @@ async def prune(
         )
     if new_hold:
         log.warning(
-            "разом исчезли или сменили машину %d нод при %d в сети - ссылки на них "
-            "не снимаю: %s", len(held), len(present), ", ".join(held),
+            "разом исчезли %d нод при %d в сети - ссылки на них не снимаю: %s", len(held), len(present), ", ".join(held),
         )
         await audit.record(
             session, AUDIT_USER, "node_refs_held", ",".join(held),
-            f"исчезли или сменили машину разом {len(held)} нод при {len(present)} в "
-            "сети: ссылки оставлены, проверьте headscale",
+            f"исчезли разом {len(held)} нод при {len(present)} в сети: ссылки "
+            "оставлены, проверьте headscale",
         )
     for nid in confirmed:
         log.warning("нода %s удалена мимо панели - ссылки на нее сняты", nid)
@@ -445,22 +432,18 @@ async def prune(
             "нода удалена в headscale мимо панели: правила, заметки, направления, "
             "агент и имена сняты",
         )
-    for nid in reused_confirmed:
-        log.warning("id %s занят другой машиной - настройки прежней ноды сняты", nid)
-        await audit.record(
-            session, AUDIT_USER, "node_refs_cleanup", nid,
-            "id достался другой машине: правила, заметки, направления, агент и "
-            "имена прежней ноды сняты",
-        )
-    return purge
+    return confirmed
 
 
-async def accept(session: AsyncSession, nodes: list[dict], ids: list[str]) -> list[str]:
+async def accept(
+    session: AsyncSession, nodes: list[dict], ids: list[str]
+) -> tuple[list[str], settings_store.TrackedUpdate]:
     """Принять машины на занятых id: снять настройки прежних и запомнить
     отпечатки новых. Вызывающий держит замок политики и пушит политику.
-    Возвращает принятые id - те из `ids`, что действительно заняты."""
+    Возвращает принятые id - те из `ids`, что действительно заняты, - и запись
+    об изменениях для отката (settings_store.revert_tracked)."""
     by_id = {str(n.get("id", "")): n for n in nodes}
-    async with settings_store.atomic_update(session):
+    async with settings_store.tracked_update(session) as tracked:
         state = await load(session)
         taken = sorted({str(i) for i in ids} & stale_ids(nodes, state))
         for nid in taken:
@@ -475,4 +458,4 @@ async def accept(session: AsyncSession, nodes: list[dict], ids: list[str]) -> li
         if taken:
             state["held"] = [x for x in state["held"] if x not in taken]
             await settings_store.set_raw(session, IDENT_KEY, json.dumps(state, sort_keys=True))
-    return taken
+    return taken, tracked

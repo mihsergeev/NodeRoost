@@ -252,7 +252,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
         if (!(err instanceof ApiError && err.status === 400 && err.message === 'stepup_required')) throw err
         // Подтверждение действует - пароль не спрашиваем, но о смене говорим.
         if (
-          isElevated(60_000) &&
+          isElevated() &&
           !window.confirm(t('Домен направления стал указывать на внутренний адрес: источники получат доступ в сеть ноды-выхода. Принять новый адрес?'))
         ) {
           throw new StepUpCancelled()

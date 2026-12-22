@@ -257,7 +257,6 @@ async def test_rebuilt_headscale_with_ids_in_other_order_keeps_everything(sessio
     assert await noderefs.prune(session, nodes, now=LATER + timedelta(minutes=1)) == []
     meta = await settings_store.get_node_meta(session)
     assert all(meta[nid] == {"description": f"нода {nid}", "admin": True} for nid in ids)
-    assert await _actions(session, "node_refs_held") == [",".join(ids)]
     # права прежних машин в политике по-прежнему закрыты
     assert noderefs.stale_ids(nodes, await noderefs.load(session)) == set(ids)
     # перенос отложенных настроек на такие id ждет решения
@@ -281,7 +280,10 @@ async def test_reconnect_onto_a_reused_id_waits_and_keeps_the_moved_settings(ses
     assert await settings_store.claim_pending_meta(session, nodes) == 0
     assert await settings_store.get_acl_rules(session) == [_rule("722"), _rule("721", "443")]
 
-    assert await noderefs.prune(session, nodes, now=LATER) == ["722"]
+    # сама по времени панель ничего не снимает - ждет «Принять машину»
+    assert await noderefs.prune(session, nodes, now=LATER) == []
+    assert await settings_store.claim_pending_meta(session, nodes) == 0
+    assert (await noderefs.accept(session, nodes, ["722"]))[0] == ["722"]
     assert await settings_store.claim_pending_meta(session, nodes) == 1
     assert await settings_store.get_acl_rules(session) == [_rule("722", "443")]
     assert (await settings_store.get_node_meta(session))["722"] == {"description": "переподключаемая"}
@@ -417,7 +419,7 @@ def _grants(policy, src_ip, dst):
 async def test_mass_change_refuses_edits_until_accepted_then_the_edit_applies(api, net):
     """Массовая смена машин: правка за занятым id - 409 (а не 200 с правилом,
     которое молча выпадает из политики), «Принять» снимает настройки прежней
-    машины даже при удержании, и после этого правка доходит до политики."""
+    машины, и после этого правка доходит до политики."""
     from tests.test_r4_auth import _login
     from tests.test_r4_elev import _elevated
 
@@ -431,7 +433,7 @@ async def test_mass_change_refuses_edits_until_accepted_then_the_edit_applies(ap
         nodes = list(net.nodes.values())
         assert await noderefs.prune(s, nodes, now=T0) == []
         assert await noderefs.prune(s, nodes, now=LATER) == []
-        assert set((await noderefs.load(s))["held"]) == set(ids)
+        assert set((await noderefs.load(s))["reused"]) == set(ids)
 
     h = await _elevated(api, await _login(api))
     before = await _stored(api)
@@ -452,7 +454,7 @@ async def test_mass_change_refuses_edits_until_accepted_then_the_edit_applies(ap
         state = await noderefs.load(s)
     assert "811" not in meta and "812" not in meta and "813" in meta
     assert state["fp"]["811"]["mkey"] == _hexkey("811", "b")
-    assert set(state["held"]) == {"813", "814"}
+    assert set(state["reused"]) == {"813", "814"}
 
     added = await _put_rules(api, h, [_rule("811", "22")])
     assert added.status_code == 200, added.text
@@ -480,16 +482,42 @@ async def test_accept_refuses_ids_that_are_not_taken(api, net):
     assert isinstance(reply.json()["detail"], str)
 
 
-async def test_failed_push_on_accept_restores_the_old_settings(api, net):
+async def test_failed_push_on_accept_restores_the_old_settings(api, net, monkeypatch):
+    from app.api import nodes as api_nodes
+    from app.hs_client import HeadscaleError
     from tests.test_r4_auth import _login
 
     await _take(api, net, "815")
     await _old_machine_settings(api, "815")
     before = await _stored(api)
-    net.refuse_push = 1
     h = await _login(api)
+    async with api.factory() as s:
+        agents = await settings_store.get_agent_all(s)
+        agents["801"] = {"token": "p" * 32, "last_poll": "было"}
+        await settings_store.set_agent_all(s, agents)
+        await s.commit()
+
+    # Пока headscale думает, другая нода опрашивает панель и переписывает блок
+    # агентов: откат обязан вернуть агента 815 и сохранить этот опрос.
+    async def poll_and_refuse(*_):
+        async with api.factory() as s:
+            agents = await settings_store.get_agent_all(s)
+            assert "token" not in agents.get("815", {})
+            agents["801"]["last_poll"] = "стало"
+            await settings_store.set_agent_all(s, agents)
+            await s.commit()
+        monkeypatch.setattr(api_nodes, "require_policy", real)
+        raise HeadscaleError("отказ", 502)
+
+    real = api_nodes.require_policy
+    monkeypatch.setattr(api_nodes, "require_policy", poll_and_refuse)
     reply = await api.post("/api/nodes/accept", json={"ids": ["815"]}, headers=h)
     assert reply.status_code >= 400
+    async with api.factory() as s:
+        agents = await settings_store.get_agent_all(s)
+        assert agents.pop("801")["last_poll"] == "стало"
+        await settings_store.set_agent_all(s, agents)
+        await s.commit()
     assert await _stored(api) == before
     async with api.factory() as s:
         assert noderefs.stale_ids(list(net.nodes.values()), await noderefs.load(s)) == {"815"}
@@ -680,7 +708,7 @@ async def test_meta_read_failure_after_the_write_rolls_back(session, monkeypatch
     assert (await real_meta(session))["6"]["description"] == "было"
 
 
-# --- массовость: только недавно живые, исчезнувшие и занятые порознь ------------
+# --- массовость: только недавно живые; занятые id по времени не снимаются --------
 
 
 async def test_old_install_with_dead_refs_is_not_a_mass_event(session):
@@ -727,9 +755,8 @@ async def test_first_upgrade_holds_nodes_that_just_disappeared(session):
     assert await _actions(session, "node_refs_held") == ["851,852,853,854"]
 
 
-async def test_disappeared_and_reused_ids_are_counted_separately(session):
-    """3 исчезнувших и 3 занятых - ни то ни другое не массовое событие (порог
-    MASS_MIN считается отдельно), хотя вместе их 6 при 4 нодах в сети."""
+async def test_disappeared_refs_go_but_reused_ids_wait_for_a_decision(session):
+    """Исчезнувшие по времени снимаются, занятые другой машиной - нет."""
     gone = ["861", "862", "863"]
     taken = ["864", "865", "866"]
     await _save_fp(session, {nid: _hexkey(nid, "a") for nid in gone + taken + ["860"]})
@@ -739,6 +766,28 @@ async def test_disappeared_and_reused_ids_are_counted_separately(session):
         _node(nid, f"100.64.8.{nid[-2:]}", mkey=_hexkey(nid, "b"), created=NEW) for nid in taken
     ]
     assert await noderefs.prune(session, nodes, now=T0) == []
-    assert sorted(await noderefs.prune(session, nodes, now=LATER)) == gone + taken
+    assert await noderefs.prune(session, nodes, now=LATER) == gone
     assert await _actions(session, "node_refs_held") == []
-    assert await settings_store.get_node_meta(session) == {}
+    assert set(await settings_store.get_node_meta(session)) == set(taken)
+
+
+async def test_nodes_returning_one_by_one_do_not_erase_the_network(session):
+    """База headscale поднята с нуля, машины подключают по одной в минуту: ни
+    исчезнувшие, ни занятые настройки не стираются, старую базу можно вернуть."""
+    ids = [str(n) for n in range(870, 880)]
+    await _save_fp(session, {nid: _hexkey(nid, "a") for nid in ids})
+    for nid in ids:
+        await settings_store.set_node_meta(session, nid, description=f"нода {nid}", admin=True)
+    before = await settings_store.get_node_meta(session)
+    nodes: list[dict] = []
+    for step in range(40):
+        if step < len(ids):
+            nid = ids[step]
+            nodes.append(_node(nid, f"100.64.8.{nid[-2:]}", mkey=_hexkey(nid, "b"), created=NEW))
+        assert await noderefs.prune(session, nodes, now=T0 + timedelta(minutes=step)) == []
+    assert await settings_store.get_node_meta(session) == before
+    # старая база вернулась - все снова на своих местах, принимать нечего
+    old = [_node(nid, f"100.64.8.{nid[-2:]}", mkey=_hexkey(nid, "a"), created=OLD) for nid in ids]
+    assert await noderefs.prune(session, old, now=T0 + timedelta(minutes=50)) == []
+    assert await noderefs.taken_ids(session, old) == set()
+    assert await settings_store.get_node_meta(session) == before

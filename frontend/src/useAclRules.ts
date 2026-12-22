@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, getPolicyRules, getToken, putPolicyRules, type AclRule, type AclRules } from './api'
+import { ApiError, getPolicyRules, getToken, putPolicyRules, reusedIds, type AclRule, type AclRules } from './api'
 import { useI18n } from './i18n'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
 
@@ -81,7 +81,7 @@ export function useAclRules(onUnauthorized: () => void) {
       if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) {
         if (getToken() === token) onUnauthorized()
-      } else if (err instanceof ApiError && err.status === 409) {
+      } else if (err instanceof ApiError && err.status === 409 && !reusedIds(err)) {
         const conflict = t('Правила доступа изменились. Проверьте актуальные правила и повторите правку.')
         setSnapshot(null)
         setError(conflict)

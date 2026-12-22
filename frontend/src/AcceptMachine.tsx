@@ -31,6 +31,8 @@ export function useAcceptMachines(onUnauthorized: () => void) {
       await acceptNodes(nodes.map((n) => n.id))
       return true
     } catch (err) {
+      // 409 - машины уже приняты (в другой вкладке): итог тот же
+      if (err instanceof ApiError && err.status === 409) return true
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setError(err instanceof Error ? err.message : t('Ошибка'))
       return false
