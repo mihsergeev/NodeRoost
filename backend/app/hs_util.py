@@ -49,11 +49,19 @@ def _input_error(exc: HeadscaleError) -> tuple[int, str] | None:
     return None
 
 
-async def hs_call(coro):
-    """Выполняет вызов headscale, превращая HeadscaleError в HTTP-ошибку."""
+async def hs_call(coro, *, not_found: str = ""):
+    """Выполняет вызов headscale, превращая HeadscaleError в HTTP-ошибку.
+
+    ``not_found`` - ответ 404 на операцию с одной записью: удаленная нода - не
+    поломка headscale, и «502 headscale 404» тут только сбивало с толку. На
+    переименование и сброс ключа headscale отвечает о ней кодом 500."""
     try:
         return await coro
     except HeadscaleError as exc:
+        if not_found and (
+            exc.status_code == 404 or "node no longer exists" in str(exc).lower()
+        ):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, not_found) from exc
         known = _input_error(exc)
         if known:
             raise HTTPException(*known) from exc

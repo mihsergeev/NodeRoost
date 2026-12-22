@@ -70,6 +70,7 @@ class TestUpdateScript(unittest.TestCase):
         docker = bin_dir / "docker"
         docker.write_text(FAKE_DOCKER, encoding="utf-8")
         docker.chmod(0o755)
+        (bin_dir / "sleep").symlink_to(shutil.which("true"))
         self.log = self.root / "docker.log"
         self.env = dict(
             os.environ,

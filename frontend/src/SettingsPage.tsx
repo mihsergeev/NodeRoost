@@ -253,7 +253,7 @@ export function SettingsPage({
       if (r.version) {
         setTsInput(r.version)
         setTsMsg(t('Последняя официальная: {v}', { v: r.version }))
-      } else setTsErr(r.note || t('Не удалось получить версию'))
+      } else setTsErr((r.note && t(r.note)) || t('Не удалось получить версию'))
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setTsErr(err instanceof Error ? err.message : t('Не удалось получить версию'))
@@ -270,7 +270,7 @@ export function SettingsPage({
     try {
       const r = await tsCheck(v)
       if (r.ok) setTsMsg(t('Версия {v} доступна для скачивания ✓', { v }))
-      else setTsErr(r.note || t('Версия недоступна'))
+      else setTsErr((r.note && t(r.note)) || t('Версия недоступна'))
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setTsErr(err instanceof Error ? err.message : t('Версия недоступна'))
@@ -287,7 +287,7 @@ export function SettingsPage({
     try {
       const check = await tsCheck(v)
       if (!check.ok) {
-        setTsErr(check.note || t('Версия недоступна — сначала проверьте'))
+        setTsErr((check.note && t(check.note)) || t('Версия недоступна — сначала проверьте'))
         return
       }
       const r = await setTsVersion(v)
@@ -672,7 +672,7 @@ export function SettingsPage({
                         : fmtBytes(f.done, t)
                       : f.ok
                         ? fmtBytes(f.size, t)
-                        : f.note || t('нет')}
+                        : (f.note && t(f.note)) || t('нет')}
                   </span>
                 </li>
               ))}

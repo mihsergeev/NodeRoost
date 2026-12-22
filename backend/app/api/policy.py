@@ -173,7 +173,7 @@ def device_role_targets(rules: list[dict], nodes: list[dict], meta: dict) -> lis
         if dst.get("kind") != "tag":
             continue
         tag = str(dst.get("value") or "")
-        full = tag if tag.startswith("tag:") else f"tag:{tag}"
+        full = (tag if tag.startswith("tag:") else f"tag:{tag}").lower()
         if full in device_tags and tag not in out:
             out.append(tag)
     return out
@@ -272,7 +272,14 @@ async def put_rules(
         # Запросы к headscale - без замка настроек и открытой транзакции:
         # медленный headscale иначе останавливал опросы агентов и все правки.
         nodes = await hs_call(client.get_nodes())
-        await noderefs.refuse_taken(session, nodes, new_rule_nodes(rules_dicts, prev))
+        added = new_rule_nodes(rules_dicts, prev)
+        await noderefs.refuse_taken(session, nodes, added)
+        gone = sorted(added - {str(n.get("id", "")) for n in nodes})
+        if gone:
+            # Правило на удаленную ноду ничего не дает, а ответ был «сохранено».
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, f"Ноды {gone[0]} больше нет — обновите список"
+            )
         meta = await settings_store.get_node_meta(session)
         await _refuse_inert_rules(body.rules, nodes, meta)
         async with settings_store.atomic_update(session):

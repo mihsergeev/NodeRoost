@@ -7,7 +7,7 @@ from app import audit, ca, enroll, hostinfo, noderefs, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, PublicRateLimit, SessionDep
 from app.api.auth import confirm_step_up
-from app.api.nodes import _map_node
+from app.api.nodes import _map_node, refuse_record_name
 from app.hs_client import get_client
 from app.hs_util import hs_call, require_hs
 from app.schemas import EnrollIn, EnrollOut, EnrollStatusOut, normalize_node_name
@@ -69,6 +69,8 @@ async def enroll_node(
 ) -> EnrollOut:
     settings = get_settings()
     require_hs(settings)
+    # Имя, занятое DNS-записью, - отказ сразу: потом у него было бы два ответа.
+    await refuse_record_name(session, settings, body.name)
     # Ключ подключения - это новая машина в сети. Угнанного токена сессии для
     # него мало: нужен пароль, а при 2FA и код (без них 400 «stepup_required»).
     await confirm_step_up(session, request, user, body.password, body.otp)
@@ -172,6 +174,7 @@ async def enroll_status(
                 raise HTTPException(
                     status.HTTP_409_CONFLICT, "Имя уже занято другой нодой"
                 )
+            await refuse_record_name(session, settings, hostname)
             renamed = await hs_call(client.rename_node(str(n.get("id", "")), hostname))
             reused = was
             if renamed:

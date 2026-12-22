@@ -980,6 +980,19 @@ async def set_alerted_down(session: AsyncSession, data: dict[str, str]) -> None:
     await _set_raw(session, ALERTS_DOWN_KEY, json.dumps(data, sort_keys=True))
 
 
+# Об упавшем headscale уже сообщили. В БД, как и у серверов: после перезапуска
+# панели «снова доступен» терялся, а о все еще лежащем сообщали второй раз.
+HS_DOWN_KEY = "alerts_hs_down"
+
+
+async def get_hs_down_sent(session: AsyncSession) -> bool:
+    return await _get_raw(session, HS_DOWN_KEY) == "1"
+
+
+async def set_hs_down_sent(session: AsyncSession, sent: bool) -> None:
+    await _set_raw(session, HS_DOWN_KEY, "1" if sent else "0")
+
+
 def _config_int(value, default) -> int:
     try:
         return int(value)

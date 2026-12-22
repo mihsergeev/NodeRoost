@@ -32,6 +32,7 @@ from app.schemas import (  # noqa: I001
     ReconnectIn,
 )
 
+NODE_GONE = "Нода не найдена"
 router = APIRouter(prefix="/nodes", tags=["nodes"])
 log = logging.getLogger(__name__)
 
@@ -157,6 +158,23 @@ async def _mapped(session, node: dict | None, meta: dict, hinfo: dict) -> NodeOu
     return _map_node(node or {}, meta, hinfo, taken)
 
 
+async def refuse_record_name(session, settings, name: str) -> None:
+    """409, если имя ноды в сети (имя.базовый-домен) уже занято DNS-записью панели."""
+    from app.api.settings import _read_hs_config
+
+    cfg = _read_hs_config(settings.headscale_config_path)
+    base_domain = str((cfg.get("dns") or {}).get("base_domain") or "").lower()
+    fqdn = f"{name.lower()}.{base_domain}"
+    if base_domain and fqdn in {
+        str(r.get("name") or "").lower() for r in await settings_store.get_dns_records(session)
+    }:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"{fqdn} уже занято DNS-записью панели. Выберите другое имя "
+            "или сначала уберите эту запись.",
+        )
+
+
 @router.get("", response_model=list[NodeOut])
 async def list_nodes(_: CurrentUser, session: SessionDep) -> list[NodeOut]:
     settings = get_settings()
@@ -186,9 +204,9 @@ async def get_node(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) -> 
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
-    node = await hs_call(client.get_node(node_id))
+    node = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
     if not node:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
     return _map_node(node, meta, hinfo, await noderefs.taken_ids(session, [node]))
@@ -216,7 +234,7 @@ async def _set_policy_tags(session, client, settings, node_id, previous, wanted)
     await hs_call(declare_tags(session, client, settings, sorted(set(wanted) - set(previous))))
     node = await hs_call(client.set_node_tags(node_id, wanted))
     if not node or set(editable_tags(node)) != set(wanted):
-        node = await hs_call(client.get_node(node_id))
+        node = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
     if not node or set(editable_tags(node)) != set(wanted):
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Headscale не подтвердил теги ноды")
     return node
@@ -368,9 +386,9 @@ async def _set_meta(
     client = get_client(settings)
     username = user.username
     async with write_lock():
-        node = await hs_call(client.get_node(node_id))
+        node = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
         if not node:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+            raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         previous_tags = editable_tags(node)
         # Проверки - до записи, без замка настроек и открытой транзакции: в них
         # есть запросы к headscale. Всё, что влияет на политику (тип, флаги,
@@ -662,9 +680,9 @@ async def _set_exit_clients(
     client = get_client(settings)
     username = user.username
     async with write_lock():
-        node = await hs_call(client.get_node(node_id))
+        node = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
         if not node:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+            raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         nodes = await hs_call(client.get_nodes()) or []
         # Мета меняется только под замком политики - до записи она не устареет.
         meta = await settings_store.get_node_meta(session)
@@ -748,7 +766,7 @@ async def reconnect_node(
     # Занятый id - отказ до пароля: спрашивать его ради 409 незачем.
     settings = get_settings()
     require_hs(settings)
-    node = await hs_call(get_client(settings).get_node(node_id))
+    node = await hs_call(get_client(settings).get_node(node_id), not_found=NODE_GONE)
     if node:
         await noderefs.refuse_taken(session, [node], {node_id})
     # Ответ - одноразовый ключ подключения, то есть машина в сети с ролями этой
@@ -764,9 +782,9 @@ async def _reconnect_node(
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
-    node = await hs_call(client.get_node(node_id))
+    node = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
     if not node:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
     # Заметка и правила за занятым id - прежней машины: перенос отдал бы их
     # новой (noderefs).
     await noderefs.refuse_taken(session, [node], {node_id})
@@ -894,25 +912,10 @@ async def _rename_node(
         # заводить запись с MagicDNS-именем ноды, а переименование ноды в имя уже
         # существующей записи проходило. Два ответа на одно имя - и обращение
         # по нему уходило то на ноду, то по записи панели.
-        from app.api.settings import _read_hs_config
-
-        cfg = _read_hs_config(get_settings().headscale_config_path)
-        base_domain = str((cfg.get("dns") or {}).get("base_domain") or "").lower()
-        if base_domain:
-            fqdn = f"{body.name}.{base_domain}"
-            taken = {
-                str(r.get("name") or "").lower()
-                for r in await settings_store.get_dns_records(session)
-            }
-            if fqdn in taken:
-                raise HTTPException(
-                    status.HTTP_409_CONFLICT,
-                    f"{fqdn} уже занято DNS-записью панели. Выберите другое имя "
-                    "или сначала уберите эту запись.",
-                )
+        await refuse_record_name(session, get_settings(), body.name)
         if not confirmed and not same:
             raise StepUpNeeded
-        node = await hs_call(client.rename_node(node_id, body.name))
+        node = await hs_call(client.rename_node(node_id, body.name), not_found=NODE_GONE)
     await audit.record(session, user.username, "node_rename", node_id, body.name)
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)
@@ -954,9 +957,9 @@ async def _set_tags(
     # а роли в UI показываются без служебных — иначе правка роли у сервера-шлюза
     # молча срывала бы с него тег, и выход через этот шлюз перестал бы работать.
     async with write_lock():
-        current = await hs_call(client.get_node(node_id))
+        current = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
         if not current:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+            raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         previous = editable_tags(current)
         if set(tags) - set(node_tags(current)):
             # Новая роль на занятом id ждет принятия машины, снятие проходит.
@@ -1049,9 +1052,9 @@ async def _set_routes(
     # что замок настроек нужен лишь на короткую запись конфига агента: запросы
     # к headscale под ним останавливали опросы агентов и все правки.
     async with write_lock():
-        node = await hs_call(client.get_node(node_id))
+        node = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
         if not node:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+            raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         previous = node.get("approvedRoutes") or []
         if set(routes) - routing.approved_route_set(previous):
             # Новое одобрение на занятом id ждет принятия машины, снятие проходит.
@@ -1122,7 +1125,7 @@ async def expire_node(
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
-    node = await hs_call(client.expire_node(node_id))
+    node = await hs_call(client.expire_node(node_id), not_found=NODE_GONE)
     await audit.record(session, user.username, "node_expire", node_id)
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)

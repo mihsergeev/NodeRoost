@@ -409,7 +409,7 @@ put_helper() {  # приемник, затем команда, которая п
     local dst="$1" tmp
     shift
     tmp="$(mktemp "${dst%/*}/.${dst##*/}.XXXXXX")" || return 1
-    if "$@" > "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$dst"; then
+    if "$@" > "$tmp" && chmod "${HELPER_MODE:-755}" "$tmp" && mv -f "$tmp" "$dst"; then
         return 0
     fi
     rm -f "$tmp"
@@ -440,7 +440,8 @@ if [ -r /lib65/noderoost/offsite.env ]; then
 fi
 for u in noderoost-hs-apply noderoost-hs-logs; do
     for ext in path service; do
-        sed "s|/app/noderoost|$DIR|g" "ops/$u.$ext" > "/etc/systemd/system/$u.$ext"
+        HELPER_MODE=644 put_helper "/etc/systemd/system/$u.$ext" \
+            sed "s|/app/noderoost|$DIR|g" "ops/$u.$ext"
     done
 done
 systemctl daemon-reload

@@ -136,7 +136,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
         // их несколько, и маршрут только на первый работал через раз.
         const r = await resolve(raw)
         if (r === undefined) return
-        if (!r.ips.length) throw new Error(r.note || t('не удалось определить адрес'))
+        if (!r.ips.length) throw new Error((r.note && t(r.note)) || t('не удалось определить адрес'))
         addrs = r.ips
       }
       // сравниваем канонический вид: 10.0.0.1/24 и 10.0.0.0/24 - одна подсеть

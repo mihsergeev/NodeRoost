@@ -22,11 +22,20 @@ def mask_secret(value: str) -> str:
     return f"...{tail}"
 
 
+def mask_userinfo(url: str) -> str:
+    """Адрес Bot API без логина и пароля прокси: https://user:pass@host -> https://***@host."""
+    head, sep, rest = url.partition("://")
+    authority, slash, path = rest.partition("/")
+    if not sep or "@" not in authority:
+        return url
+    return f"{head}://***@{authority.rpartition('@')[2]}{slash}{path}"
+
+
 def _out(cfg: dict) -> AlertConfigOut:
     return AlertConfigOut(
         telegram_token=mask_secret(cfg["telegram_token"]),
         telegram_chat=cfg["telegram_chat"],
-        telegram_api=cfg["telegram_api"],
+        telegram_api=mask_userinfo(cfg["telegram_api"]),
         webhook=mask_secret(cfg["webhook"]),
         down_delay_minutes=cfg["down_delay_minutes"],
         enabled=alerts.alerts_enabled(cfg),
@@ -73,6 +82,16 @@ async def _put_alerts(
     token_masked = bool(body.telegram_token) and body.telegram_token == mask_secret(
         cur["telegram_token"]
     )
+    if "***@" in body.telegram_api and body.telegram_api.strip().rstrip("/") == mask_userinfo(
+        cur["telegram_api"]
+    ).strip().rstrip("/"):
+        body = body.model_copy(update={"telegram_api": cur["telegram_api"]})
+    elif "***@" in body.telegram_api:
+        # Адрес поменяли, а маска осталась: она ушла бы на прокси вместо логина.
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Введите логин и пароль прокси заново при смене адреса API",
+        )
     # Сохраненный токен уходит только на тот адрес Bot API, при котором его
     # ввели. Иначе достаточно сменить адрес на свой сервер и нажать «тест»,
     # чтобы получить токен бота, ни разу его не увидев.

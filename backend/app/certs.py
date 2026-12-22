@@ -98,6 +98,7 @@ async def wanted_for_node(
     когда он скоро истечёт или когда прошлая попытка кончилась ошибкой.
     """
     out: list[tuple[str, str, bool]] = []
+    root_end = await ca.root_not_after(session)
     for rec in await settings_store.get_dns_records(session):
         if not rec.get("cert") or str(rec.get("node_id") or "") != str(node_id):
             continue
@@ -109,7 +110,7 @@ async def wanted_for_node(
             (
                 name,
                 fingerprint(cert.cert_pem) if cert and cert.cert_pem else "",
-                needs_renewal(cert, settings.cert_renew_days),
+                needs_renewal(cert, settings.cert_renew_days, root_end),
             )
         )
     return sorted(out)
@@ -163,7 +164,7 @@ async def issue(
         if (
             row.status == "ok"
             and row.cert_pem
-            and not needs_renewal(row, settings.cert_renew_days)
+            and not needs_renewal(row, settings.cert_renew_days, await ca.root_not_after(session))
             and _matches_csr(row.cert_pem, csr_der)
         ):
             # Повтор запроса с тем же ключом возвращает уже выданный сертификат.
@@ -221,9 +222,16 @@ def _utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def needs_renewal(cert: Certificate | None, renew_days: int) -> bool:
+def needs_renewal(
+    cert: Certificate | None, renew_days: int, root_end: datetime | None = None
+) -> bool:
     """Пора ли просить у ноды новый CSR: сертификата нет, он скоро истечёт или
-    прошлая попытка закончилась ошибкой и пауза вышла."""
+    прошлая попытка закончилась ошибкой и пауза вышла.
+
+    ``root_end`` - срок корня. Лист корень не переживает (ca.sign_csr), и в
+    последний месяц корня новый лист кончался бы тогда же, когда и прежний:
+    ноды перевыпускали сертификат и перезапускали сервисы каждую минуту.
+    """
     if cert is None:
         return True
     if cert.status == "error" and cert.updated_at:
@@ -232,4 +240,7 @@ def needs_renewal(cert: Certificate | None, renew_days: int) -> bool:
         return True
     if cert.not_after is None:
         return True
-    return _utc(cert.not_after) - datetime.now(timezone.utc) <= timedelta(days=renew_days)
+    now = datetime.now(timezone.utc)
+    if root_end is not None and now < root_end <= _utc(cert.not_after):
+        return False  # дольше этот корень не даст, нужен его перевыпуск
+    return _utc(cert.not_after) - now <= timedelta(days=renew_days)

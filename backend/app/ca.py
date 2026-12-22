@@ -232,6 +232,15 @@ async def root_cert(session: AsyncSession) -> str:
     return await settings_store.get_raw(session, CA_CERT) or ""
 
 
+async def root_not_after(session: AsyncSession) -> datetime | None:
+    """До какого момента действует корень; None - корня нет или он не читается."""
+    pem = await root_cert(session)
+    try:
+        return x509.load_pem_x509_certificate(pem.encode()).not_valid_after_utc if pem else None
+    except ValueError:
+        return None
+
+
 def canonical_pem(cert_pem: str) -> str:
     """Сертификат, пересобранный из разобранного DER: ровно один PEM-блок.
 

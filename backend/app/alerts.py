@@ -231,17 +231,25 @@ async def reconcile_selfcheck(
     """
     global _hs_up, _hs_fail_streak, _hs_down_since
     misses = max(1, settings.node_down_misses)
+    if _hs_up is None and await settings_store.get_hs_down_sent(session):
+        _hs_up = False  # о падении сообщили до перезапуска панели
 
     if ok:
         _hs_fail_streak = 0
         _hs_down_since = None
-        if _hs_up is False:  # был упавшим → восстановился
-            _hs_up = True
-            text = "🟢 NodeRoost: control-сервер headscale снова доступен"
-        else:
+        if _hs_up is not False:
             _hs_up = True
             return None
+        # был упавшим → восстановился
+        text = "🟢 NodeRoost: control-сервер headscale снова доступен"
         cfg = await settings_store.get_alert_config(session, settings)
+        if alerts_enabled(cfg):
+            errors = await send_alert(cfg, text, settings.panel_url or None)
+            if all_failed(cfg, errors):
+                return None  # ни один канал не принял - повторим на следующем цикле
+        _hs_up = True
+        await settings_store.set_hs_down_sent(session, False)
+        return text if alerts_enabled(cfg) else None
     else:
         now = datetime.now(timezone.utc)
         _hs_fail_streak += 1
@@ -268,13 +276,8 @@ async def reconcile_selfcheck(
                 # не узнавал, пока headscale не поднимется и не упадет снова.
                 _hs_up = was_up
                 return None
-            return text
-        return None
-
-    if not alerts_enabled(cfg):
-        return None
-    await send_alert(cfg, text, settings.panel_url or None)
-    return text
+        await settings_store.set_hs_down_sent(session, True)
+        return text if alerts_enabled(cfg) else None
 
 
 async def reconcile_agents(

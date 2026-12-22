@@ -153,7 +153,7 @@ class TestPgMajorUpgrade(unittest.TestCase):
         self.assertIn("from=18", marker)
         self.assertFalse((self.pg / ".nr-upgrade-19").exists())
         self.assertEqual((self.pg / "18" / "docker" / "base").read_text(encoding="utf-8"), "old data")
-        self.assertEqual(self.result.read_text().strip(), "18")
+        self.assertEqual(self.result.read_text().split(), ["18", "19"])
         # дамп снят при остановленном backend, новый сервер - после остановки старого
         stop_backend = self.first(calls, "compose stop backend")
         dump = self.first(calls, "pg_dump")

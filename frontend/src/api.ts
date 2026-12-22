@@ -1,3 +1,5 @@
+import { serverEn } from './serverErrors.ts'
+
 const TOKEN_KEY = 'noderoost_token'
 // Запрос, который завершает остальные сессии и выдает этой новый токен: смена
 // пароля, включение и отключение 2FA.
@@ -59,11 +61,6 @@ async function checkUnauthorized(token: string | null, waitForRotation = true) {
 const API_EN: Record<string, string> = {
   'Ошибка HTTP {status}': 'HTTP error {status}',
   'Не удалось скачать бэкап': 'Could not download the backup',
-  // отказы сервера по занятому id (backend/app/noderefs.py, api/nodes.py)
-  'Эта нода получила id, который раньше принадлежал другой машине. Сначала примите машину в карточке ноды: настройки прежней будут сняты.':
-    "This node got an id that used to belong to another machine. Accept the machine in the node card first: the previous machine's settings will be removed.",
-  'Эти ноды уже приняты или их id не занят другой машиной. Обновите список.':
-    'These nodes are already accepted or their id is not taken by another machine. Refresh the list.',
 }
 function tr(s: string, params?: Record<string, string | number>): string {
   let lang: string | null = null
@@ -72,7 +69,7 @@ function tr(s: string, params?: Record<string, string | number>): string {
   } catch {
     // хранилище недоступно - русский по умолчанию
   }
-  const text = lang === 'en' ? API_EN[s] ?? s : s
+  const text = lang === 'en' ? API_EN[s] ?? serverEn(s) ?? s : s
   return params ? text.replace(/\{(\w+)\}/g, (m, k: string) => (k in params ? String(params[k]) : m)) : text
 }
 
@@ -91,10 +88,10 @@ function errorText(body: unknown, status: number): string {
     const msgs = detail
       .map((e) => {
         // элементом бывает и готовая строка, а не только запись pydantic
-        if (typeof e === 'string') return e
+        if (typeof e === 'string') return tr(e)
         const m = (e as { msg?: unknown })?.msg
         // pydantic приписывает «Value error, » к тексту нашего валидатора
-        return typeof m === 'string' ? m.replace(/^(Value|Type) error,\s*/, '') : ''
+        return typeof m === 'string' ? tr(m.replace(/^(Value|Type) error,\s*/, '')) : ''
       })
       .filter(Boolean)
     if (msgs.length) return [...new Set(msgs)].join('; ')

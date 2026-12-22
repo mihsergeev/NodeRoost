@@ -22,8 +22,8 @@
 #
 #   sudo ops/pg-major-upgrade.sh     (обычно запускает ops/update.sh)
 #
-# NODEROOST_PG_UPGRADE_RESULT=<файл> - записать туда старый мажор, если переход
-# выполнен (update.sh печатает по нему подсказку отката).
+# NODEROOST_PG_UPGRADE_RESULT=<файл> - записать туда старый и новый мажор (по строке),
+# если переход выполнен: по ним update.sh возвращает прежнюю версию.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -227,7 +227,7 @@ printf 'from=%s\nat=%s\ndump=%s\n' "$OLD" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$DUM
 mv -- "$STAGE" "$TARGET"
 trap - ERR
 
-[ -z "${NODEROOST_PG_UPGRADE_RESULT:-}" ] || printf '%s\n' "$OLD" > "$NODEROOST_PG_UPGRADE_RESULT"
+[ -z "${NODEROOST_PG_UPGRADE_RESULT:-}" ] || printf '%s\n' "$OLD" "$NEW" > "$NODEROOST_PG_UPGRADE_RESULT"
 echo "   база перенесена на Postgres $NEW: $TARGET"
 echo "   прежний кластер Postgres $OLD не тронут: $PGROOT/$OLD ($((OLD_KB / 1024)) МБ) - удалите его,"
 echo "   когда убедитесь, что панель работает: sudo rm -rf $PGROOT/$OLD"

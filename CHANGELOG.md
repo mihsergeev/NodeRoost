@@ -5,6 +5,31 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.34.0] - 2026-12-22
+
+### Added
+
+- `ops/update.sh` puts the previous version back on its own when the new one does not come up: the code, `.env`, the database image, the panel database from the dump if a migration changed it, and the headscale database if its version changed. It checks the panel and every service that ran before, names the reason and exits with code 1. An update cut off by Ctrl+C or a lost SSH connection is rolled back too. `NODEROOST_UPDATE_NO_ROLLBACK=1` keeps the new version for troubleshooting.
+- The reconnect window shows one command, like adding a node does. A pasted script goes on after an error, and by then the old record of the node is already gone.
+
+### Fixed
+
+- In the last month of the CA root's life the nodes reissued their certificates and reloaded the services every minute. A certificate that already lasts as long as the root is no longer renewed until the root is reissued.
+- "The control server is available again" was lost when the panel restarted while headscale was down, and the outage was reported a second time. The recovery message is also repeated if no channel accepted it.
+- A new node cannot take a name that a DNS record of the panel already uses, and the base domain cannot be changed so that a node and a record get the same name. If a node joined with such a name on its own, the DNS page says so, and other names can still be edited.
+- A rule for a node that no longer exists is refused. Before, it was saved and gave no access.
+- Roles saved in old rules with capital letters work again: headscale keeps tags in lower case only.
+- Actions on a node that is gone answer "Node not found" instead of "502 headscale 404".
+- The English interface shows server refusals in English. Before, most of them came in Russian.
+- The login and password of a proxy in the Bot API address are not sent back to the browser.
+- "Add a name" on the DNS page waits until the list has loaded. A name typed in earlier was wiped by the loaded list.
+- An interrupted write no longer leaves a cut-off alert script or systemd unit on the host.
+
+### Changed
+
+- The host helpers are updated after the new version has been checked. If that fails, the panel stays on the new version and the script asks to run it again.
+- The versions of the test tools in CI are pinned with hashes.
+
 ## [0.33.0] - 2026-12-22
 
 ### Security

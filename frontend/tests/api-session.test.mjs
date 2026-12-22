@@ -144,6 +144,33 @@ test('a bare HTTP error follows the interface language', async (t) => {
   await assert.rejects(api('/api/nodes'), { message: 'Ошибка HTTP 502' })
 })
 
+test('server refusals are translated, substituted values and validation lists included', async (t) => {
+  let detail
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ detail }, { status: 400 }))
+  const message = async (value) => {
+    detail = value
+    return (await api('/api/nodes').catch((e) => e)).message
+  }
+  assert.equal(await message('Имя уже занято другой нодой'), 'Имя уже занято другой нодой')
+  localStorage.setItem('noderoost_lang', 'en')
+  try {
+    assert.equal(await message('Имя уже занято другой нодой'), 'Another node already uses this name')
+    assert.equal(await message('Вебхук: Имя не резолвится'), 'Webhook: The name does not resolve')
+    assert.equal(await message('Некорректный адрес: $&'), 'Invalid address: $&')
+    assert.equal(
+      await message([
+        { msg: 'Value error, Порт 70000 вне диапазона 1–65535' },
+        { msg: 'Value error, id ноды должен быть числом' },
+      ]),
+      'Port 70000 is outside the range 1-65535; the node id must be a number',
+    )
+    assert.equal(await message('stepup_required'), 'stepup_required')
+    assert.equal(await message('чего нет в списке'), 'чего нет в списке')
+  } finally {
+    localStorage.removeItem('noderoost_lang')
+  }
+})
+
 test('turning 2FA on or off switches to the new token and parallel 401s wait for it', async (t) => {
   for (const [path, toggle] of [
     ['/api/auth/2fa/enable', enable2FA],

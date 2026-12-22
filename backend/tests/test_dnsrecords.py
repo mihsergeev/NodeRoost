@@ -346,6 +346,55 @@ async def test_a_magicdns_name_is_refused(client, hs_env):
     assert "MagicDNS" in r.json()["detail"]
 
 
+async def test_a_node_that_took_the_name_later_does_not_block_other_edits(
+    client, hs_env, monkeypatch
+):
+    """Нода вошла в сеть с именем уже сохраненной записи: правка остальных имен
+    получала 400, пока эту запись не уберут."""
+    token = await _login(client)
+    other = {"name": "other.example.com", "node_id": "7"}
+    clash = {"name": "nas.mesh.internal", "ip": "192.168.1.10"}
+    assert (await _put(client, token, [clash])).status_code == 200
+
+    async def nodes(_self):
+        return [NODE, {"id": "8", "givenName": "nas", "ipAddresses": ["100.100.0.2"]}]
+
+    monkeypatch.setattr(_HS, "get_nodes", nodes)
+    r = await _put(client, token, [clash, other])
+    assert r.status_code == 200, r.text
+    notes = {x["name"]: x["note"] for x in r.json()["records"]}
+    assert "так же называется" in notes["nas.mesh.internal"] and not notes["other.example.com"]
+    assert (await _put(client, token, [])).status_code == 200
+    assert (await _put(client, token, [clash])).status_code == 400  # новую такую не завести
+
+
+async def test_base_domain_change_does_not_give_a_name_two_answers(client, hs_env, monkeypatch):
+    from app.hs_client import HeadscaleError
+
+    down = False
+
+    class Hs:
+        async def get_nodes(self):
+            if down:
+                raise HeadscaleError("down")
+            return [NODE]
+
+    monkeypatch.setattr(api_settings, "get_client", lambda _s: Hs())
+    token = await _login(client)
+    assert (await _put(client, token, [
+        {"name": "acontrol.example.test", "ip": "192.168.1.10"}])).status_code == 200
+    body = {"magic_dns": True, "base_domain": "example.test", "nameservers": []}
+    h = {"Authorization": f"Bearer {token}"}
+    r = await client.put("/api/hs-info/dns", json=body, headers=h)
+    assert r.status_code == 409 and "acontrol.example.test" in r.json()["detail"], r.text
+    down = True  # список нод не получен: молча пропускать проверку нельзя
+    r = await client.put("/api/hs-info/dns", json={**body, "base_domain": "mesh.test"}, headers=h)
+    assert r.status_code >= 500, r.text
+    down = False
+    r = await client.put("/api/hs-info/dns", json={**body, "base_domain": "mesh.test"}, headers=h)
+    assert r.status_code == 200, r.text
+
+
 async def test_an_unknown_node_is_refused(client, hs_env):
     token = await _login(client)
     r = await _put(client, token, [{"name": "x.example.com", "node_id": "999"}])

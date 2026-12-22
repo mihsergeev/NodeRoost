@@ -30,7 +30,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<EnrollResult | null>(null)
   const [newIp, setNewIp] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<'cmd' | 'script' | null>(null)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   useEffect(() => {
@@ -104,12 +104,12 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
     }
   }
 
-  async function copy() {
+  async function copy(what: 'cmd' | 'script') {
     if (!result) return
     try {
-      await navigator.clipboard.writeText(result.script)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      await navigator.clipboard.writeText(what === 'cmd' ? result.join_cmd : result.script)
+      setCopied(what)
+      setTimeout(() => setCopied(null), 1500)
     } catch {
       /* clipboard недоступен */
     }
@@ -172,12 +172,39 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
                     ? t('На Android скрипта нет — выполните шаги в приложении Tailscale. Ключ одноразовый.')
                     : t('Выполните скрипт на ноде под root. Ключ одноразовый.')}
             </p>
-            <pre className="enroll-script">{result.script}</pre>
-            <div className="enroll-actions">
-              <button onClick={copy}>
-                {copied ? t('Скопировано ✓') : t('Скопировать скрипт')}
-              </button>
-            </div>
+            {result.join_cmd ? (
+              <>
+                {/* Одной командой, как при добавлении ноды: вставленный скрипт
+                    консоль выполняет построчно и после ошибки идет дальше, а
+                    прежняя запись ноды к этому моменту уже удалена. */}
+                <pre className="enroll-script cmd-oneline">{result.join_cmd}</pre>
+                <div className="enroll-actions">
+                  <button onClick={() => copy('cmd')}>
+                    {copied === 'cmd' ? t('Скопировано ✓') : t('Скопировать команду')}
+                  </button>
+                </div>
+                <details className="enroll-full">
+                  <summary className="muted small">
+                    {t('Показать сам скрипт (если хотите сначала прочитать)')}
+                  </summary>
+                  <pre className="enroll-script">{result.script}</pre>
+                  <div className="enroll-actions">
+                    <button className="ghost small" onClick={() => copy('script')}>
+                      {copied === 'script' ? t('Скопировано ✓') : t('Скопировать скрипт')}
+                    </button>
+                  </div>
+                </details>
+              </>
+            ) : (
+              <>
+                <pre className="enroll-script">{result.script}</pre>
+                <div className="enroll-actions">
+                  <button onClick={() => copy('script')}>
+                    {copied === 'script' ? t('Скопировано ✓') : t('Скопировать скрипт')}
+                  </button>
+                </div>
+              </>
+            )}
             <div className={`enroll-status${newIp ? ' enroll-status-ok' : ''}`}>
               <span className={`dot ${newIp ? 'dot-ok' : 'dot-unknown'}`} />
               <span>

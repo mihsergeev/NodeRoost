@@ -191,6 +191,7 @@ class TestUpdateBeforeEnvChange(unittest.TestCase):
         bin_dir = root / "bin"
         bin_dir.mkdir()
         _write_exe(bin_dir / "docker", FAKE_DOCKER)
+        (bin_dir / "sleep").symlink_to(shutil.which("true"))
         self.log = root / "docker.log"
         self.app = root / "app"
         (self.app / "ops").mkdir(parents=True)
@@ -362,7 +363,7 @@ class TestUpdateBeforeEnvChange(unittest.TestCase):
         (self.app / "data" / "pre-update").symlink_to(target)
         result, calls = self.run_update()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertFalse(self.find(calls, "compose exec -T db sh -c"), calls)
+        self.assertFalse([c for c in calls if "pg_dump" in c], calls)
         self.assertEqual(list(target.iterdir()), [])
         self.assertIn("NODEROOST_VERSION=0.1.0", self.env_text())
 
@@ -371,10 +372,12 @@ class TestUpdateBeforeEnvChange(unittest.TestCase):
         fake = (self.app.parent / "bin" / "docker")
         fake.write_text(fake.read_text(encoding="utf-8").replace(
             'case "$*" in\n',
-            'case "$*" in\n    "compose up -d") echo "boom" >&2; exit 7 ;;\n', 1), encoding="utf-8")
+            'case "$*" in\n    "compose up -d"*) echo "boom" >&2; exit 7 ;;\n', 1), encoding="utf-8")
         result, _ = self.run_update()
-        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self.assertIn("Обновление прервано", result.stderr)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("docker compose up -d завершился с ошибкой", result.stderr)
+        # каталог без git: вернуть код нечем, остается подсказка
+        self.assertIn("Автоматического отката не будет", result.stderr)
         self.assertIn("NODEROOST_VERSION=0.1.0", result.stderr)  # куда возвращать
         self.assertIn("pg_restore", result.stderr)
 

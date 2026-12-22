@@ -199,7 +199,7 @@ export function BulkGrantModal({
         const r = await resolve(dest.trim())
         if (r === undefined) return
         if (!r.ips.length) {
-          setDestErr(r.note || t('Не удалось разрешить адрес'))
+          setDestErr((r.note && t(r.note)) || t('Не удалось разрешить адрес'))
           return
         }
         for (const ip of r.ips) dsts.push({ kind: 'cidr', value: ip })

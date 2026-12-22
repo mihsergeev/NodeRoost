@@ -581,6 +581,25 @@ the row count of every table and switches only when they match. The old cluster
 says how to start the previous version on it. Remove it once the panel works. The
 move needs free space of about twice the database plus 256 MB.
 
+After the start the script waits up to five minutes for the panel to answer and
+checks that every service that ran before is running again. If not, it puts the
+previous version back on its own: the code, `.env` and the database image, the
+panel database from the dump when a migration has changed its schema, and the
+headscale database when its version has changed (headscale stops for a moment
+before such an update so that its database can be copied). It then prints the
+reason, saves the container logs of the failed version to
+`data/pre-update/failed-update.log` and exits with code 1. There is no automatic
+rollback when the version does not change (a repeated run included), when the
+panel did not answer before the update either, when the code of the previous
+version is not in git, when the schema has changed and the dump was skipped, or
+when Headscale has changed its version and there is no copy of its database: the
+script then prints the manual steps. Whatever was written after the dump and the
+copy is lost with the rollback: changes in the panel, nodes that joined in those
+minutes. An update cut off by Ctrl+C or a lost SSH connection is rolled back too;
+after a lost connection read `data/pre-update/update-interrupted.log`. Your own
+commits on top of the new version stay in a `before-rollback-…` branch. To keep the new version for
+troubleshooting: `sudo env NODEROOST_UPDATE_NO_ROLLBACK=1 ops/update.sh`.
+
 Remove everything including the data:
 
 ```bash

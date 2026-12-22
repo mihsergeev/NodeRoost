@@ -96,7 +96,7 @@ export function DnsPage({ onUnauthorized }: Props) {
   useHeadscaleRestart(pending && !busy && !srvBusy, markApplied, onUnauthorized)
 
   // Отказы сервера идут через t(): у известных текстов есть перевод, а
-  // отказы с подставленными именем и зоной переводит шаблон (EN_TEMPLATES).
+  // отказы с подставленными именем и зоной переводит шаблон (serverErrors.ts).
   const handle = useCallback(
     (err: unknown) => {
       if (err instanceof StepUpCancelled) return
@@ -182,8 +182,14 @@ export function DnsPage({ onUnauthorized }: Props) {
     if (rec.cert_status === 'ok')
       return rec.cert_until ? t('сертификат до {date}', { date: rec.cert_until }) : ''
     if (rec.cert_status === 'error')
-      return t('сертификат не выдан: {err}', { err: rec.cert_error })
+      return t('сертификат не выдан: {err}', { err: t(rec.cert_error) })
     return t('сертификат заказан — нода заберёт его в течение минуты')
+  }
+
+  // У имени два ответа: так же назвалась нода, вошедшая в сеть позже записи.
+  function clashLine(name: string): string {
+    const rec = recs?.records.find((x) => x.name === name)
+    return rec?.note && rec.addresses.length ? t(rec.note) : ''
   }
 
   // Кто получит имя, но не дойдет до цели: headscale раздает имена всем нодам,
@@ -485,6 +491,9 @@ export function DnsPage({ onUnauthorized }: Props) {
                 {r.cert && certLine(r.name) && (
                   <span className="dns-rec-certline small">{certLine(r.name)}</span>
                 )}
+                {clashLine(r.name) && (
+                  <span className="dns-rec-reach small">{clashLine(r.name)}</span>
+                )}
                 {reachLine(r.name) && (
                   <span className="dns-rec-reach small">
                     {reachLine(r.name)}
@@ -723,7 +732,7 @@ export function DnsPage({ onUnauthorized }: Props) {
         <div className="dns-actions">
           <button
             className="ghost small"
-            disabled={busy}
+            disabled={busy || !recs}
             onClick={() =>
               // новая строка целится в ноду: имя на адрес ноды — обычный случай,
               // ручной адрес нужен для того, что стоит ЗА нодой

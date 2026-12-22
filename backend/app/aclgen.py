@@ -50,7 +50,9 @@ def _node_tags(node: dict) -> list[str]:
 
 
 def _tag(value: str) -> str:
-    v = value.strip()
+    # headscale держит теги только в нижнем регистре, а в старых правилах роль
+    # осталась как ввели («Web»)
+    v = value.strip().lower()
     return v if v.startswith("tag:") else f"tag:{v}"
 
 

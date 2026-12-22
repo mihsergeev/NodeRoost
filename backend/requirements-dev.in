@@ -1,0 +1,6 @@
+# Tools for tests and CI only, they never get into the image.
+-c requirements.lock
+aiosqlite
+pip-audit
+pytest
+pytest-asyncio

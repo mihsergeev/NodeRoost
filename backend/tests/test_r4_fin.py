@@ -390,6 +390,20 @@ async def test_admin_flag_of_a_reused_node_id_waits_for_acceptance(session, monk
     assert out.admin
 
 
+@pytest.mark.usefixtures("_no_step_up")
+async def test_new_rule_for_a_gone_node_is_refused(session, monkeypatch):
+    from app.api import policy as api_policy
+    from app.api.policy import _rules_revision
+
+    hs = _Control(_servers("5", "6"))
+    _patch(monkeypatch, api_policy, hs)
+    gone = {**_rule("22"), "dst": {"kind": "node", "value": "99"}}
+    with pytest.raises(HTTPException) as e:
+        await _put_rules(session, [gone], _rules_revision([]))
+    assert e.value.status_code == 400 and "99" in e.value.detail
+    assert await settings_store.get_acl_rules(session) == []
+
+
 # --- подтверждение правил: сохраненные правила в виде схемы ------------------------
 
 

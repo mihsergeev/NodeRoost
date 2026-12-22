@@ -403,6 +403,19 @@ async def _update_dns(
             dnsrecords.routes_for_split(records, bd, body.nameservers),
         )
         _guard_control_routes(server_host, routes)
+        if bd and bd != old_base.strip().lower():
+            # В новом домене имя ноды может совпасть с записью панели.
+            names = {str(r.get("name") or "").lower() for r in records}
+            # Без списка нод совпадение не увидеть: headscale недоступен - отказ.
+            nodes = await hs_call(get_client(settings).get_nodes()) if names else []
+            for n in nodes:
+                fqdn = f"{str(n.get('givenName') or '').lower()}.{bd}"
+                if fqdn in names:
+                    raise HTTPException(
+                        status.HTTP_409_CONFLICT,
+                        f"В домене {bd} имя {fqdn} досталось бы и ноде, и DNS-записи "
+                        "панели. Уберите эту запись или переименуйте ноду.",
+                    )
         if not confirmed and _dns_settings_differ(cfg, body):
             raise StepUpNeeded
         try:
@@ -502,6 +515,8 @@ async def _records_out(
         policy = await policy_apply.build_policy(session, get_client(settings), settings, nodes=nodes)
         lost = dnsreach.unreachable(policy, stored, nodes, await settings_store.get_node_meta(session))
     out: list[DnsRecordOut] = []
+    base = str((cfg.get("dns") or {}).get("base_domain") or "").lower()
+    magic = {f"{str(n.get('givenName') or '').lower()}.{base}" for n in nodes if base}
     for rec in stored:
         node_id = str(rec.get("node_id") or "")
         node = by_id.get(node_id)
@@ -515,6 +530,9 @@ async def _records_out(
             note = "id занят другой машиной - примите ее в карточке ноды"
         elif node_id and node is None:
             note = "нода не найдена" if nodes else "headscale недоступен"
+        elif str(rec.get("name") or "").lower() in magic:
+            # сохранить такую запись нельзя, но нода могла войти в сеть с этим именем позже
+            note = "так же называется нода сети - переименуйте ее или уберите запись"
         cert = (
             await certs.get_for_node(session, str(rec.get("name") or ""), node_id)
             if rec.get("cert") else None
@@ -701,7 +719,7 @@ async def _update_dns_records(
                     f"{r.name} — имя control-сервера. Уведи его внутрь сети, и ноды "
                     "потеряют связь с ним без возможности узнать об отмене",
                 )
-            if r.name in magic:
+            if r.name in magic and r.name not in stored_names:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"{r.name} — это MagicDNS-имя ноды, оно и так работает внутри сети",

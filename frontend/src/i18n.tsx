@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { serverEn } from './serverErrors.ts'
 
 export type Lang = 'ru' | 'en'
 
@@ -930,57 +931,6 @@ const I18nContext = createContext<Ctx>({
   t: (s) => s,
 })
 
-// Тексты сервера с подставленными значениями (имя, зона, причина): точного
-// ключа у них нет, поэтому сверяем с шаблоном. Подставленное значение тоже
-// переводим - причина отказа сама бывает строкой из этого списка.
-const EN_TEMPLATES: [string, string][] = [
-  [
-    'Базовый домен {domain} слишком широкий ({reason}). Укажите свой домен, например noderoost.internal',
-    'Base domain {domain} is too wide ({reason}). Use your own domain, e.g. noderoost.internal',
-  ],
-  [
-    'Имя {name} перехватило бы зону {zone} целиком ({reason}). Укажите имя внутри своего домена',
-    'Name {name} would take over the whole zone {zone} ({reason}). Use a name inside your own domain',
-  ],
-  ['корень DNS: все имена', 'DNS root: all names'],
-  ['обратная зона адресов (in-addr.arpa, ip6.arpa)', 'reverse address zone (in-addr.arpa, ip6.arpa)'],
-  ['домен верхнего уровня: все имена в .{tld}', 'top-level domain: all names in .{tld}'],
-  [
-    'публичный суффикс: под ним домены разных владельцев',
-    'public suffix: it holds domains of different owners',
-  ],
-  ['зона внутри базового домена MagicDNS', 'zone inside the MagicDNS base domain'],
-]
-const TEMPLATE_RE = EN_TEMPLATES.map(([ru, en]) => {
-  const names: string[] = []
-  const src = ru
-    .split(/\{(\w+)\}/)
-    .map((part, i) => {
-      if (i % 2) {
-        names.push(part)
-        return '(.+?)'
-      }
-      return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    })
-    .join('')
-  return { re: new RegExp(`^${src}$`), names, en }
-})
-
-function fromTemplate(s: string, depth = 0): string | undefined {
-  if (depth > 2) return undefined
-  for (const { re, names, en } of TEMPLATE_RE) {
-    const m = re.exec(s)
-    if (!m) continue
-    const params: Record<string, string> = {}
-    names.forEach((name, i) => {
-      const v = m[i + 1]
-      params[name] = EN[v] ?? fromTemplate(v, depth + 1) ?? v
-    })
-    return fill(en, params)
-  }
-  return undefined
-}
-
 // Множественное число. Ключ - формы через «|» в порядке one|few|many для
 // русского («{n} нода|{n} ноды|{n} нод»), перевод - one|other для английского
 // («{n} node|{n} nodes»). Форму выбирает Intl.PluralRules по числу: параметр
@@ -1036,7 +986,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, [lang])
   const t = useCallback(
     (s: string, params?: Record<string, string | number>) => {
-      const tr = lang === 'en' ? (EN[s] ?? fromTemplate(s)) : undefined
+      const tr = lang === 'en' ? (EN[s] ?? serverEn(s)) : undefined
       let text = tr ?? s
       const count = text.includes('|') ? pluralCount(params) : null
       // нет перевода - формы русские, и выбирать их надо по русским правилам

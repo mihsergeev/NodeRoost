@@ -44,6 +44,7 @@ class TestUpdateRegistryAndHealth(unittest.TestCase):
         bin_dir.mkdir()
         (bin_dir / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
         (bin_dir / "docker").chmod(0o755)
+        (bin_dir / "sleep").symlink_to(shutil.which("true"))
         self.log = root / "docker.log"
         self.app = root / "app"
         (self.app / "ops").mkdir(parents=True)

@@ -227,7 +227,7 @@ class TestIpv6Wiring(unittest.TestCase):
 
     def test_scripts_switch_the_network_before_starting_the_stack(self):
         update = (ROOT / "ops" / "update.sh").read_text(encoding="utf-8")
-        self.assertLess(update.index("bash ops/ipv6-net.sh"), update.index("docker compose up -d </dev/null"))
+        self.assertLess(update.index("bash ops/ipv6-net.sh"), update.index("\nbring_up || fail_update"))
         install = (ROOT / "ops" / "install.sh").read_text(encoding="utf-8")
         self.assertLess(install.index("bash ops/ipv6-net.sh --en"), install.index('"${COMPOSE[@]}" up -d'))
 

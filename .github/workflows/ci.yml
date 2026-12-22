@@ -22,7 +22,7 @@ jobs:
       # checked and what ships is the dullest reason for a broken release.
       - run: pip install --require-hashes -r backend/requirements.lock
       - run: pip install --no-deps -e backend
-      - run: pip install pytest pytest-asyncio aiosqlite
+      - run: pip install --require-hashes -r backend/requirements-dev.lock
       - run: pytest -q
         working-directory: backend
       # The version lives in four files and the agent script is signed separately
@@ -58,7 +58,7 @@ jobs:
         run: >
           docker run --rm --user 0 -v "$PWD:/repo:ro" -e PYTHONPATH=/repo/backend
           --entrypoint sh noderoost-backend:ci -c
-          'pip install -q --root-user-action=ignore pytest pytest-asyncio aiosqlite
+          'pip install -q --root-user-action=ignore --require-hashes -r /repo/backend/requirements-dev.lock
           && cd /repo/backend
           && python -m pytest -q -p no:cacheprovider --ignore=tests/test_panel_watchdog.py tests'
 
@@ -96,7 +96,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
-      - run: pip install pip-audit
+      - run: pip install --require-hashes -r backend/requirements-dev.lock
       - name: Known vulnerabilities in backend dependencies
         run: pip-audit -r backend/requirements.lock --disable-pip
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

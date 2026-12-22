@@ -491,7 +491,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
                           <td>{portText(d.ports)}</td>
                           <td>
                             {d.error ? (
-                              <span className="tag-chip tag-warn" title={d.error}>
+                              <span className="tag-chip tag-warn" title={t(d.error)}>
                                 {t('адрес не проверить')}
                               </span>
                             ) : !d.via_agent ? (
