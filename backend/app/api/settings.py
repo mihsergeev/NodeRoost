@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import re
 import time
@@ -51,6 +52,7 @@ _latest_cache: tuple[float, "TsLatestOut"] | None = None
 _dns_write_lock = asyncio.Lock()
 
 router = APIRouter(tags=["settings"])
+log = logging.getLogger("noderoost.settings")
 
 
 @router.get("/branding", response_model=BrandingOut)
@@ -73,9 +75,15 @@ async def update_branding(
 def _is_panel_key(prefix: str, panel_key: str) -> bool:
     """headscale маскирует префикс как «<реальный>***». Наш ключ — тот, что
     начинается с реального префикса (работает и для старого формата
-    «xxxxxxx.секрет», и для нового «hskey-api-xxxxx-секрет»)."""
-    real = prefix.rstrip("*")
-    return bool(panel_key and real and panel_key.startswith(real))
+    «xxxxxxx.секрет», и для нового «hskey-api-xxxxx-секрет»).
+
+    Голый префикс нового формата (12 символов без «hskey-api-») - тоже наш
+    ключ: так его хранит headscale, и запрос с голым префиксом раньше обходил
+    эту проверку и отзывал ключ, которым работает панель."""
+    real = prefix.strip().rstrip("*")
+    if not (panel_key and real):
+        return False
+    return panel_key.startswith(real) or panel_key.startswith(f"hskey-api-{real}-")
 
 
 def _key_prefix(full: str) -> str:
@@ -582,7 +590,16 @@ async def update_dns_records(
             for n in nodes
             if base_domain
         }
+        previous = await settings_store.get_dns_records(session)
+        stored_names = {str(r.get("name") or "") for r in previous}
         for r in body.records:
+            wide = dnsrecords.wide_record_error(r.name)
+            if wide and r.name not in stored_names:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, wide)
+            if wide:
+                # Сохранена до появления проверки: маршрута она не получает
+                # (routes_for_split), а отказ ломал бы правку всего списка.
+                log.warning("имя %s оставлено, хотя зона слишком широкая: %s", r.name, wide)
             if r.node_id and r.node_id not in known:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
@@ -620,7 +637,6 @@ async def update_dns_records(
         # Снимается он при ближайшей правке конфига: здесь, если перезапуск нужен
         # и так, или при сохранении настроек DNS.
         base, upstreams, have_routes = _dns_routes_in(cfg)
-        previous = await settings_store.get_dns_records(session)
         prev_routes = dnsrecords.routes_for_split(previous, base, upstreams, include_wide=True)
         for zone in await dnsrecords.get_kept_routes(session):
             prev_routes.setdefault(zone, [])
@@ -827,9 +843,10 @@ def _wide_zones(base: str, split: dict) -> list[str]:
     out: list[str] = []
     if base and dnsrecords.wide_zone(base):
         out.append(base)
-    for zone in split:
+    for zone, resolvers in split.items():
         name = str(zone)
-        if dnsrecords.wide_zone(name, base) and name not in out:
+        resolvers = resolvers if isinstance(resolvers, list) else []
+        if dnsrecords.wide_zone(name, base, resolvers) and name not in out:
             out.append(name or ".")
     return out
 

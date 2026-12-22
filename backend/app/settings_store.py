@@ -389,7 +389,13 @@ async def claim_pending_meta(
     медленный headscale останавливал опросы агентов и все правки панели.
     Перенос под замком потом заново сверяется со свежими данными; шлюз,
     который не успели подготовить, ждёт следующего цикла.
+
+    На id, за которым еще числятся настройки прежней машины (headscale отдал
+    его другой, см. noderefs), перенос ждет, пока noderefs.prune их снимет:
+    иначе перенесенное смешалось бы с чужим, а чистка потом сняла бы и его.
     """
+    from app import noderefs  # локально: noderefs импортирует этот модуль
+
     prepared: dict[str, bool] | None = None
     if prepare_gateway is not None:
         raw = await _get_raw(session, PENDING_META_KEY)
@@ -397,8 +403,11 @@ async def claim_pending_meta(
         if not pending:
             return 0
         meta = await get_node_meta(session)
+        blocked = await noderefs.claim_blocked(session, nodes)
         prepared = {}
         for n, nid, _name, _old, _merged, gateway_ip in _pending_claims(pending, meta, nodes):
+            if nid in blocked:
+                continue
             if gateway_ip and nid not in prepared:
                 prepared[nid] = bool(await prepare_gateway(n))
 
@@ -408,8 +417,11 @@ async def claim_pending_meta(
         if not pending:
             return 0
         meta = await get_node_meta(session)
+        blocked = await noderefs.claim_blocked(session, nodes)
         moved = 0
         for _n, nid, name, old_id, merged, gateway_ip in _pending_claims(pending, meta, nodes):
+            if nid in blocked:
+                continue
             if gateway_ip and prepared is not None and not prepared.get(nid):
                 continue
             if merged:
