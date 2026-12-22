@@ -223,16 +223,26 @@ class TestUpdateRollback(unittest.TestCase):
         self.assertEqual((snap / "db.sqlite").read_text(), "nodes before")
         self.assertIn(f"cp -a {snap}/db.sqlite*", result.stderr)
 
-    def test_interrupted_update_goes_back_too(self):
-        for name in ("INT", "TERM", "HUP"):
-            with self.subTest(signal=name):
-                result, _ = self.update(TEST_SIGNAL=name, TEST_HS_NEW="hs-new", TEST_MIGRATE="rev2")
-                if name == "HUP":  # терминала больше нет, ход отката - в файле
-                    log = self.app / "data" / "pre-update" / "update-interrupted.log"
-                    self.assertEqual(log.stat().st_mode & 0o777, 0o600)
-                    result.stderr += log.read_text(encoding="utf-8")
-                self.assert_rolled_back(result)
-                self.assertEqual((self.lib / "db.sqlite").read_text(), "nodes before")
+    # По тесту на сигнал: имя копии базы headscale - время с точностью до секунды,
+    # и второй прогон в ту же секунду откатывался из-за mkdir, а не из-за сигнала.
+    def interrupted(self, name: str, reason: str):
+        result, _ = self.update(TEST_SIGNAL=name, TEST_HS_NEW="hs-new", TEST_MIGRATE="rev2")
+        if name == "HUP":  # терминала больше нет, ход отката - в файле
+            log = self.app / "data" / "pre-update" / "update-interrupted.log"
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            result.stderr += log.read_text(encoding="utf-8")
+        self.assert_rolled_back(result)
+        self.assertIn(f"Причина: {reason}.", result.stderr)
+        self.assertEqual((self.lib / "db.sqlite").read_text(), "nodes before")
+
+    def test_update_interrupted_by_ctrl_c_goes_back(self):
+        self.interrupted("INT", "Обновление прервано")
+
+    def test_update_interrupted_by_term_goes_back(self):
+        self.interrupted("TERM", "Обновление прервано")
+
+    def test_update_cut_off_by_a_lost_terminal_goes_back(self):
+        self.interrupted("HUP", "Соединение с терминалом потеряно")
 
     def test_service_that_was_down_before_does_not_cancel_a_good_update(self):
         result, _ = self.update(TEST_CADDY="only")
