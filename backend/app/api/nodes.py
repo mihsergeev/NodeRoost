@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
 
-from app import aclgen, audit, ca, enroll, exitvia, geoip, hostinfo, routing, settings_store
+from app import aclgen, audit, ca, enroll, exitvia, geoip, hostinfo, noderefs, routing, settings_store
 from app.clientip import client_ip
 from app.config import get_settings
 from app.api.auth import confirm_step_up
@@ -285,6 +285,20 @@ async def _require_server_for_routes(session, node, meta, gateway, agent_cfg=Non
         )
 
 
+async def _undo_node_change(session, client, settings, node_id, written, previous_tags=None):
+    """Вернуть записанное запросом и сверить с ним headscale.
+
+    Вызывается после отказа headscale, потерянного ответа или отмены запроса,
+    поэтому под CancelScope(shield=True): прерванный откат оставил бы в панели
+    одно, а в сети другое.
+    """
+    try:
+        await settings_store.revert_tracked(session, written)
+    except Exception:
+        log.exception("Не удалось вернуть настройки ноды %s", node_id)
+    await _restore_node_policy(session, client, settings, node_id, previous_tags)
+
+
 @router.post("/{node_id}/meta", response_model=NodeOut)
 async def set_meta(
     node_id: NodeIdPath,
@@ -293,13 +307,17 @@ async def set_meta(
     user: CurrentUser,
     session: SessionDep,
 ) -> NodeOut:
+    stepped_up = False
     if body.admin:
         # Флаг «админ» открывает ноде все серверы на всех портах. Выдать его
         # одним токеном сессии значит расширить доступ без пароля - как правило
         # в «Доступах». Снятие флага и прочие поля подтверждения не требуют.
+        # Пароль проверяем до замка, чтобы bcrypt не держал правки; решение
+        # по свежему состоянию - ниже, под замком.
         stored = (await settings_store.get_node_meta(session)).get(node_id) or {}
         if not stored.get("admin"):
             await confirm_step_up(session, request, user, body.password, body.otp)
+            stepped_up = True
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
@@ -309,133 +327,139 @@ async def set_meta(
         if not node:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
         previous_tags = editable_tags(node)
-        policy_started = tags_started = False
-        try:
-            async with settings_store.atomic_update(session):
-                meta = await settings_store.get_node_meta(session)
-                stored = meta.get(node_id) or {}
-                was_gateway = bool(stored.get("exit_gateway"))
-                gateway = was_gateway if body.exit_gateway is None else body.exit_gateway
-                if body.kind is not None or gateway:
-                    agent_cfg = dict((await settings_store.get_agent_all(session)).get(node_id) or {})
-                    if was_gateway and not gateway:
-                        agent_cfg.pop("exit", None)  # этот же запрос снимает exit у агента
-                    await _require_server_for_routes(
-                        session, node, _kind_ctx(meta, node_id, body.kind), gateway, agent_cfg
-                    )
-                if body.kind is not None:
-                    await _refuse_role_rules_on_device(
-                        session, client, node_id, node, node, meta,
-                        _kind_ctx(meta, node_id, body.kind),
-                        "Сначала снимите роль с ноды или уберите ее из правил в «Доступах».",
-                    )
-                    await _refuse_node_rules_on_device(
-                        session, node_id, node, meta, _kind_ctx(meta, node_id, body.kind)
-                    )
+        # Проверки - до записи, без замка настроек и открытой транзакции: в них
+        # есть запросы к headscale. Всё, что влияет на политику (тип, флаги,
+        # шлюзы, выход, правила, exit агента), меняется только под замком
+        # политики, а он здесь взят, так что прочитанное не устареет до записи.
+        meta = await settings_store.get_node_meta(session)
+        stored = meta.get(node_id) or {}
+        # Флаг от прежней машины с тем же id (headscale отдал id другой) новой
+        # машине не принадлежит: политика его и так не выдает (noderefs), и
+        # «оставить» его без пароля тоже нельзя.
+        was_admin = bool(stored.get("admin")) and node_id not in noderefs.stale_ids(
+            [node], await noderefs.load(session)
+        )
+        if body.admin and not was_admin and not stepped_up:
+            # На входе нода была админской, а флаг сняли, пока запрос ждал
+            # замка: тогда это новая выдача, и без пароля она не проходит.
+            await confirm_step_up(session, request, user, body.password, body.otp)
+        was_gateway = bool(stored.get("exit_gateway"))
+        gateway = was_gateway if body.exit_gateway is None else body.exit_gateway
+        agents = await settings_store.get_agent_all(session)
+        if body.kind is not None or gateway:
+            agent_cfg = dict(agents.get(node_id) or {})
+            if was_gateway and not gateway:
+                agent_cfg.pop("exit", None)  # этот же запрос снимает exit у агента
+            await _require_server_for_routes(
+                session, node, _kind_ctx(meta, node_id, body.kind), gateway, agent_cfg
+            )
+        if body.kind is not None:
+            await _refuse_role_rules_on_device(
+                session, client, node_id, node, node, meta,
+                _kind_ctx(meta, node_id, body.kind),
+                "Сначала снимите роль с ноды или уберите ее из правил в «Доступах».",
+            )
+            await _refuse_node_rules_on_device(
+                session, node_id, node, meta, _kind_ctx(meta, node_id, body.kind)
+            )
 
-                via = body.exit_via
-                force = body.force_exit
-                if via is not None or force is not None:
-                    effective_force = str(stored.get("force_exit") or "") if force is None else force
-                    via = list(stored.get("exit_via") or []) if via is None else list(via)
-                    if effective_force and effective_force not in via:
-                        via.append(effective_force)
-                    gateways = set(exitvia.gateways(meta))
-                    if (effective_force and effective_force not in gateways) or (
-                        body.exit_via is not None and set(via) - gateways
-                    ):
-                        raise HTTPException(
-                            status.HTTP_400_BAD_REQUEST,
-                            "Выход возможен только через сервер, помеченный «Шлюз выхода в интернет».",
-                        )
-                # Нода не выходит через саму себя, а шлюз - через другой шлюз:
-                # tailscale не дает одновременно раздавать выход и пользоваться им,
-                # агент падал каждый цикл, а шлюз переставал нормально работать.
-                final_force = str(stored.get("force_exit") or "") if force is None else str(force or "")
-                final_via = (
-                    [str(v) for v in (stored.get("exit_via") or [])] if via is None else [str(v) for v in via]
+        via = body.exit_via
+        force = body.force_exit
+        if via is not None or force is not None:
+            effective_force = str(stored.get("force_exit") or "") if force is None else force
+            via = list(stored.get("exit_via") or []) if via is None else list(via)
+            if effective_force and effective_force not in via:
+                via.append(effective_force)
+            gateways = set(exitvia.gateways(meta))
+            if (effective_force and effective_force not in gateways) or (
+                body.exit_via is not None and set(via) - gateways
+            ):
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    "Выход возможен только через сервер, помеченный «Шлюз выхода в интернет».",
                 )
-                if final_force == str(node_id) or str(node_id) in final_via:
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST, "Нода не может выходить в интернет через саму себя."
-                    )
-                if gateway and final_force:
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST,
-                        "Шлюз выхода сам не выходит через другой шлюз. "
-                        "Сначала снимите принудительный выход у этой ноды.",
-                    )
-                if final_force and not gateway and (
-                    (await settings_store.get_agent_all(session)).get(str(node_id), {}).get("exit")
-                ):
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST,
-                        "Нода сама раздает выход в интернет (окно «Маршруты») и не может "
-                        "выходить через шлюз. Сначала снимите у нее Exit-node.",
-                    )
-
-                await settings_store.set_node_meta(
-                    session, node_id, body.description, body.kind, body.admin,
-                    body.group, body.subgroup, body.muted, body.hidden,
-                    body.exit_gateway, via, force,
+        # Нода не выходит через саму себя, а шлюз - через другой шлюз:
+        # tailscale не дает одновременно раздавать выход и пользоваться им,
+        # агент падал каждый цикл, а шлюз переставал нормально работать.
+        final_force = str(stored.get("force_exit") or "") if force is None else str(force or "")
+        final_via = (
+            [str(v) for v in (stored.get("exit_via") or [])] if via is None else [str(v) for v in via]
+        )
+        if final_force == str(node_id) or str(node_id) in final_via:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "Нода не может выходить в интернет через саму себя."
+            )
+        if gateway and final_force:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Шлюз выхода сам не выходит через другой шлюз. "
+                "Сначала снимите принудительный выход у этой ноды.",
+            )
+        if final_force and not gateway and (agents.get(str(node_id)) or {}).get("exit"):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Нода сама раздает выход в интернет (окно «Маршруты») и не может "
+                "выходить через шлюз. Сначала снимите у нее Exit-node.",
+            )
+        gw_ip = ""
+        if force:
+            gw = await hs_call(client.get_node(force))
+            gw_ip = aclgen._ipv4(gw or {}) or ""
+            try:
+                ready = bool(gw_ip and ipaddress.ip_address(gw_ip) in aclgen.MESH_RANGE)
+            except ValueError:
+                ready = False
+            if not ready:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST, "У шлюза выхода нет IPv4-адреса в сети"
                 )
-                if was_gateway and not gateway:
-                    for nid in await settings_store.drop_gateway(session, node_id):
-                        await settings_store.set_agent_use_exit(session, nid, "")
-                if force is not None:
-                    gw = await hs_call(client.get_node(force)) if force else {}
-                    gw_ip = aclgen._ipv4(gw or {}) or ""
-                    if force:
-                        try:
-                            ready = bool(gw_ip and ipaddress.ip_address(gw_ip) in aclgen.MESH_RANGE)
-                        except ValueError:
-                            ready = False
-                        if not ready:
-                            raise HTTPException(
-                                status.HTTP_400_BAD_REQUEST, "У шлюза выхода нет IPv4-адреса в сети"
-                            )
-                    await settings_store.set_agent_use_exit(session, node_id, gw_ip)
 
-                tag = exitvia.gateway_tag(node_id)
-                if gateway:
-                    wanted = list(dict.fromkeys([*previous_tags, tag]))
-                    await _set_agent_exit(session, node_id, True)
-                    if not was_gateway:
-                        await _adopt_exit_approval(session, node_id, node)
-                elif tag in previous_tags:
-                    wanted = exitvia.keep_tagged([t for t in previous_tags if t != tag])
+        tag = exitvia.gateway_tag(node_id)
+        async with settings_store.tracked_update(session) as written:
+            await settings_store.set_node_meta(
+                session, node_id, body.description, body.kind, body.admin,
+                body.group, body.subgroup, body.muted, body.hidden,
+                body.exit_gateway, via, force,
+            )
+            if was_gateway and not gateway:
+                for nid in await settings_store.drop_gateway(session, node_id):
+                    await settings_store.set_agent_use_exit(session, nid, "")
+            if force is not None:
+                await settings_store.set_agent_use_exit(session, node_id, gw_ip)
+            if gateway:
+                wanted = list(dict.fromkeys([*previous_tags, tag]))
+                await _set_agent_exit(session, node_id, True)
+                if not was_gateway:
+                    await _adopt_exit_approval(session, node_id, node)
+            elif tag in previous_tags:
+                wanted = exitvia.keep_tagged([t for t in previous_tags if t != tag])
+                await _set_agent_exit(session, node_id, False)
+            else:
+                wanted = previous_tags
+                if was_gateway:
                     await _set_agent_exit(session, node_id, False)
-                else:
-                    wanted = previous_tags
-                    if was_gateway:
-                        await _set_agent_exit(session, node_id, False)
+        meta = await settings_store.get_node_meta(session)
+        updated = meta.get(node_id) or {}
 
-                if set(wanted) != set(previous_tags):
-                    policy_started = tags_started = True
-                    node = await _set_policy_tags(
-                        session, client, settings, node_id, previous_tags, wanted
-                    )
-                meta = await settings_store.get_node_meta(session)
-                updated = meta.get(node_id) or {}
-                if tags_started or any(
-                    updated.get(field) != stored.get(field)
-                    for field in ("kind", "admin", "exit_gateway", "exit_via")
-                ):
-                    policy_started = True
-                    await hs_call(require_policy(session, client, settings))
+        # Пуш - после записи и уже без замка настроек. Отказ, потерянный ответ
+        # или отмена возвращают записанное и сверяют с ним теги и политику.
+        tags_started = False
+        try:
+            if set(wanted) != set(previous_tags):
+                tags_started = True
+                node = await _set_policy_tags(
+                    session, client, settings, node_id, previous_tags, wanted
+                )
+            if tags_started or any(
+                updated.get(field) != stored.get(field)
+                for field in ("kind", "admin", "exit_gateway", "exit_via")
+            ):
+                await hs_call(require_policy(session, client, settings))
         except BaseException:
-            if policy_started:
-                restored_tags = None
-                if tags_started:
-                    restored_tags = previous_tags
-                    try:
-                        saved = (await settings_store.get_node_meta(session)).get(node_id) or {}
-                        if bool(saved.get("exit_gateway")) == gateway:
-                            restored_tags = None
-                    except Exception:
-                        log.exception("Не удалось проверить сохранённую мету ноды %s", node_id)
-                await _restore_node_policy(
-                    session, client, settings, node_id, restored_tags
+            with CancelScope(shield=True):
+                await _undo_node_change(
+                    session, client, settings, node_id, written,
+                    previous_tags if tags_started else None,
                 )
             raise
     await audit.record(session, username, "node_meta", node_id, body.kind or "")
@@ -460,23 +484,25 @@ async def set_exit_clients(
         if not node:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
         nodes = await hs_call(client.get_nodes()) or []
-        policy_started = False
-        try:
-            async with settings_store.atomic_update(session):
-                meta = await settings_store.get_node_meta(session)
-                if node_id not in exitvia.gateways(meta):
-                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "Сервер не помечен шлюзом выхода")
-                device_ids = [
-                    str(n.get("id", "")) for n in nodes if effective_kind(n, meta) != "server"
-                ]
-                if await settings_store.set_gateway_clients(session, node_id, body.devices, device_ids):
-                    policy_started = True
-                    await hs_call(require_policy(session, client, settings))
-                meta = await settings_store.get_node_meta(session)
-        except BaseException:
-            if policy_started:
-                await apply_policy(session, client, settings)
-            raise
+        # Запись - короткой транзакцией, пуш - после нее, без замка настроек.
+        async with settings_store.tracked_update(session) as written:
+            meta = await settings_store.get_node_meta(session)
+            if node_id not in exitvia.gateways(meta):
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "Сервер не помечен шлюзом выхода")
+            device_ids = [
+                str(n.get("id", "")) for n in nodes if effective_kind(n, meta) != "server"
+            ]
+            changed = await settings_store.set_gateway_clients(
+                session, node_id, body.devices, device_ids
+            )
+        if changed:
+            try:
+                await hs_call(require_policy(session, client, settings))
+            except BaseException:
+                with CancelScope(shield=True):
+                    await _undo_node_change(session, client, settings, node_id, written)
+                raise
+        meta = await settings_store.get_node_meta(session)
     await audit.record(session, username, "node_exit_clients", node_id, str(len(body.devices)))
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
     return _map_node(node, meta, hinfo)
@@ -733,17 +759,20 @@ async def set_tags(
                 session, client, node_id, current, proposed, meta, new_meta,
                 "Сделайте ноду сервером или выберите другую роль.",
             )
+            # Тип пишем до пуша: политика собирается из БД и должна уже видеть
+            # «устройство». Запросы к headscale идут после записи, без замка
+            # настроек, а при сбое тип возвращается вместе с тегами.
+            async with settings_store.tracked_update(session) as written:
+                if pin_device:
+                    await settings_store.set_node_meta(session, node_id, kind="device")
             try:
-                # Тип пишем в той же транзакции, что и пуш политики: политика
-                # собирается из БД этой же сессии и должна уже видеть «устройство»,
-                # а при сбое тип откатывается вместе с тегами.
-                async with settings_store.atomic_update(session):
-                    if pin_device:
-                        await settings_store.set_node_meta(session, node_id, kind="device")
-                    node = await _set_policy_tags(session, client, settings, node_id, previous, want)
-                    await hs_call(require_policy(session, client, settings))
+                node = await _set_policy_tags(session, client, settings, node_id, previous, want)
+                await hs_call(require_policy(session, client, settings))
             except BaseException:
-                await _restore_node_policy(session, client, settings, node_id, previous)
+                with CancelScope(shield=True):
+                    await _undo_node_change(
+                        session, client, settings, node_id, written, previous
+                    )
                 raise
     await audit.record(session, user.username, "node_tags", node_id, ", ".join(tags))
     meta = await settings_store.get_node_meta(session)
@@ -768,7 +797,10 @@ async def set_routes(
     # следующего цикла»: коллектор заново одобряет всё, что панель держит в
     # конфиге агента или выводит из направлений. Раньше запрос отвечал 200, в
     # интерфейсе маршрут исчезал, а через минуту возвращался в сеть.
-    async with write_lock(), settings_store.write_lock():
+    # Маршруты агента и направления меняются только под замком политики, так
+    # что замок настроек нужен лишь на короткую запись конфига агента: запросы
+    # к headscale под ним останавливали опросы агентов и все правки.
+    async with write_lock():
         node = await hs_call(client.get_node(node_id))
         if not node:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
@@ -776,58 +808,51 @@ async def set_routes(
         meta = await settings_store.get_node_meta(session)
         gateway = node_id in exitvia.gateways(meta)
         proposed = {**node, "approvedRoutes": routes}
-        kind_changed = False
-        approval_started = False
-        updated_cfg = None
-        try:
-            async with settings_store.atomic_update(session):
-                all_cfg = await settings_store.get_agent_all(session)
-                cfg = all_cfg.get(node_id) or {}
-                derived = routing.routes_by_node(await settings_store.get_routing(session))
-                from_directions = set(derived.get(node_id, [])) - set(routes)
-                if from_directions:
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST,
-                        f"Маршруты {', '.join(sorted(from_directions))} заданы "
-                        "в разделе «Маршрутизация» — снимите их там.",
-                    )
-                # Галочки модалки относятся к subnet-маршрутам. Exit-маршруты
-                # агента управляются отдельно и сохраняются при правке галочек.
-                if cfg.get("exit"):
-                    routes = list(dict.fromkeys([*routes, *(r for r in previous if r in EXIT_ROUTES)]))
-                    proposed["approvedRoutes"] = routes
-                await _require_server_for_routes(session, proposed, meta, gateway)
-                kind_changed = effective_kind(node, meta) != effective_kind(proposed, meta)
-                if cfg:
-                    desired = {**cfg}
-                    for key in ("routes", "panel_approved"):
-                        if key in cfg:
-                            desired[key] = [r for r in (cfg[key] or []) if r in routes]
-                    if desired != cfg:
-                        updated_cfg = desired
-                        all_cfg[node_id] = desired
-                        await settings_store.set_agent_all(session, all_cfg)
-                if set(routes) != set(previous):
-                    approval_started = True
-                    node = await hs_call(routing.set_approved_routes(client, node_id, routes))
-                    if kind_changed:
-                        await hs_call(require_policy(session, client, settings))
-        except BaseException:
-            if approval_started:
+        async with settings_store.tracked_update(session) as written:
+            all_cfg = await settings_store.get_agent_all(session)
+            cfg = all_cfg.get(node_id) or {}
+            derived = routing.routes_by_node(await settings_store.get_routing(session))
+            from_directions = set(derived.get(node_id, [])) - set(routes)
+            if from_directions:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"Маршруты {', '.join(sorted(from_directions))} заданы "
+                    "в разделе «Маршрутизация» — снимите их там.",
+                )
+            # Галочки модалки относятся к subnet-маршрутам. Exit-маршруты
+            # агента управляются отдельно и сохраняются при правке галочек.
+            if cfg.get("exit"):
+                routes = list(dict.fromkeys([*routes, *(r for r in previous if r in EXIT_ROUTES)]))
+                proposed["approvedRoutes"] = routes
+            await _require_server_for_routes(session, proposed, meta, gateway)
+            kind_changed = effective_kind(node, meta) != effective_kind(proposed, meta)
+            if cfg:
+                desired = {**cfg}
+                for key in ("routes", "panel_approved"):
+                    if key in cfg:
+                        desired[key] = [r for r in (cfg[key] or []) if r in routes]
+                if desired != cfg:
+                    all_cfg[node_id] = desired
+                    await settings_store.set_agent_all(session, all_cfg)
+        if set(routes) != set(previous):
+            try:
+                node = await hs_call(routing.set_approved_routes(client, node_id, routes))
+                if kind_changed:
+                    await hs_call(require_policy(session, client, settings))
+            except BaseException:
+                # Отказ, потерянный ответ или отмена: возвращаем конфиг агента и
+                # прежние одобрения, политику сверяем с ними.
                 with CancelScope(shield=True):
                     try:
-                        committed = updated_cfg is not None and (
-                            await settings_store.get_agent_all(session)
-                        ).get(node_id) == updated_cfg
-                        if not committed:
-                            current = await client.get_node(node_id)
-                            if current and set(current.get("approvedRoutes") or []) != set(previous):
-                                await routing.set_approved_routes(client, node_id, previous)
+                        await settings_store.revert_tracked(session, written)
+                        current = await client.get_node(node_id)
+                        if current and set(current.get("approvedRoutes") or []) != set(previous):
+                            await routing.set_approved_routes(client, node_id, previous)
                         if kind_changed:
                             await apply_policy(session, client, settings)
                     except Exception:
                         log.exception("Не удалось восстановить одобрения маршрутов ноды %s", node_id)
-            raise
+                raise
     await audit.record(session, user.username, "node_routes", node_id, ", ".join(routes))
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)
     return _map_node(node or {}, meta, hinfo)

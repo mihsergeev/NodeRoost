@@ -4,7 +4,9 @@ import ipaddress
 import json
 import socket
 
+from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import ValidationError
 
 from app import audit, policy_apply, settings_store
 from app.api.auth import confirm_step_up
@@ -101,8 +103,25 @@ def grants_more(new: list[dict], old: list[dict]) -> bool:
     когда появляется новое или измененное правило: снять лишний доступ должно
     быть можно быстро и без лишних вопросов.
     """
-    known = {_rule_key(r) for r in old}
+    known = {_rule_key(r) for r in _as_submitted(old)}
     return any(_rule_key(r) not in known for r in new)
+
+
+def _as_submitted(rules: list[dict]) -> list[dict]:
+    """Сохраненные правила в том виде, в каком их отдала бы схема запроса.
+
+    Новые правила проходят через AclRule (роль - в нижнем регистре и т.п.), а
+    сохраненные раньше могли остаться как ввели («Web»). Без приведения такое
+    правило считалось новым, и пароль спрашивали даже при удалении другого.
+    Правило, которое схема уже не примет, пропускаем: совпасть с новым оно не может.
+    """
+    out: list[dict] = []
+    for r in rules:
+        try:
+            out.append(AclRule.model_validate(r).model_dump())
+        except ValidationError:
+            continue
+    return out
 
 
 @router.get("/rules", response_model=AclRulesOut)
@@ -198,6 +217,14 @@ def _rules_conflict() -> HTTPException:
     )
 
 
+async def _restore_rules(session, written: list[dict], previous: list[dict]) -> None:
+    """Вернуть прежние правила, если записанные с тех пор никто не поменял."""
+    async with settings_store.write_lock():
+        current = await settings_store.get_acl_rules(session)
+        if _rules_revision(current) == _rules_revision(written):
+            await settings_store.set_acl_rules(session, previous)
+
+
 @router.put("/rules", response_model=AclRulesOut)
 async def put_rules(
     body: AclRulesIn, request: Request, user: CurrentUser, session: SessionDep
@@ -208,7 +235,7 @@ async def put_rules(
     rules_dicts = [r.model_dump() for r in body.rules]
     # Новое правило - это расширенный доступ в сети: одного токена сессии для
     # него мало (без пароля 400 «stepup_required»). Пароль проверяем до
-    # блокировки записи: bcrypt и commit внутри atomic_update недопустимы.
+    # блокировки записи, чтобы bcrypt не держал правки.
     # Устаревшую правку отклоняем сразу, не спрашивая пароль впустую.
     current = await settings_store.get_acl_rules(session)
     if body.revision != _rules_revision(current):
@@ -216,26 +243,31 @@ async def put_rules(
     if grants_more(rules_dicts, current):
         await confirm_step_up(session, request, user, body.password, body.otp)
     async with policy_apply.write_lock():
-        push_started = False
+        # Правила меняются только под замком политики. Та же версия под ним
+        # значит тот же набор, с которым сравнивали выше: решение о
+        # подтверждении не устарело.
+        prev = await settings_store.get_acl_rules(session)
+        if body.revision != _rules_revision(prev):
+            raise _rules_conflict()
+        # Запросы к headscale - без замка настроек и открытой транзакции:
+        # медленный headscale иначе останавливал опросы агентов и все правки.
+        nodes = await hs_call(client.get_nodes())
+        meta = await settings_store.get_node_meta(session)
+        await _refuse_inert_rules(body.rules, nodes, meta)
+        async with settings_store.atomic_update(session):
+            if body.revision != _rules_revision(await settings_store.get_acl_rules(session)):
+                raise _rules_conflict()
+            await settings_store.set_acl_rules(session, rules_dicts)
         try:
-            async with settings_store.atomic_update(session):
-                prev = await settings_store.get_acl_rules(session)
-                # Та же версия под блокировкой значит тот же набор, с которым
-                # сравнивали выше: решение о подтверждении не устарело.
-                if body.revision != _rules_revision(prev):
-                    raise _rules_conflict()
-                nodes = await hs_call(client.get_nodes())
-                meta = await settings_store.get_node_meta(session)
-                await _refuse_inert_rules(body.rules, nodes, meta)
-                await settings_store.set_acl_rules(session, rules_dicts)
-                push_started = True
-                err = await policy_apply.push_policy(session, client, settings)
-                if err:
-                    raise HTTPException(status.HTTP_400_BAD_REQUEST, err)
+            err = await policy_apply.push_policy(session, client, settings)
+            if err:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, err)
         except BaseException:
-            # Ответ о пуше или commit мог потеряться после успешной записи.
-            # Из уже завершённой транзакции берём то, что реально сохранено.
-            if push_started:
+            # Отказ, потерянный ответ или отмена запроса: возвращаем прежние
+            # правила и сверяем с ними политику (headscale мог успеть принять
+            # новую, а ответ - потеряться). Откат защищен от отмены.
+            with CancelScope(shield=True):
+                await _restore_rules(session, rules_dicts, prev)
                 await policy_apply.apply_policy(session, client, settings)
             raise
         generated = (

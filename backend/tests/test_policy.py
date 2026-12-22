@@ -228,11 +228,8 @@ async def test_parallel_rule_writes_end_up_consistent(client, monkeypatch):
     monkeypatch.setattr(api_policy, "require_hs", lambda _s: None)
     monkeypatch.setattr(policy_apply, "push_policy", fake_push)
     monkeypatch.setattr(policy_apply, "build_policy", fake_build)
-    # Три запроса с паролем ждут два слота bcrypt: семафор, занятый в цикле
-    # этого теста, нельзя оставлять модулю - у следующего теста свой цикл.
-    from app.api import auth as auth_api
-
-    monkeypatch.setattr(auth_api, "_BCRYPT_SLOTS", asyncio.Semaphore(2))
+    # Три запроса с паролем ждут два слота bcrypt: свой семафор на тест
+    # подставляет автофикстура в conftest.py.
 
     r = await client.post("/api/auth/login",
                           json={"username": "admin", "password": ADMIN_PASSWORD})
