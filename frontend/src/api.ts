@@ -325,6 +325,21 @@ export function acceptNodes(ids: string[]): Promise<{ accepted: string[] }> {
   })
 }
 
+// Ноды, которые пропали разом: панель держит их настройки, пока администратор не
+// решит, сбой это или удаление.
+export type GoneNode = { id: string; name: string; since: string | null }
+
+export function listGoneNodes(): Promise<GoneNode[]> {
+  return api<GoneNode[]>('/api/nodes/gone')
+}
+
+export function forgetGoneNodes(ids: string[]): Promise<{ forgotten: string[] }> {
+  return api<{ forgotten: string[] }>('/api/nodes/gone/forget', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  })
+}
+
 export function renameNode(id: string, name: string): Promise<Node> {
   return api<Node>(`/api/nodes/${id}/rename`, {
     method: 'POST',
@@ -439,10 +454,15 @@ export type AgentCfg = {
 export function getAgent(nodeId: string): Promise<AgentCfg> {
   return api<AgentCfg>(`/api/agent/${nodeId}`)
 }
+// Команды установки и удаления агента. В них бессрочный токен ноды, поэтому
+// сервер отдает их только после пароля; getAgent их не содержит.
+export function getAgentSetup(nodeId: string): Promise<AgentCfg> {
+  return elevated<AgentCfg>(`/api/agent/${nodeId}/setup`, { method: 'POST' })
+}
 // Выдать ноде новый токен агента: старый перестаёт работать сразу,
 // агента на ноде надо поставить заново командой из ответа.
 export function reissueAgentToken(nodeId: string): Promise<AgentCfg> {
-  return api<AgentCfg>(`/api/agent/${nodeId}/reissue`, { method: 'POST' })
+  return elevated<AgentCfg>(`/api/agent/${nodeId}/reissue`, { method: 'POST' })
 }
 // Заказать ноде обновление агента до текущего подписанного релиза. Нода поставит
 // его, только если подпись сойдётся с ключом, вшитым при установке.
@@ -601,7 +621,7 @@ export function setHsDns(dns: {
   nameservers: string[]
   override_local_dns: boolean
 }): Promise<HsInfo> {
-  return api<HsInfo>('/api/hs-info/dns', {
+  return elevated<HsInfo>('/api/hs-info/dns', {
     method: 'PUT',
     body: JSON.stringify(dns),
   })
@@ -653,7 +673,7 @@ export function setCa(body: {
   reissue?: boolean // выпустить корень заново (обесценивает выданное)
   years?: number
 }): Promise<CaInfo> {
-  return api<CaInfo>('/api/ca', {
+  return elevated<CaInfo>('/api/ca', {
     method: 'PUT',
     body: JSON.stringify({ reissue: false, years: 20, ...body }),
   })
@@ -679,7 +699,7 @@ export function setDnsRecords(
     cert: boolean
   }[],
 ): Promise<DnsRecords> {
-  return api<DnsRecords>('/api/hs-info/dns-records', {
+  return elevated<DnsRecords>('/api/hs-info/dns-records', {
     method: 'PUT',
     body: JSON.stringify({ records }),
   })
@@ -795,7 +815,7 @@ export function putAlerts(cfg: {
   webhook: string
   down_delay_minutes?: number
 }): Promise<AlertConfig> {
-  return api<AlertConfig>('/api/alerts', {
+  return elevated<AlertConfig>('/api/alerts', {
     method: 'PUT',
     body: JSON.stringify(cfg),
   })

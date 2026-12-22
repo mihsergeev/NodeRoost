@@ -17,12 +17,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app import agent, audit, ca, certs, noderefs, policy_apply, ratelimit, routing, settings_store
-from app.api.auth import StepUpNeeded, with_step_up
+from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, NodeIdPath, PublicRateLimit, SessionDep
 from app.hs_client import HeadscaleError, get_client
 from app.hs_util import require_hs
-from app.schemas import AgentIn, AgentOut, OutdatedAgentsOut
+from app.schemas import AgentIn, AgentOut, OutdatedAgentsOut, StepUpFields
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 # публичные роуты — под лимитом на источник (см. deps.public_rate_limit)
@@ -112,10 +112,13 @@ def _sendable_route(route: object) -> bool:
     return not routing.unsafe_route(route)
 
 
-def _out(cfg: dict, wanted_hash: str = "") -> AgentOut:
+def _out(cfg: dict, wanted_hash: str = "", *, secret: bool = False) -> AgentOut:
+    """Состояние агента для интерфейса. Токен и команды с ним - только при
+    secret=True: по токену нода получает свои маршруты и сертификаты, поэтому его
+    выдают лишь ручки с подтверждением паролем (setup, reissue)."""
     from datetime import datetime, timedelta, timezone
 
-    token = cfg.get("token", "")
+    token = cfg.get("token", "") if secret else ""
     url = _state_url(token)
     raw = cfg.get("last_poll")
     alive = False
@@ -307,7 +310,29 @@ async def update_outdated_agents(
 
 @router.get("/{node_id}", response_model=AgentOut)
 async def get_agent(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) -> AgentOut:
+    """Что с агентом на ноде. Токена и команды установки здесь нет, и заводить
+    запись чтение не заводит: их выдает POST /{node_id}/setup."""
     await _refuse_taken(session, node_id)
+    cfg = (await settings_store.get_agent_all(session)).get(node_id)
+    if cfg is None:
+        await _require_node(node_id)
+        cfg = {}
+    return _out(cfg, await _wanted_hash(session, node_id, cfg))
+
+
+@router.post("/{node_id}/setup", response_model=AgentOut)
+async def agent_setup(
+    node_id: NodeIdPath, request: Request, user: CurrentUser, session: SessionDep,
+    body: StepUpFields | None = None,
+) -> AgentOut:
+    """Команды установки и удаления агента вместе с его токеном.
+
+    Токен действует бессрочно, и с ним любой получает маршруты ноды и заказывает
+    сертификаты на ее внутренние имена, поэтому одной сессии мало: нужен пароль.
+    """
+    await _refuse_taken(session, node_id)
+    creds = body or StepUpFields()
+    await confirm_step_up(session, request, user, creds.password, creds.otp)
     async with _agent_entry_lock(session, node_id):
         all_cfg = await settings_store.get_agent_all(session)
         cfg = all_cfg.get(node_id, {})
@@ -316,7 +341,10 @@ async def get_agent(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) ->
             cfg["token_at"] = _now_iso()
             all_cfg[node_id] = cfg
             await settings_store.set_agent_all(session, all_cfg)
-    return _out(cfg, await _wanted_hash(session, node_id, cfg))
+    await audit.record(
+        session, user.username, "agent_setup_show", node_id, "показана команда установки с токеном"
+    )
+    return _out(cfg, await _wanted_hash(session, node_id, cfg), secret=True)
 
 
 @router.put("/{node_id}", response_model=AgentOut)
@@ -392,7 +420,8 @@ async def _put_agent(
 
 @router.post("/{node_id}/reissue", response_model=AgentOut)
 async def reissue_agent_token(
-    node_id: NodeIdPath, user: CurrentUser, session: SessionDep
+    node_id: NodeIdPath, request: Request, user: CurrentUser, session: SessionDep,
+    body: StepUpFields | None = None,
 ) -> AgentOut:
     """Выдать ноде НОВЫЙ токен агента, старый перестает работать сразу.
 
@@ -401,9 +430,12 @@ async def reissue_agent_token(
     сертификат на внутренние имена этой ноды. Срока жизни у токена нет намеренно:
     истёкший сам по себе погасил бы агента на рабочей ноде без всякого повода.
 
-    После перевыпуска агента на ноде надо поставить заново - команда в ответе.
+    После перевыпуска агента на ноде надо поставить заново - команда в ответе,
+    поэтому и подтверждение то же, что у показа команды.
     """
     await _refuse_taken(session, node_id)
+    creds = body or StepUpFields()
+    await confirm_step_up(session, request, user, creds.password, creds.otp)
     async with _agent_entry_lock(session, node_id):
         all_cfg = await settings_store.get_agent_all(session)
         cfg = all_cfg.get(node_id, {})
@@ -417,7 +449,7 @@ async def reissue_agent_token(
     await audit.record(
         session, user.username, "agent_token_reissue", node_id, "выдан новый токен агента"
     )
-    return _out(cfg, await _wanted_hash(session, node_id, cfg))
+    return _out(cfg, await _wanted_hash(session, node_id, cfg), secret=True)
 
 
 @router.post("/{node_id}/update", response_model=AgentOut)

@@ -131,7 +131,7 @@ class _HS:
 
 
 @pytest.fixture
-def hs_env(tmp_path, monkeypatch):
+def hs_env(tmp_path, monkeypatch, stepped_up):
     """Конфиг headscale и путь к файлу имён — во временном каталоге."""
     cfg_dir = tmp_path / "headscale" / "config"
     cfg_dir.mkdir(parents=True)

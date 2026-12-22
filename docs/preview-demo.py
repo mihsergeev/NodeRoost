@@ -103,6 +103,8 @@ class DemoState:
         if method == "GET":
             if path == "/api/nodes":
                 return 200, self.nodes
+            if path == "/api/nodes/gone":
+                return 200, []
             if path == "/api/agent/outdated":
                 return 200, self.outdated()
             if path == "/api/enroll/status":
@@ -176,14 +178,14 @@ class DemoState:
                     raise DemoError(404, "Unknown demo node action")
                 return 200, node
 
-        match = re.fullmatch(r"/api/agent/(\d+)(?:/(reissue|update))?", path)
+        match = re.fullmatch(r"/api/agent/(\d+)(?:/(reissue|setup|update))?", path)
         if match:
             self.node(match[1])
             agent = self.agents[match[1]]
             if method == "PUT" and match[2] is None:
                 agent.update({"routes": body.get("routes", []), "exit_node": body.get("exit_node", False)})
                 return 200, agent
-            if method == "POST" and match[2] in ("reissue", "update"):
+            if method == "POST" and match[2] in ("reissue", "setup", "update"):
                 agent["script_current"] = True
                 return 200, agent
         if method == "POST" and path == "/api/agent/update-outdated":

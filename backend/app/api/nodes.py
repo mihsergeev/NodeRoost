@@ -21,6 +21,9 @@ from app.schemas import (  # noqa: I001
     AcceptNodesOut,
     EnrollOut,
     ExitClientsIn,
+    ForgetGoneIn,
+    ForgetGoneOut,
+    GoneNodeOut,
     NodeMetaIn,
     NodeOut,
     NodeRenameIn,
@@ -164,6 +167,18 @@ async def list_nodes(_: CurrentUser, session: SessionDep) -> list[NodeOut]:
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
     taken = await noderefs.taken_ids(session, nodes)
     return [_map_node(n, meta, hinfo, taken) for n in nodes]
+
+
+# Объявлено ДО "/{node_id}": иначе этот путь уедет туда как id ноды.
+@router.get("/gone", response_model=list[GoneNodeOut])
+async def list_gone(_: CurrentUser, session: SessionDep) -> list[GoneNodeOut]:
+    """Пропавшие ноды, настройки которых панель держит до решения администратора."""
+    settings = get_settings()
+    require_hs(settings)
+    if not (await noderefs.load(session))["gone"]:
+        return []  # обычный случай: лишний раз headscale не спрашиваем
+    nodes = await hs_call(get_client(settings).get_nodes())
+    return [GoneNodeOut(**x) for x in await noderefs.gone_list(session, nodes)]
 
 
 @router.get("/{node_id}", response_model=NodeOut)
@@ -516,13 +531,46 @@ async def _set_meta(
     return _map_node(node, meta, hinfo)
 
 
-# Что снимает принятие машины: все, что панель держит по id ноды. Заметки и блок
-# агентов откатываются отдельно и по полям (revert_tracked): за время пуша опросы
-# нод переписывают блок агентов, и сравнение целиком откат бы пропустило.
-_ACCEPT_KEYS = (
+# Что снимают принятие машины и чистка пропавших: все, что панель держит по id
+# ноды. Заметки и блок агентов откатываются отдельно и по полям (revert_tracked):
+# за время пуша опросы нод переписывают блок агентов, и сравнение целиком откат
+# бы пропустило.
+_NODE_REF_KEYS = (
     settings_store.ACL_RULES_KEY, settings_store.ROUTING_KEY, settings_store.DNS_RECORDS_KEY,
     settings_store.PENDING_META_KEY, noderefs.IDENT_KEY,
 )
+
+
+async def _drop_node_refs(session, client, settings, drop, ids: list[str]) -> list[str]:
+    """Снять настройки за `ids` (drop - noderefs.accept или forget_gone) и
+    отправить политику. Возвращает id, за которыми что-то снято; пусто - менять
+    было нечего и политика не отправлялась."""
+    async with write_lock():
+        nodes = await hs_call(client.get_nodes())
+        before = {k: await settings_store.get_raw(session, k) for k in _NODE_REF_KEYS}
+        done, tracked = await drop(session, nodes, ids)
+        if not done:
+            return []
+        after = {k: await settings_store.get_raw(session, k) for k in _NODE_REF_KEYS}
+        try:
+            await hs_call(require_policy(session, client, settings))
+        except BaseException:
+            # Отказ, потерянный ответ или отмена: возвращаем то, что сняли, если
+            # с тех пор этого никто не поменял, и сверяем политику.
+            with CancelScope(shield=True):
+                try:
+                    async with settings_store.atomic_update(session):
+                        for key, value in before.items():
+                            if value == after[key]:
+                                continue  # этот ключ не меняли
+                            if await settings_store.get_raw(session, key) == after[key]:
+                                await settings_store.set_raw(session, key, value or "")
+                    await settings_store.revert_tracked(session, tracked)
+                    await apply_policy(session, client, settings)
+                except Exception:
+                    log.exception("Не удалось вернуть снятые настройки нод")
+            raise
+    return done
 
 
 @router.post("/accept", response_model=AcceptNodesOut)
@@ -538,34 +586,12 @@ async def accept_nodes(body: AcceptNodesIn, user: CurrentUser, session: SessionD
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
-    async with write_lock():
-        nodes = await hs_call(client.get_nodes())
-        before = {k: await settings_store.get_raw(session, k) for k in _ACCEPT_KEYS}
-        accepted, tracked = await noderefs.accept(session, nodes, body.ids)
-        if not accepted:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Эти ноды уже приняты или их id не занят другой машиной. Обновите список.",
-            )
-        after = {k: await settings_store.get_raw(session, k) for k in _ACCEPT_KEYS}
-        try:
-            await hs_call(require_policy(session, client, settings))
-        except BaseException:
-            # Отказ, потерянный ответ или отмена: возвращаем то, что сняли, если
-            # с тех пор этого никто не поменял, и сверяем политику.
-            with CancelScope(shield=True):
-                try:
-                    async with settings_store.atomic_update(session):
-                        for key, value in before.items():
-                            if value == after[key]:
-                                continue  # принятие этот ключ не меняло
-                            if await settings_store.get_raw(session, key) == after[key]:
-                                await settings_store.set_raw(session, key, value or "")
-                    await settings_store.revert_tracked(session, tracked)
-                    await apply_policy(session, client, settings)
-                except Exception:
-                    log.exception("Не удалось вернуть настройки после принятия машин")
-            raise
+    accepted = await _drop_node_refs(session, client, settings, noderefs.accept, body.ids)
+    if not accepted:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Эти ноды уже приняты или их id не занят другой машиной. Обновите список.",
+        )
     for nid in accepted:
         await audit.record(
             session, user.username, "node_accept", nid,
@@ -579,6 +605,33 @@ async def accept_nodes(body: AcceptNodesIn, user: CurrentUser, session: SessionD
     except HeadscaleError:
         log.warning("не удалось сверить одобрения после принятия машин", exc_info=True)
     return AcceptNodesOut(accepted=accepted)
+
+
+@router.post("/gone/forget", response_model=ForgetGoneOut)
+async def forget_gone_nodes(
+    body: ForgetGoneIn, user: CurrentUser, session: SessionDep
+) -> ForgetGoneOut:
+    """Снять настройки нод, которые пропали разом и сами не вернутся.
+
+    То же, что удаление ноды, только самой ноды в headscale уже нет. Доступ это
+    не расширяет, поэтому без пароля; безвозвратность объясняет интерфейс.
+    """
+    settings = get_settings()
+    require_hs(settings)
+    done = await _drop_node_refs(
+        session, get_client(settings), settings, noderefs.forget_gone, body.ids
+    )
+    if not done:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Эти ноды уже вернулись или их настройки сняты. Обновите список.",
+        )
+    for nid in done:
+        await audit.record(
+            session, user.username, "node_refs_forget", nid,
+            "настройки пропавшей ноды сняты вручную",
+        )
+    return ForgetGoneOut(forgotten=done)
 
 
 @router.post("/{node_id}/exit-clients", response_model=NodeOut)

@@ -29,7 +29,8 @@ headscale, поднятая заново или возвращенная из с
 GONE_GRACE, и не тогда, когда разом исчезает большая часть сети (MASS_MIN) -
 это похоже на сбой или подмененную базу, а не на удаление. В счет идут только
 ноды, которые панель недавно видела живыми: старые ссылки на давно удаленные
-ноды массовым событием не считаются. Каждое снятие пишется в журнал.
+ноды массовым событием не считаются. Каждое снятие пишется в журнал. Удержанное
+снимает администратор: gone_list показывает, что держится, forget_gone снимает.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ from app import audit, settings_store
 log = logging.getLogger("noderoost.noderefs")
 
 # {"fp": {id: {"mkey": ..., "created": ...}},
-#  "gone": {id: {"since": iso, "seen": bool, "mass": true?}}, "held": [ids],
+#  "gone": {id: {"since": iso, "seen": bool, "mass": true?, "name": str?}}, "held": [ids],
 #  "reused": {id: {"since": iso}}}
 IDENT_KEY = "node_ident"
 # Сколько нода должна не появляться в списке, прежде чем снять ссылки на нее.
@@ -293,12 +294,36 @@ async def _forget_reused(session: AsyncSession, node_id: str) -> None:
         await settings_store.set_agent_all(session, agents)
 
 
-async def _status_ids(session: AsyncSession) -> set[str]:
-    """Ноды, которые коллектор видел в прошлом цикле (таблица статусов). При
-    первом обновлении с версии без отпечатков это единственная история."""
+async def _status_names(session: AsyncSession) -> dict[str, str]:
+    """Ноды, которые коллектор видел в прошлом цикле (таблица статусов), с
+    именами. При первом обновлении с версии без отпечатков это единственная история."""
     from app.models import NodeStatus
 
-    return {str(x) for x in await session.scalars(select(NodeStatus.node_id))}
+    rows = await session.execute(select(NodeStatus.node_id, NodeStatus.name))
+    return {str(nid): str(name or "") for nid, name in rows}
+
+
+async def _waiting_ids(session: AsyncSession) -> set[str]:
+    """Прежние id нод, ждущих переподключения: их ссылки переведет на новый id
+    claim_pending_meta, снимать их нельзя."""
+    raw = await settings_store.get_raw(session, settings_store.PENDING_META_KEY)
+    try:
+        pending = json.loads(raw) if raw else {}
+    except ValueError:
+        pending = {}
+    if not isinstance(pending, dict):
+        return set()
+    return {str(v.get("old_id") or "") for v in pending.values() if isinstance(v, dict)}
+
+
+async def _stored_refs(session: AsyncSession) -> set[str]:
+    return referenced_ids(
+        await settings_store.get_acl_rules(session),
+        await settings_store.get_node_meta(session),
+        await settings_store.get_routing(session),
+        await settings_store.get_agent_all(session),
+        await settings_store.get_dns_records(session),
+    )
 
 
 def _gone_mark(mark: object, seen_default: bool) -> tuple[datetime | None, bool]:
@@ -324,31 +349,16 @@ async def prune(
     async with settings_store.atomic_update(session):
         state = await load(session)
         stale = stale_ids(nodes, state)
-        pending_raw = await settings_store.get_raw(session, settings_store.PENDING_META_KEY)
-        try:
-            pending = json.loads(pending_raw) if pending_raw else {}
-        except ValueError:
-            pending = {}
-        if not isinstance(pending, dict):
-            pending = {}
-        # Ноды, ждущие переподключения: их ссылки переведет на новый id
-        # claim_pending_meta, снимать их нельзя.
-        waiting = {str(v.get("old_id") or "") for v in pending.values() if isinstance(v, dict)}
-        refs = referenced_ids(
-            await settings_store.get_acl_rules(session),
-            await settings_store.get_node_meta(session),
-            await settings_store.get_routing(session),
-            await settings_store.get_agent_all(session),
-            await settings_store.get_dns_records(session),
-        )
-        absent = refs - present.keys() - waiting
+        refs = await _stored_refs(session)
+        absent = refs - present.keys() - await _waiting_ids(session)
         # Сколько нод осталось собой: машины на чужих id в счет не идут.
         own = len(present) - len(stale)
         # id, занятый другой машиной, на который ничего не ссылается, снимать
         # нечего: достаточно обновить отпечаток.
         stale &= refs
         # Кого панель видела живым: отпечатки и прошлые статусы коллектора.
-        seen = set(state["fp"]) | (await _status_ids(session) if absent else set())
+        names = await _status_names(session) if absent else {}
+        seen = set(state["fp"]) | names.keys()
 
         gone: dict[str, dict] = {}
         confirmed: list[str] = []
@@ -357,13 +367,20 @@ async def prune(
             since_ts, was_seen = _gone_mark(state["gone"].get(nid), nid in state["fp"])
             if since_ts is None or since_ts > now:
                 gone[nid] = {"since": now.isoformat(), "seen": nid in seen}
+                # Имя запоминаем сейчас: статус исчезнувшей ноды коллектор сотрет
+                # в этом же цикле, а в списке удержанных нужно имя, а не номер.
+                if names.get(nid):
+                    gone[nid]["name"] = names[nid]
                 if nid in seen:
                     vanished.append(nid)
                 continue
             gone[nid] = {"since": since_ts.isoformat(), "seen": was_seen}
             mark = state["gone"].get(nid)
-            if isinstance(mark, dict) and mark.get("mass"):
-                gone[nid]["mass"] = True
+            if isinstance(mark, dict):
+                if mark.get("mass"):
+                    gone[nid]["mass"] = True
+                if mark.get("name"):
+                    gone[nid]["name"] = str(mark["name"])
             if now - since_ts >= GONE_GRACE:
                 confirmed.append(nid)
 
@@ -478,3 +495,55 @@ async def accept(
             state["held"] = [x for x in state["held"] if x not in taken]
             await settings_store.set_raw(session, IDENT_KEY, json.dumps(state, sort_keys=True))
     return taken, tracked
+
+
+async def gone_list(session: AsyncSession, nodes: list[dict]) -> list[dict]:
+    """Исчезнувшие ноды, настройки которых панель держит и сама не снимет:
+    пропали разом (held) или ждут, пока примут машины на чужих id (см. prune)."""
+    state = await load(session)
+    ids = set(state["held"])
+    if state["reused"]:
+        limit = datetime.now(timezone.utc) - GONE_GRACE
+        for nid, mark in state["gone"].items():
+            since, _ = _gone_mark(mark, False)
+            if since is not None and since <= limit:
+                ids.add(str(nid))
+    if not ids:
+        return []
+    ids &= await _stored_refs(session)
+    ids -= {str(n.get("id", "")) for n in nodes} | await _waiting_ids(session)
+    meta = await settings_store.get_node_meta(session)
+    out = []
+    for nid in sorted(ids, key=lambda x: (len(x), x)):
+        mark = state["gone"].get(nid)
+        entry = meta.get(nid)
+        since, _ = _gone_mark(mark, False)
+        name = mark.get("name") if isinstance(mark, dict) else ""
+        if not name and isinstance(entry, dict):
+            name = entry.get("description")  # запись до 0.33 имени не помнит
+        out.append({
+            "id": nid, "name": str(name or ""),
+            "since": since.isoformat() if since else None,
+        })
+    return out
+
+
+async def forget_gone(
+    session: AsyncSession, nodes: list[dict], ids: list[str]
+) -> tuple[list[str], settings_store.TrackedUpdate]:
+    """Снять настройки исчезнувших нод по решению администратора. Берутся только
+    те id, что панель держит (gone_list) и которых нет в `nodes`. Условия вызова и
+    ответ - как у accept."""
+    async with settings_store.tracked_update(session) as tracked:
+        held = {x["id"] for x in await gone_list(session, nodes)}
+        done = sorted({str(i) for i in ids} & held)
+        for nid in done:
+            await _forget(session, nid)
+        if done:
+            state = await load(session)
+            state["held"] = [x for x in state["held"] if x not in done]
+            for nid in done:
+                state["gone"].pop(nid, None)
+                state["fp"].pop(nid, None)
+            await settings_store.set_raw(session, IDENT_KEY, json.dumps(state, sort_keys=True))
+    return done, tracked

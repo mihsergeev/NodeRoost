@@ -14,7 +14,9 @@ import yaml
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app import audit, ca, certs, dnsreach, dnsrecords, noderefs, policy_apply, settings_store, tsmirror
-from app.api.auth import notify_sensitive, require_step_up
+from app.api.auth import (
+    StepUpNeeded, confirm_step_up, notify_sensitive, require_step_up, with_step_up,
+)
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.hs_client import get_client
@@ -337,7 +339,32 @@ async def update_dns(
     body: DnsUpdateIn, request: Request, user: CurrentUser, session: SessionDep
 ) -> HsInfoOut:
     """Правит DNS/MagicDNS в config.yaml и просит хост перезапустить headscale.
-    ВНИМАНИЕ: смена base_domain меняет MagicDNS-имена всех нод."""
+    ВНИМАНИЕ: смена base_domain меняет MagicDNS-имена всех нод.
+
+    Смена любой из настроек - с паролем: чужой резолвер получил бы DNS-запросы
+    всех нод и отвечал бы на них чем угодно. Повторное сохранение того же
+    (починка маршрутов имен) пароля не требует."""
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _update_dns(body, user, session, confirmed),
+    )
+
+
+def _dns_settings_differ(cfg: dict, body: DnsUpdateIn) -> bool:
+    dns = cfg.get("dns") or {}
+    base, upstreams, _ = _dns_routes_in(cfg)
+    override = bool(upstreams) and bool(dns.get("override_local_dns", True))
+    return (
+        body.magic_dns != bool(dns.get("magic_dns", False))
+        or body.base_domain != base.strip().lower()
+        or body.nameservers != [str(x) for x in upstreams]
+        or (bool(body.nameservers) and body.override_local_dns) != override
+    )
+
+
+async def _update_dns(
+    body: DnsUpdateIn, user: CurrentUser, session: SessionDep, confirmed: bool
+) -> HsInfoOut:
     settings = get_settings()
     async with _dns_write_lock:
         cfg = _read_hs_config(settings.headscale_config_path)
@@ -366,6 +393,8 @@ async def update_dns(
             dnsrecords.routes_for_split(records, bd, body.nameservers),
         )
         _guard_control_routes(server_host, routes)
+        if not confirmed and _dns_settings_differ(cfg, body):
+            raise StepUpNeeded
         try:
             _write_dns_config(
                 settings.headscale_config_path,
@@ -534,7 +563,7 @@ async def download_ca(_: CurrentUser, session: SessionDep) -> Response:
 
 @router.put("/ca", response_model=CaInfo)
 async def update_ca(
-    body: CaSettingsIn, user: CurrentUser, session: SessionDep
+    body: CaSettingsIn, request: Request, user: CurrentUser, session: SessionDep
 ) -> CaInfo:
     """Автоустановка корня на ноды и — по явной просьбе — перевыпуск корня.
 
@@ -542,7 +571,12 @@ async def update_ca(
     только по флагу, и никогда — побочным эффектом сохранения галочки.
     Сертификаты имён панель после этого забывает: ноды пришлют CSR следующим же
     опросом и получат бумаги от нового корня, без ручной работы.
+
+    Пароль нужен на перевыпуск и на включение автоустановки: ноды начинают
+    доверять корню сами. Выключение доверия не добавляет.
     """
+    if body.reissue or (body.auto and not await ca.auto_install(session)):
+        await confirm_step_up(session, request, user, body.password, body.otp)
     await ca.set_auto_install(session, body.auto)
     if body.reissue:
         await ca.rotate(session, body.years)
@@ -581,7 +615,32 @@ async def update_dns_records(
 
     Записи подхватываются без перезапуска. Смена пути или split-зон требует
     применения config.yaml хостовым помощником.
+
+    Новое, включенное или переведенное на другую цель имя - с паролем: оно уводит
+    чужой домен у всех нод сети. Убрать, выключить и переставить имена можно без него.
     """
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _update_dns_records(body, user, session, confirmed),
+    )
+
+
+def _names_widen(new: list[dict], old: list[dict]) -> bool:
+    """Появляется ли действующее имя, цель или сертификат, которых не было."""
+    def target(r: dict) -> tuple[str, str, str]:
+        return str(r.get("name") or ""), str(r.get("node_id") or ""), str(r.get("ip") or "")
+
+    # значения по умолчанию - как в dnsrecords для записей старых версий
+    had = {target(r): bool(r.get("cert", False)) for r in old if r.get("enabled", True)}
+    return any(
+        target(r) not in had or (r["cert"] and not had[target(r)])
+        for r in new if r["enabled"]
+    )
+
+
+async def _update_dns_records(
+    body: DnsRecordsUpdateIn, user: CurrentUser, session: SessionDep, confirmed: bool
+) -> DnsRecordsOut:
     settings = get_settings()
     require_hs(settings)
     async with policy_apply.write_lock(), _dns_write_lock:
@@ -643,6 +702,8 @@ async def update_dns_records(
             }
             for r in body.records
         ]
+        if not confirmed and _names_widen(stored, previous):
+            raise StepUpNeeded
         # Изолированная зона может остаться локальной после удаления ее последней
         # записи. У публичного имени удаляем маршрут, чтобы вернуть обычный DNS.
         #

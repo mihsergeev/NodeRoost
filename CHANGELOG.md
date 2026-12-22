@@ -5,6 +5,25 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.33.0] - 2026-12-22
+
+### Security
+
+- Changing the DNS settings (servers, MagicDNS, base domain, override on the nodes) needs the current password, and the 2FA code when 2FA is on. A stolen session token alone can no longer send the nodes' DNS queries to someone else's server.
+- A new name inside the network, a new target or certificate for a name, and switching a name on need the password too. Switching off, removing and reordering names do not.
+- Reissuing the CA root and turning on its automatic installation on the nodes need the password.
+- Any change to the alerts needs the password, so a stolen session can no longer silence them or send them elsewhere. "Test" does not ask while the settings are unchanged.
+- The agent token of a node is no longer sent with its card. The install and remove commands, which contain the token, are shown after the password; issuing a new token needs it as well, and showing a command leaves an entry in the audit log.
+
+### Added
+
+- Nodes that vanished from headscale all at once are listed on the node pages, and their settings can be removed there, one by one or together. Before, the panel kept them with no way to clear them in the interface. If headscale rejects the change, the settings come back.
+
+### Changed
+
+- API: `PUT /api/hs-info/dns`, `/api/hs-info/dns-records`, `/api/ca` and `/api/alerts` and `POST /api/agent/{id}/reissue` answer `400 stepup_required` in the cases above. Send `password` and `otp` in the body or a token from `POST /api/auth/step-up` in `X-Noderoost-Elevation`.
+- API: `token`, `setup_oneline` and `remove_oneline` are empty in `GET` and `PUT /api/agent/{id}`; get them from the new `POST /api/agent/{id}/setup`. `GET` no longer creates a token.
+
 ## [0.32.0] - 2026-12-22
 
 ### Security

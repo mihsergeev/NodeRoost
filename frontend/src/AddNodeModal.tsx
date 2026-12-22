@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useId, useState } from 'react'
 import {
   ApiError,
-  getAgent,
+  getAgentSetup,
   getToken,
   enrollNode,
   enrollStatus,
@@ -16,7 +16,7 @@ import { useAcceptMachines } from './AcceptMachine'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 import { NODE_NAME_RE, suggestNodeName } from './nodename'
-import { StepUpCancelled, useStepUp } from './StepUpModal'
+import { StepUpCancelled, agentSetupTexts, useStepUp } from './StepUpModal'
 
 type Props = {
   kind: 'server' | 'device'
@@ -68,6 +68,9 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
       () => setNodeMeta(id, { kind }),
     )
   const saveKind = useEffectEvent(storeKind)
+  // Команда агента содержит токен ноды. Обычно действует то же подтверждение.
+  const loadSetup = (id: string) => stepUp.run(agentSetupTexts(t), () => getAgentSetup(id))
+  const agentSetup = useEffectEvent(loadSetup)
   const markTaken = useEffectEvent((n: Pick<Node, 'id' | 'name'>) => setTaken({ id: n.id, name: n.name }))
   const kindNotSaved = useEffectEvent(() =>
     setError(t('Тип ноды не сохранен: задайте его в карточке ноды.')),
@@ -91,6 +94,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         setError(null)
         // id занят другой машиной: тип ждет принятия (кнопка ниже), а не 409
         let isTaken = !!s.node?.reused
+        let cancelled = false
         if (s.node && !isTaken) {
           // Записываем только тип и ждём ответа до обновления списка. При
           // повторном подключении описание, группа и подгруппа сохраняются.
@@ -100,6 +104,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
             if (err instanceof ApiError && err.status === 401) throw err
             if (reusedIds(err)) isTaken = true
             else if (err instanceof StepUpCancelled) {
+              cancelled = true  // отказались от пароля - второй раз не спрашиваем
               if (active()) kindNotSaved()
             } else if (active() && err instanceof Error) setError(err.message)
           }
@@ -109,9 +114,9 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         setConnected(true)
         setReused(s.reused_from || null)
         enrolled()
-        if (kind === 'server' && s.node && !isTaken) {
+        if (kind === 'server' && s.node && !isTaken && !cancelled) {
           try {
-            const agent = await getAgent(s.node.id)
+            const agent = await agentSetup(s.node.id)
             if (active()) setAgentCmd(agent.setup_oneline)
           } catch (err) {
             if (err instanceof ApiError && err.status === 401) throw err
@@ -149,13 +154,17 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         onUnauthorized()
         return
       }
-      if (err instanceof StepUpCancelled) kindNotSaved()
-      else setError(err instanceof Error ? err.message : t('Ошибка'))
+      if (err instanceof StepUpCancelled) {
+        kindNotSaved()
+        onEnrolled()
+        return
+      }
+      setError(err instanceof Error ? err.message : t('Ошибка'))
     }
     onEnrolled()
     if (kind !== 'server') return
     try {
-      setAgentCmd((await getAgent(id)).setup_oneline)
+      setAgentCmd((await loadSetup(id)).setup_oneline)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       /* иначе токен можно получить позже из карточки ноды */

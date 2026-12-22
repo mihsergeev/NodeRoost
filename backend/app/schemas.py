@@ -398,6 +398,24 @@ class AcceptNodesOut(BaseModel):
     accepted: list[str] = []
 
 
+class GoneNodeOut(BaseModel):
+    """Нода, которая пропала вместе с другими: панель держит ее настройки."""
+
+    id: str
+    name: str = ""
+    since: str | None = None
+
+
+class ForgetGoneIn(RequestModel):
+    ids: list[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]] = Field(
+        min_length=1, max_length=500
+    )
+
+
+class ForgetGoneOut(BaseModel):
+    forgotten: list[str] = []
+
+
 class ExitClientsIn(StepUpFields):
     # серверная сторона выбора выхода: id устройств, которым разрешён выход через
     # этот шлюз (обратная проекция device.exit_via)
@@ -619,6 +637,8 @@ class AgentIn(StepUpFields):
 class AgentOut(BaseModel):
     routes: list[str] = []
     exit_node: bool = False
+    # Токен и команды с ним приходят только из /setup и /reissue (с паролем),
+    # в остальных ответах они пустые.
     token: str = ""
     # Агент есть = он ПРИМЕНИЛ состояние и недавно выходил на связь. Одного
     # запроса по токену мало: его может сделать кто угодно, включая curl.
@@ -779,7 +799,7 @@ class SummaryOut(BaseModel):
     last_backup_at: str | None = None
 
 
-class DnsUpdateIn(RequestModel):
+class DnsUpdateIn(StepUpFields):
     magic_dns: bool = False
     base_domain: str = Field(default="", max_length=253)
     nameservers: list[str] = Field(default_factory=list, max_length=16)
@@ -935,7 +955,7 @@ class DnsRecordListItem(DnsRecordIn):
     check_wide: ClassVar[bool] = False
 
 
-class DnsRecordsUpdateIn(RequestModel):
+class DnsRecordsUpdateIn(StepUpFields):
     records: list[DnsRecordListItem] = Field(default_factory=list, max_length=200)
 
     @model_validator(mode="after")
@@ -973,7 +993,7 @@ class CaInfo(BaseModel):
     auto: bool = True
 
 
-class CaSettingsIn(RequestModel):
+class CaSettingsIn(StepUpFields):
     """Автоустановка корня и — по явной просьбе — его перевыпуск."""
 
     auto: bool = True
@@ -1007,7 +1027,7 @@ class MetricsHistory(BaseModel):
     points: list[HistoryPoint] = []
 
 
-class AlertConfigIn(RequestModel):
+class AlertConfigIn(StepUpFields):
     """Настройки канала алертов.
 
     Управляющие символы здесь запрещены не для красоты: эти значения панель раз

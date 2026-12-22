@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   ApiError,
   getAgent,
+  getAgentSetup,
   reissueAgentToken,
   setAgent,
   setNodeRoutes,
@@ -13,7 +14,7 @@ import { canonCidr } from './cidr'
 import { useI18n } from './i18n'
 import { useHostResolution } from './useHostResolution'
 import { useModalDismiss } from './useModalDismiss'
-import { StepUpCancelled, useStepUp } from './StepUpModal'
+import { StepUpCancelled, agentSetupTexts, useStepUp } from './StepUpModal'
 
 type Props = {
   node: Node
@@ -43,6 +44,9 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
   }
 
   const [agent, setAgentCfg] = useState<AgentCfg | null>(null)
+  // Команды с токеном ноды: приходят отдельно, после пароля, и опрос их не стирает.
+  const [setup, setSetup] = useState<AgentCfg | null>(null)
+  const [setupBusy, setSetupBusy] = useState(false)
   const [dest, setDest] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -206,9 +210,20 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
     setUpdErr(null)
     setUpdMsg(null)
     try {
-      setAgentCfg(await reissueAgentToken(node.id))
+      const fresh = await stepUp.run(
+        {
+          title: t('Новый токен агента'),
+          hint: t('В команде бессрочный токен агента этой ноды. Подтвердите паролем.'),
+          action: t('Перевыпустить'),
+        },
+        () => reissueAgentToken(node.id),
+      )
+      loadSeq.current += 1
+      setAgentCfg(fresh)
+      setSetup(fresh)
       setUpdMsg(t('Токен выдан заново. Поставьте агента на ноде командой ниже.'))
     } catch (err) {
+      if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
         return
@@ -217,6 +232,39 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
     } finally {
       setReBusy(false)
     }
+  }
+
+  async function showSetup() {
+    setSetupBusy(true)
+    setError(null)
+    try {
+      setSetup(await stepUp.run(agentSetupTexts(t), () => getAgentSetup(node.id)))
+    } catch (err) {
+      handle(err)
+    } finally {
+      setSetupBusy(false)
+    }
+  }
+
+  // Команда с токеном или кнопка, которая ее покажет.
+  function command(kind: 'setup' | 'remove', button: string) {
+    const text = kind === 'setup' ? setup?.setup_oneline : setup?.remove_oneline
+    return text ? (
+      <>
+        <pre className="enroll-script cmd-oneline">{text}</pre>
+        <div className="enroll-actions">
+          <button className="small" onClick={() => copy(text, kind)}>
+            {copied === kind ? t('Скопировано ✓') : t('Скопировать команду')}
+          </button>
+        </div>
+      </>
+    ) : (
+      <div className="enroll-actions">
+        <button className="ghost small" onClick={showSetup} disabled={setupBusy}>
+          {setupBusy ? '…' : button}
+        </button>
+      </div>
+    )
   }
 
   return (
@@ -245,12 +293,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
             <p className="muted small">
               {t('Чтобы управлять маршрутами прямо отсюда, поставьте на ноду агента — он раз в минуту забирает настройки из панели и применяет их сам. Выполните на ноде под root один раз:')}
             </p>
-            <pre className="enroll-script cmd-oneline">{agent.setup_oneline}</pre>
-            <div className="enroll-actions">
-              <button onClick={() => copy(agent.setup_oneline, 'setup')}>
-                {copied === 'setup' ? t('Скопировано ✓') : t('Скопировать команду установки')}
-              </button>
-            </div>
+            {command('setup', t('Показать команду установки'))}
             <p className="muted small">
               {t('Статус обновится сам, как только агент отзовётся.')}
             </p>
@@ -290,10 +333,8 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
                   <button onClick={askUpdate} disabled={updBusy}>
                     {updBusy ? t('Отправляем…') : t('Обновить агента')}
                   </button>
-                  <button className="ghost" onClick={() => copy(agent.setup_oneline, 'setup')}>
-                    {copied === 'setup' ? t('Скопировано ✓') : t('…или командой на ноде')}
-                  </button>
                 </div>
+                {command('setup', t('…или командой на ноде'))}
               </div>
             )}
 
@@ -352,17 +393,10 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
               {t('Нода применит изменения в течение минуты, одобрение произойдёт само.')}
             </p>
 
-            {agent.remove_oneline && (
-              <details className="cmd-raw">
-                <summary className="muted small">{t('Снять агента с ноды')}</summary>
-                <pre className="enroll-script cmd-oneline">{agent.remove_oneline}</pre>
-                <div className="enroll-actions">
-                  <button className="ghost small" onClick={() => copy(agent.remove_oneline, 'rm')}>
-                    {copied === 'rm' ? t('Скопировано ✓') : t('Скопировать команду')}
-                  </button>
-                </div>
-              </details>
-            )}
+            <details className="cmd-raw">
+              <summary className="muted small">{t('Снять агента с ноды')}</summary>
+              {command('remove', t('Показать команду'))}
+            </details>
           </>
         )}
 

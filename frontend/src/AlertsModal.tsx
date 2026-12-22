@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useId, useState } from 'react'
 import { ApiError, getAlerts, getToken, putAlerts, testAlerts, type AlertConfig } from './api'
 import { useI18n } from './i18n'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 import { useModalDismiss } from './useModalDismiss'
 
 // Сколько ждать, прежде чем сообщить о падении сервера или самой панели.
@@ -15,6 +16,17 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
   const dismiss = useModalDismiss(onClose)
+  const stepUp = useStepUp(onUnauthorized)
+  // Любая правка алертов - с паролем; неизмененную форму сервер примет без него.
+  const store = (cfg: Parameters<typeof putAlerts>[0]) =>
+    stepUp.run(
+      {
+        title: t('Алерты'),
+        hint: t('Алерты предупреждают о входах и падениях. Чтобы изменить их, подтвердите паролем.'),
+        action: t('Сохранить'),
+      },
+      () => putAlerts(cfg),
+    )
   const [token, setToken] = useState('')
   const [chat, setChat] = useState('')
   const [apiUrl, setApiUrl] = useState('')
@@ -35,6 +47,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
   }
 
   function handleError(err: unknown) {
+    if (err instanceof StepUpCancelled) return
     if (err instanceof ApiError && err.status === 401) onUnauthorized()
     else setError(err instanceof Error ? err.message : t('Ошибка'))
   }
@@ -61,7 +74,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
     setError(null)
     setMsg(null)
     try {
-      applyConfig(await putAlerts({
+      applyConfig(await store({
         telegram_token: token,
         telegram_chat: chat,
         telegram_api: apiUrl,
@@ -83,7 +96,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
     setMsg(null)
     try {
       // сначала сохраняем — тест идёт по текущим полям
-      const config = await putAlerts({
+      const config = await store({
         telegram_token: token,
         telegram_chat: chat,
         telegram_api: apiUrl,
@@ -111,6 +124,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
   const busy = saving || testing
 
   return (
+    <>
     <div className="modal-backdrop" onClick={dismiss}>
       <div
         className="card modal"
@@ -223,5 +237,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
         )}
       </div>
     </div>
+    {stepUp.modal}
+    </>
   )
 }

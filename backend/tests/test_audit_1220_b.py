@@ -151,7 +151,7 @@ class _HS:
 
 
 @pytest.fixture
-def dns_env(tmp_path, monkeypatch):
+def dns_env(tmp_path, monkeypatch, stepped_up):
     cfg_dir = tmp_path / "headscale" / "config"
     cfg_dir.mkdir(parents=True)
     cfg = cfg_dir / "config.yaml"

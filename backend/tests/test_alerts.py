@@ -460,6 +460,7 @@ async def test_muted_long_outage_stays_quiet(session, monkeypatch):
     assert sent == []
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_alerts_down_delay_setting(client):
     token = await _login(client)
     h = {"Authorization": f"Bearer {token}"}

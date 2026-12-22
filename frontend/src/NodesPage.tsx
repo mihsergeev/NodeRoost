@@ -3,12 +3,14 @@ import {
   ApiError,
   getOutdatedAgents,
   expireNode,
+  listGoneNodes,
   listNodes,
   setNodeMeta,
   updateOutdatedAgents,
+  type GoneNode,
   type Node,
 } from './api'
-import { ReusedBanner } from './AcceptMachine'
+import { GoneBanner, ReusedBanner } from './AcceptMachine'
 import { AddNodeModal } from './AddNodeModal'
 import { Menu } from './Menu'
 import { NodeDetail } from './NodeDetail'
@@ -54,6 +56,7 @@ export function NodesPage({
   // пароль (например, тип «Авто» у ноды стал бы другим) - окно, а не ошибка.
   const stepUp = useStepUp(onUnauthorized)
   const [nodes, setNodes] = useState<Node[] | null>(null)
+  const [gone, setGone] = useState<GoneNode[]>([])
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
@@ -143,6 +146,9 @@ export function NodesPage({
       if (sequence !== loadSequence.current) return
       setNodes(next)
       setError(null)
+      // Плашка о пропавших - дополнение к списку: ее ошибка список не портит.
+      const missing = await listGoneNodes().catch(() => null)
+      if (missing && sequence === loadSequence.current) setGone(missing)
     } catch (err) {
       if (sequence !== loadSequence.current) return
       if (err instanceof ApiError && err.status === 401) {
@@ -632,6 +638,7 @@ export function NodesPage({
           onUnauthorized={onUnauthorized}
         />
       )}
+      <GoneBanner nodes={gone} onForgotten={load} onUnauthorized={onUnauthorized} />
       {missingNodeId && (
         <p className="form-error" role="alert">{t('Нода из ссылки не найдена (ID {id}).', { id: missingNodeId })}</p>
       )}

@@ -87,6 +87,7 @@ async def _admin_headers(client) -> dict:
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_masked_bot_token_cannot_follow_a_new_api_address(client):
     h = await _admin_headers(client)
     body = {"telegram_token": "123456:fixture-token", "telegram_chat": "fixture-chat",

@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from app import alerts, audit, settings_store, urlguard
+from app.api.auth import StepUpNeeded, with_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.schemas import AlertConfigIn, AlertConfigOut, AlertTestResult
@@ -40,7 +41,30 @@ async def get_alerts(_: CurrentUser, session: SessionDep) -> AlertConfigOut:
 
 @router.put("", response_model=AlertConfigOut)
 async def put_alerts(
-    body: AlertConfigIn, user: CurrentUser, session: SessionDep
+    body: AlertConfigIn, request: Request, user: CurrentUser, session: SessionDep
+) -> AlertConfigOut:
+    """Любое изменение - с паролем: алерты сообщают о входах и правках, и с
+    угнанной сессией их первым делом отключили бы или увели на свой адрес."""
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _put_alerts(body, user, session, confirmed),
+    )
+
+
+def _changes(cur: dict, token: str, webhook: str, body: AlertConfigIn) -> bool:
+    """Отличается ли то, что сохранят, от действующего (в том же виде, в каком
+    его пишет set_alert_config). «Проверить» в интерфейсе сохраняет форму как
+    есть, и на неизмененной пароль не нужен."""
+    new = (token.strip(), body.telegram_chat.strip(),
+           body.telegram_api.strip().rstrip("/"), webhook.strip())
+    old = (cur["telegram_token"].strip(), cur["telegram_chat"].strip(),
+           cur["telegram_api"].strip().rstrip("/"), cur["webhook"].strip())
+    delay = body.down_delay_minutes
+    return new != old or (delay is not None and delay != cur["down_delay_minutes"])
+
+
+async def _put_alerts(
+    body: AlertConfigIn, user: CurrentUser, session: SessionDep, confirmed: bool
 ) -> AlertConfigOut:
     cur = await settings_store.get_alert_config(session, get_settings())
     # Поле вернулось таким же, каким мы его отдали (маской) - значит его не
@@ -65,6 +89,8 @@ async def put_alerts(
         if body.webhook and body.webhook == mask_secret(cur["webhook"])
         else body.webhook
     )
+    if not confirmed and _changes(cur, token, webhook, body):
+        raise StepUpNeeded
     # адреса, по которым панель пойдёт САМА, — проверяем до сохранения (см. urlguard)
     for field, value in (("Вебхук", webhook), ("Адрес Bot API", body.telegram_api)):
         try:

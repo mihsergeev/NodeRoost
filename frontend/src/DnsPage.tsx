@@ -15,6 +15,7 @@ import {
 import { dnsGrantTarget, dnsTargetIsDevice } from './aclui'
 import { GrantModal } from './GrantModal'
 import { useI18n } from './i18n'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 import { useAclRules } from './useAclRules'
 import { useHeadscaleRestart } from './useHeadscaleRestart'
 
@@ -65,6 +66,14 @@ export function DnsPage({ onUnauthorized }: Props) {
   // Доступ к цели имени прямо из предупреждения: окно «кто может подключаться»
   // к ноде-цели, где уже отмечены все, кто до нее не дойдет.
   const acl = useAclRules(onUnauthorized)
+  // Резолверы, новые имена и корень CA решают, куда ходят и чему верят все ноды:
+  // сервер принимает их только после пароля. Снятие имени проходит сразу.
+  const stepUp = useStepUp(onUnauthorized)
+  const caTexts = {
+    title: t('Центр сертификации (CA)'),
+    hint: t('Ноды доверяют корневому сертификату панели. Подтвердите паролем.'),
+    action: t('Подтвердить'),
+  }
   const [grant, setGrant] = useState<{ target: Node; picked: string[] } | null>(null)
 
   // резолверы и MagicDNS — вторая половина раздела: настраивается один раз и
@@ -90,6 +99,7 @@ export function DnsPage({ onUnauthorized }: Props) {
   // отказы с подставленными именем и зоной переводит шаблон (EN_TEMPLATES).
   const handle = useCallback(
     (err: unknown) => {
+      if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setError(err instanceof Error ? t(err.message) : t('Ошибка'))
     },
@@ -225,16 +235,22 @@ export function DnsPage({ onUnauthorized }: Props) {
     setError(null)
     setSaved(false)
     try {
-      const updated = await setDnsRecords(
-        rows
-          .map((r) => ({
-            name: r.name.trim(),
-            node_id: r.node_id,
-            ip: r.ip.trim(),
-            enabled: r.enabled,
-            cert: r.cert,
-          }))
-          .filter((r) => r.name),
+      const records = rows
+        .map((r) => ({
+          name: r.name.trim(),
+          node_id: r.node_id,
+          ip: r.ip.trim(),
+          enabled: r.enabled,
+          cert: r.cert,
+        }))
+        .filter((r) => r.name)
+      const updated = await stepUp.run(
+        {
+          title: t('Имена внутри сети'),
+          hint: t('Имя меняет, куда ноды попадают по этому адресу. Подтвердите паролем.'),
+          action: t('Сохранить'),
+        },
+        () => setDnsRecords(records),
       )
       setRecs(updated)
       setRows(rowsOf(updated))
@@ -287,18 +303,27 @@ export function DnsPage({ onUnauthorized }: Props) {
     setSrvErr(null)
     setSrvSaved(false)
     try {
-      const updated = await setHsDns({
-        magic_dns: magic,
-        override_local_dns: override,
-        base_domain: domain.trim(),
-        nameservers: parsedServers,
-      })
+      const updated = await stepUp.run(
+        {
+          title: t('Настройки DNS'),
+          hint: t('Эти настройки решают, кто отвечает на DNS-запросы нод. Подтвердите паролем.'),
+          action: t('Сохранить'),
+        },
+        () =>
+          setHsDns({
+            magic_dns: magic,
+            override_local_dns: override,
+            base_domain: domain.trim(),
+            nameservers: parsedServers,
+          }),
+      )
       setInfo(updated)
       setRecs((prev) => prev && { ...prev, restart_pending: updated.restart_pending })
       seed(updated)
       setSrvLocked(true)
       setSrvSaved(true)
     } catch (err) {
+      if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setSrvErr(err instanceof Error ? t(err.message) : t('Ошибка'))
     } finally {
@@ -541,9 +566,10 @@ export function DnsPage({ onUnauthorized }: Props) {
                   setCaBusy(true)
                   setCaErr(null)
                   try {
-                    const info = await setCa({ auto })
+                    const info = await stepUp.run(caTexts, () => setCa({ auto }))
                     setRecs((prev) => prev && { ...prev, ca: info })
                   } catch (err) {
+                    if (err instanceof StepUpCancelled) return
                     if (err instanceof ApiError && err.status === 401) onUnauthorized()
                     else setCaErr(err instanceof Error ? err.message : t('Ошибка'))
                   } finally {
@@ -627,14 +653,13 @@ export function DnsPage({ onUnauthorized }: Props) {
                       setCaBusy(true)
                       setCaErr(null)
                       try {
-                        const info = await setCa({
-                          auto: recs.ca.auto,
-                          reissue: true,
-                          years,
-                        })
+                        const info = await stepUp.run(caTexts, () =>
+                          setCa({ auto: recs.ca.auto, reissue: true, years }),
+                        )
                         setRecs((prev) => prev && { ...prev, ca: info })
                         setRotOpen(false)
                       } catch (err) {
+                        if (err instanceof StepUpCancelled) return
                         if (err instanceof ApiError && err.status === 401) onUnauthorized()
                         else setCaErr(err instanceof Error ? err.message : t('Ошибка'))
                       } finally {
@@ -847,6 +872,7 @@ export function DnsPage({ onUnauthorized }: Props) {
         />
       )}
       {acl.stepUpModal}
+      {stepUp.modal}
     </>
   )
 }

@@ -240,6 +240,7 @@ async def test_trust_is_withdrawn_when_the_tick_is_cleared(client):
     assert "ca=" not in state.text  # пусто в состоянии = агент снимает корень
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_rotation_reorders_the_certificates(client):
     """Перевыпуск корня обесценивает подписанное им. Панель обязана забыть эти
     сертификаты, иначе нода осталась бы с бумагами от корня, которому больше

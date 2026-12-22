@@ -3204,3 +3204,8 @@ button.node-row-select {
 .reused-banner p {
   margin: 0;
 }
+.gone-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

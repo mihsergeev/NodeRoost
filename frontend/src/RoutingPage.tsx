@@ -3,7 +3,7 @@ import {
   ApiError,
   addDirection,
   delDirection,
-  getAgent,
+  getAgentSetup,
   getDirections,
   listNodes,
   refreshDirections,
@@ -13,7 +13,7 @@ import {
 } from './api'
 import { useI18n } from './i18n'
 import { portLabel } from './aclui'
-import { StepUpCancelled, useStepUp } from './StepUpModal'
+import { StepUpCancelled, agentSetupTexts, useStepUp } from './StepUpModal'
 
 type Props = { onUnauthorized: () => void }
 
@@ -220,10 +220,10 @@ export function RoutingPage({ onUnauthorized }: Props) {
   async function showFix(viaId: string) {
     setError(null)
     try {
-      const a = await getAgent(viaId)
+      const a = await stepUp.run(agentSetupTexts(t), () => getAgentSetup(viaId))
       setFix({ node: nodeName(viaId), cmd: a.setup_oneline })
     } catch (err) {
-      handle(err)
+      if (!(err instanceof StepUpCancelled)) handle(err)
     }
   }
 

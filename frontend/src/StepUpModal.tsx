@@ -167,6 +167,16 @@ function isStepUpRequired(err: unknown): boolean {
 }
 
 type StepUpTexts = { title: string; hint: string; action: string }
+
+// Тексты окна перед показом команды агента: ее открывают из четырех мест.
+export function agentSetupTexts(t: (s: string) => string): StepUpTexts {
+  return {
+    title: t('Команда для агента'),
+    hint: t('В команде бессрочный токен агента этой ноды. Подтвердите паролем.'),
+    action: t('Показать'),
+  }
+}
+
 type PendingStepUp = StepUpTexts & { finish: (done: boolean) => void }
 
 // Подтверждение операций, которые расширяют доступ. Пароль и код спрашиваются один

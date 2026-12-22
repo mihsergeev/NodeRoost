@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react'
 import {
   ApiError,
-  getAgent,
+  getAgentSetup,
   renameNode,
   setExitClients,
   setNodeMeta,
@@ -12,7 +12,7 @@ import { roleList } from './aclui'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 import { NODE_NAME_RE, suggestNodeName } from './nodename'
-import { StepUpCancelled, useStepUp } from './StepUpModal'
+import { StepUpCancelled, agentSetupTexts, useStepUp } from './StepUpModal'
 
 type Props = {
   node: Node
@@ -117,9 +117,12 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
 
   async function loadAgentCmd() {
     try {
-      setAgentCmd((await getAgent(node.id)).setup_oneline)
-    } catch {
-      /* панель недоступна — не критично, покажем позже */
+      const agent = await stepUp.run(agentSetupTexts(t), () => getAgentSetup(node.id))
+      setAgentCmd(agent.setup_oneline)
+    } catch (err) {
+      if (err instanceof StepUpCancelled) return
+      if (err instanceof ApiError && err.status === 401) onUnauthorized()
+      else setError(err instanceof Error ? err.message : t('Ошибка'))
     }
   }
 

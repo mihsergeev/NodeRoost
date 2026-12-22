@@ -174,6 +174,7 @@ def dns_env(tmp_path, monkeypatch):
     get_settings.cache_clear()
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_stored_wide_record_does_not_block_saving_the_list(client, dns_env):
     from app import settings_store
     from tests.conftest import ADMIN_PASSWORD
@@ -531,6 +532,7 @@ def _edits(nid):
         "forced exit": ("post", "/api/nodes/801/meta", {"force_exit": nid}, [nid]),
         "exit clients": ("post", f"/api/nodes/{nid}/exit-clients", {"devices": ["801"]}, [nid]),
         "agent get": ("get", f"/api/agent/{nid}", None, [nid]),
+        "agent setup": ("post", f"/api/agent/{nid}/setup", None, [nid]),
         "agent put": ("put", f"/api/agent/{nid}", {"routes": ["10.81.0.0/24"]}, [nid]),
         "agent reissue": ("post", f"/api/agent/{nid}/reissue", None, [nid]),
         "reconnect": ("post", f"/api/nodes/{nid}/reconnect", {"os": "linux"}, [nid]),
@@ -641,6 +643,7 @@ async def test_reconnect_of_a_reused_id_moves_nothing(api, net):
     assert [c[0] for c in net.calls] == ["get_node"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_dns_names_and_node_card_skip_a_taken_id(api, net, dns_env, monkeypatch):
     from app import dnsrecords
     from app.api import settings as api_settings
@@ -753,6 +756,10 @@ async def test_first_upgrade_holds_nodes_that_just_disappeared(session):
     assert await noderefs.prune(session, nodes, now=LATER) == []
     assert set(await settings_store.get_node_meta(session)) == {"851", "852", "853", "854"}
     assert await _actions(session, "node_refs_held") == ["851,852,853,854"]
+    # имена запомнены в момент пропажи: статусы коллектор потом стирает
+    assert [(x["id"], x["name"]) for x in await noderefs.gone_list(session, nodes)] == [
+        (nid, f"n{nid}") for nid in ("851", "852", "853", "854")
+    ]
 
 
 async def test_disappeared_refs_go_but_reused_ids_wait_for_a_decision(session):

@@ -298,6 +298,30 @@ const EN: Record<string, string> = {
     'DNS zones that are too wide: {zones}. They take over names outside the network on the nodes. Change the base domain, remove such names from the list, or delete the zone from dns.nameservers.split in config.yaml.',
   'Сняты ссылки на удаленную ноду': 'References to a deleted node removed',
   'Ссылки на исчезнувшие ноды оставлены': 'References to vanished nodes kept',
+  'Сняты настройки пропавшей ноды': 'Settings of a missing node removed',
+  'Показана команда агента': 'Agent command shown',
+  'Снять настройки пропавших нод: {names}?\n\nБудут удалены правила доступа, описание, тип и флаг «админ», шлюз выхода и выход через него, направления, агент, имена внутри сети. Если нода вернется, она начнет без них.\n\nОтменить это нельзя.':
+    'Remove the settings of the missing nodes: {names}?\n\nThis deletes access rules, description, type and the admin flag, exit gateway and exit through it, directions, agent, names inside the network. If a node comes back, it starts without them.\n\nThis cannot be undone.',
+  'Пропавшие ноды, настройки которых панель хранит: {count}. Если это сбой headscale, верните его базу, и настройки снова заработают. Если ноды удалены, снимите настройки.':
+    'Missing nodes whose settings the panel keeps: {count}. If headscale failed, restore its database and the settings will work again. If the nodes were deleted, remove the settings.',
+  'Снять': 'Remove',
+  'Снять все ({count})': 'Remove all ({count})',
+  'Команда для агента': 'Agent command',
+  'В команде бессрочный токен агента этой ноды. Подтвердите паролем.':
+    "The command contains this node's agent token, which does not expire. Confirm with your password.",
+  'Показать': 'Show',
+  'Подтвердить': 'Confirm',
+  'Показать команду установки': 'Show the install command',
+  'Показать команду': 'Show the command',
+  'Настройки DNS': 'DNS settings',
+  'Эти настройки решают, кто отвечает на DNS-запросы нод. Подтвердите паролем.':
+    "These settings decide who answers the nodes' DNS queries. Confirm with your password.",
+  'Имя меняет, куда ноды попадают по этому адресу. Подтвердите паролем.':
+    'A name changes where this address leads the nodes. Confirm with your password.',
+  'Ноды доверяют корневому сертификату панели. Подтвердите паролем.':
+    "The nodes trust the panel's root certificate. Confirm with your password.",
+  'Алерты предупреждают о входах и падениях. Чтобы изменить их, подтвердите паролем.':
+    'Alerts warn about sign-ins and outages. To change them, confirm with your password.',
   'id ноды занят другой машиной': 'Node id taken by another machine',
   'Изменён доступ': 'Access changed',
   'Изменена политика': 'Policy changed',

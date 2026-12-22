@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ApiError, acceptNodes, type Node } from './api'
+import { ApiError, acceptNodes, forgetGoneNodes, type GoneNode, type Node } from './api'
 import { useI18n } from './i18n'
 
 type Tr = (s: string, p?: Record<string, string | number>) => string
@@ -74,6 +74,69 @@ export function ReusedBanner({ nodes, onAccepted, onUnauthorized }: BannerProps)
       >
         {busy ? t('Принимаем…') : single ? t('Принять машину') : t('Принять все ({count})', { count: nodes.length })}
       </button>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </div>
+  )
+}
+
+type GoneProps = {
+  nodes: GoneNode[]
+  onForgotten: () => void
+  onUnauthorized: () => void
+}
+
+// Ноды пропали разом: настройки держатся, пока администратор не решит, сбой это
+// или удаление. Снять можно по одной или все сразу.
+export function GoneBanner({ nodes, onForgotten, onUnauthorized }: GoneProps) {
+  const { t } = useI18n()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!nodes.length) return null
+  const label = (n: GoneNode) => (n.name ? `«${n.name}» (ID ${n.id})` : `ID ${n.id}`)
+
+  async function forget(list: GoneNode[]) {
+    if (
+      busy ||
+      !window.confirm(
+        t(
+          'Снять настройки пропавших нод: {names}?\n\nБудут удалены правила доступа, описание, тип и флаг «админ», шлюз выхода и выход через него, направления, агент, имена внутри сети. Если нода вернется, она начнет без них.\n\nОтменить это нельзя.',
+          { names: list.map(label).join(', ') },
+        ),
+      )
+    )
+      return
+    setBusy(true)
+    setError(null)
+    try {
+      await forgetGoneNodes(list.map((n) => n.id))
+      onForgotten()
+    } catch (err) {
+      // 409 - ноды вернулись или их уже сняли в другой вкладке: обновляем список
+      if (err instanceof ApiError && err.status === 409) onForgotten()
+      else if (err instanceof ApiError && err.status === 401) onUnauthorized()
+      else setError(err instanceof Error ? err.message : t('Ошибка'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="card reused-banner" role="status">
+      <p>
+        {t('Пропавшие ноды, настройки которых панель хранит: {count}. Если это сбой headscale, верните его базу, и настройки снова заработают. Если ноды удалены, снимите настройки.', { count: nodes.length })}
+      </p>
+      <div className="gone-list">
+        {nodes.map((n) => (
+          <button key={n.id} type="button" className="ghost small" disabled={busy} onClick={() => forget([n])}>
+            {t('Снять')} {label(n)}
+          </button>
+        ))}
+      </div>
+      {nodes.length > 1 && (
+        <button type="button" className="primary" disabled={busy} onClick={() => forget(nodes)}>
+          {t('Снять все ({count})', { count: nodes.length })}
+        </button>
+      )}
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>
   )
