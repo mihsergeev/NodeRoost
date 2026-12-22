@@ -25,11 +25,22 @@ export function setToken(token: string | null) {
 
 export class ApiError extends Error {
   status: number
+  // признак отказа из detail-объекта сервера, например «node_id_reused»
+  code: string
+  ids: string[]
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code = '', ids: string[] = []) {
     super(message)
     this.status = status
+    this.code = code
+    this.ids = ids
   }
+}
+
+// Отказ «id занят другой машиной» (409): правка ждет «Принять машину».
+// Возвращает id из отказа, иначе null.
+export function reusedIds(err: unknown): string[] | null {
+  return err instanceof ApiError && err.status === 409 && err.code === 'node_id_reused' ? err.ids : null
 }
 
 async function checkUnauthorized(token: string | null, waitForRotation = true) {
@@ -48,6 +59,11 @@ async function checkUnauthorized(token: string | null, waitForRotation = true) {
 const API_EN: Record<string, string> = {
   'Ошибка HTTP {status}': 'HTTP error {status}',
   'Не удалось скачать бэкап': 'Could not download the backup',
+  // отказы сервера по занятому id (backend/app/noderefs.py, api/nodes.py)
+  'Эта нода получила id, который раньше принадлежал другой машине. Сначала примите машину в карточке ноды: настройки прежней будут сняты.':
+    "This node got an id that used to belong to another machine. Accept the machine in the node card first: the previous machine's settings will be removed.",
+  'Эти ноды уже приняты или их id не занят другой машиной. Обновите список.':
+    'These nodes are already accepted or their id is not taken by another machine. Refresh the list.',
 }
 function tr(s: string, params?: Record<string, string | number>): string {
   let lang: string | null = null
@@ -70,7 +86,7 @@ function checkSession(token: string | null) {
 // имя ноды это латиница, цифры и дефис.
 function errorText(body: unknown, status: number): string {
   const detail = (body as { detail?: unknown } | null)?.detail
-  if (typeof detail === 'string' && detail.trim()) return detail
+  if (typeof detail === 'string' && detail.trim()) return tr(detail)
   if (Array.isArray(detail)) {
     const msgs = detail
       .map((e) => {
@@ -87,7 +103,7 @@ function errorText(body: unknown, status: number): string {
   if (detail && typeof detail === 'object') {
     const d = detail as { msg?: unknown; detail?: unknown; message?: unknown }
     for (const v of [d.msg, d.detail, d.message]) {
-      if (typeof v === 'string' && v.trim()) return v
+      if (typeof v === 'string' && v.trim()) return tr(v)
     }
   }
   return tr('Ошибка HTTP {status}', { status })
@@ -108,7 +124,17 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   if (res.status === 401 && token) {
     await checkUnauthorized(token, !ROTATING_PATHS.has(path) && path !== '/api/auth/logout')
   }
-  if (!res.ok) throw new ApiError(errorText(body, res.status), res.status)
+  if (!res.ok) {
+    const detail = (body as { detail?: unknown } | null)?.detail
+    const d: { code?: unknown; ids?: unknown } =
+      detail && typeof detail === 'object' && !Array.isArray(detail) ? (detail as { code?: unknown; ids?: unknown }) : {}
+    throw new ApiError(
+      errorText(body, res.status),
+      res.status,
+      typeof d.code === 'string' ? d.code : '',
+      Array.isArray(d.ids) ? d.ids.map(String) : [],
+    )
+  }
   return body as T
 }
 
@@ -281,10 +307,22 @@ export type Node = {
   force_exit: string     // id шлюза: весь трафик этой ноды принудительно через него (exit-node)
   group: string      // группировка списков: организация…
   subgroup: string   // …и проект внутри неё
+  // id раньше принадлежал другой машине: настройки за ним - прежней, правки
+  // ждут «Принять машину» (acceptNodes)
+  reused?: boolean
 }
 
 export function listNodes(): Promise<Node[]> {
   return api<Node[]>('/api/nodes')
+}
+
+// Принять машины на id, которые раньше принадлежали другим: настройки прежних
+// машин снимаются. Доступ это только сужает, поэтому без пароля.
+export function acceptNodes(ids: string[]): Promise<{ accepted: string[] }> {
+  return api<{ accepted: string[] }>('/api/nodes/accept', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  })
 }
 
 export function renameNode(id: string, name: string): Promise<Node> {
@@ -475,8 +513,13 @@ export function delDirection(id: string): Promise<void> {
 }
 
 // Перерезолвить адреса прямо сейчас — если сайт переехал и чинить надо сразу.
-export function refreshDirections(): Promise<{ directions: Direction[] }> {
-  return elevated<{ directions: Direction[] }>('/api/routing/refresh', { method: 'POST' })
+// confirmed=false - без подтверждения, даже если оно действует: смена адреса
+// на внутренний тогда всегда доходит до человека, а не принимается молча.
+export function refreshDirections(confirmed = false): Promise<{ directions: Direction[] }> {
+  type Out = { directions: Direction[] }
+  return confirmed
+    ? elevated<Out>('/api/routing/refresh', { method: 'POST' })
+    : api<Out>('/api/routing/refresh', { method: 'POST' })
 }
 
 export type ResolvedHost = { host: string; ips: string[]; note: string }

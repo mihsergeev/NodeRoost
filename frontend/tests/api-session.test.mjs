@@ -14,6 +14,8 @@ import {
   getToken,
   isElevated,
   putPolicyRules,
+  refreshDirections,
+  reusedIds,
   setToken,
 } from '../src/api.ts'
 
@@ -233,4 +235,35 @@ test('a confirmation that arrives after signing out is dropped', async (t) => {
 
   await assert.rejects(request, { name: 'AbortError' })
   assert.equal(isElevated(), false)
+})
+
+test('checking addresses sends no confirmation until the warning was shown', async (t) => {
+  const calls = mockElevation(t, () => Response.json({ directions: [] }))
+
+  await elevate('fixture-password')
+  await refreshDirections()
+  await refreshDirections(true)
+  assert.deepEqual(
+    calls.filter((c) => c.path === '/api/routing/refresh').map((c) => c.elevation),
+    [undefined, 'fixture-elevation'],
+  )
+})
+
+test('a refusal for a reused node id carries its code and ids', async (t) => {
+  const msg =
+    'Эта нода получила id, который раньше принадлежал другой машине. Сначала примите машину в карточке ноды: настройки прежней будут сняты.'
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ detail: { msg, code: 'node_id_reused', ids: ['5'] } }, { status: 409 }),
+  )
+  const err = await api('/api/nodes/5/meta').catch((e) => e)
+  assert.ok(err instanceof ApiError)
+  assert.equal(err.message, msg)
+  assert.deepEqual(reusedIds(err), ['5'])
+  assert.equal(reusedIds(new ApiError('conflict', 409)), null)
+  localStorage.setItem('noderoost_lang', 'en')
+  try {
+    await assert.rejects(api('/api/nodes/5/meta'), { message: /Accept the machine in the node card/ })
+  } finally {
+    localStorage.removeItem('noderoost_lang')
+  }
 })

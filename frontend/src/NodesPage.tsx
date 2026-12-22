@@ -8,6 +8,7 @@ import {
   updateOutdatedAgents,
   type Node,
 } from './api'
+import { ReusedBanner } from './AcceptMachine'
 import { AddNodeModal } from './AddNodeModal'
 import { Menu } from './Menu'
 import { NodeDetail } from './NodeDetail'
@@ -16,6 +17,7 @@ import { RoutesModal } from './RoutesModal'
 import { CountryFlag } from './CountryFlag'
 import { OsIcon } from './OsIcon'
 import { useI18n } from './i18n'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 import { matchesDeletionTarget, type NodeDeletionTarget, type useNodeDeletion } from './useNodeDeletion'
 
 const EXIT_CIDRS = ['0.0.0.0/0', '::/0']
@@ -48,6 +50,9 @@ export function NodesPage({
   deletions: ReturnType<typeof useNodeDeletion>
 }) {
   const { t } = useI18n()
+  // Скрытие и перенос в группу доступа не расширяют, но сервер может спросить
+  // пароль (например, тип «Авто» у ноды стал бы другим) - окно, а не ошибка.
+  const stepUp = useStepUp(onUnauthorized)
   const [nodes, setNodes] = useState<Node[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
@@ -362,10 +367,18 @@ export function NodesPage({
     hideBusy.current.add(n.id)
     setNodes((prev) => (prev ?? []).map((x) => (x.id === n.id ? { ...x, hidden } : x)))
     try {
-      await setNodeMeta(n.id, { hidden })
+      await stepUp.run(
+        {
+          title: t('Расширение доступа'),
+          hint: t('Изменение открывает ноде или через нее новый доступ в сети. Подтвердите паролем.'),
+          action: t('Сохранить'),
+        },
+        () => setNodeMeta(n.id, { hidden }),
+      )
       await load()
     } catch (err) {
       setNodes((prev) => (prev ?? []).map((x) => (x.id === n.id ? { ...x, hidden: n.hidden } : x)))
+      if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
         return
@@ -399,12 +412,19 @@ export function NodesPage({
     // оптимистично — чтобы карточка не «прыгала» на время запроса
     setNodes((prev) => (prev ?? []).map((x) => (x.id === id ? { ...x, group, subgroup } : x)))
     try {
-      await setNodeMeta(id, { group, subgroup })
+      await stepUp.run(
+        {
+          title: t('Расширение доступа'),
+          hint: t('Изменение открывает ноде или через нее новый доступ в сети. Подтвердите паролем.'),
+          action: t('Сохранить'),
+        },
+        () => setNodeMeta(id, { group, subgroup }),
+      )
     } catch (err) {
       setNodes((prev) => (prev ?? []).map((x) =>
         x.id === id ? { ...x, group: n.group, subgroup: n.subgroup } : x,
       ))
-      handleErr(err)
+      if (!(err instanceof StepUpCancelled)) handleErr(err)
     } finally {
       await load()
       moveBusy.current.delete(id)
@@ -506,6 +526,11 @@ export function NodesPage({
               </span>
             )}
             {n.admin && <span className="pill-admin">{t('админ')}</span>}
+            {n.reused && (
+              <span className="pill-warn" title={t('id раньше принадлежал другой машине: примите машину в карточке ноды')}>
+                {t('id занят')}
+              </span>
+            )}
             {n.hidden && (
               <span className="pill-muted" title={t('Нода скрыта: не в счётчиках и без алертов')}>
                 {t('скрыта')}
@@ -598,6 +623,15 @@ export function NodesPage({
 
 
       {error && <p className="form-error">{error}</p>}
+      {/* Несколько занятых id разом - обычно база headscale поднята заново:
+          одна плашка на всех, а не по карточке на каждую. */}
+      {(nodes ?? []).filter((n) => n.reused).length > 1 && (
+        <ReusedBanner
+          nodes={(nodes ?? []).filter((n) => n.reused)}
+          onAccepted={load}
+          onUnauthorized={onUnauthorized}
+        />
+      )}
       {missingNodeId && (
         <p className="form-error" role="alert">{t('Нода из ссылки не найдена (ID {id}).', { id: missingNodeId })}</p>
       )}
@@ -843,6 +877,7 @@ export function NodesPage({
           onUnauthorized={onUnauthorized}
         />
       )}
+      {stepUp.modal}
     </>
   )
 }

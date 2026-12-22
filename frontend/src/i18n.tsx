@@ -358,6 +358,25 @@ const EN: Record<string, string> = {
   'Нода скрыта: не в счётчиках и без алертов': 'The node is hidden: out of the counters and silent',
   'Скрыть: пока не нужна': 'Hide: not needed for now',
   'Вернуть в список': 'Bring back to the list',
+  // id ноды раньше принадлежал другой машине (AcceptMachine.tsx и окрестности)
+  'Принять машины: {names}?\n\nЭти id раньше принадлежали другим машинам. Все, что панель хранила для прежних машин, будет снято: правила доступа, описание, тип и флаг «админ», шлюз выхода и выход через него, направления, агент, имена внутри сети. Маршруты, которые панель одобряла прежним машинам, будут отозваны.\n\nОтменить это нельзя. Новые машины начнут без доступов - выдайте их заново.':
+    "Accept the machines: {names}?\n\nThese ids used to belong to other machines. Everything the panel kept for the previous machines will be removed: access rules, description, type and the admin flag, exit gateway and exit through it, directions, agent, names inside the network. Routes the panel approved for the previous machines will be revoked.\n\nThis cannot be undone. The new machines start without access - grant it again.",
+  'Эта нода получила id {id}, который раньше принадлежал другой машине. Пока машину не приняли, настройки прежней на нее не действуют, а изменить ее нельзя.':
+    "This node got id {id}, which used to belong to another machine. Until the machine is accepted, the previous machine's settings do not apply to it and it cannot be edited.",
+  '{count} нод получили id, которые раньше принадлежали другим машинам (например, база headscale поднята заново). Пока машины не приняты, настройки прежних на них не действуют, а изменить их нельзя.':
+    "{count} nodes got ids that used to belong to other machines (for example, the headscale database was rebuilt). Until the machines are accepted, the previous machines' settings do not apply to them and they cannot be edited.",
+  'Новая машина получила id {id}, который раньше принадлежал другой машине. Тип и агента для нее можно задать после принятия: настройки прежней машины будут сняты.':
+    "The new machine got id {id}, which used to belong to another machine. You can set its type and agent after accepting it: the previous machine's settings will be removed.",
+  'Принять машину': 'Accept machine',
+  'Принять все ({count})': 'Accept all ({count})',
+  'Принимаем…': 'Accepting…',
+  'id занят': 'id reused',
+  'id раньше принадлежал другой машине: примите машину в карточке ноды':
+    'The id used to belong to another machine: accept the machine in the node card',
+  'id занят другой машиной - примите ее в карточке ноды':
+    'id taken by another machine - accept it in the node card',
+  'Домен направления стал указывать на внутренний адрес: источники получат доступ в сеть ноды-выхода. Принять новый адрес?':
+    "The direction's domain now points to an internal address: the sources will get access to the exit node's network. Accept the new address?",
   'Скрытые': 'Hidden',
   'Сохранённый токен показывается хвостом. Оставьте как есть - останется прежний, очистите - канал выключится.':
     'A saved token is shown by its tail only. Leave it as is to keep it, clear it to turn the channel off.',

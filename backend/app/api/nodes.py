@@ -556,6 +556,8 @@ async def accept_nodes(body: AcceptNodesIn, user: CurrentUser, session: SessionD
                 try:
                     async with settings_store.atomic_update(session):
                         for key, value in before.items():
+                            if value == after[key]:
+                                continue  # принятие этот ключ не меняло
                             if await settings_store.get_raw(session, key) == after[key]:
                                 await settings_store.set_raw(session, key, value or "")
                     await apply_policy(session, client, settings)
