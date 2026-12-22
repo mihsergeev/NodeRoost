@@ -43,7 +43,8 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
   // код бэкенд отдает 400, так что 401 здесь значит только сессию. Отказы
   // сервера приходят по-русски, известные переводим: «Неверный текущий пароль»,
   // «Неверный код», «Код уже использован — дождитесь следующего»,
-  // «Слишком много неверных попыток — подождите немного.».
+  // «Слишком много неверных попыток — подождите немного.», «2FA уже включена»,
+  // «2FA уже включена — сначала отключите её», «2FA не включена».
   function fail(err: unknown, fallback = t('Ошибка')) {
     if (err instanceof ApiError && err.status === 401) onUnauthorized()
     else setError(err instanceof Error ? t(err.message) : fallback)

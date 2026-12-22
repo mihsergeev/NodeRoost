@@ -128,15 +128,18 @@ async def collect_once(
                 log.exception("Не удалось восстановить тег переподключённого шлюза %s", nid)
                 return False
 
+        # Ссылки на ноды, удаленные мимо панели, и на id, которые headscale
+        # отдал другой машине. До переноса отложенных настроек: prune
+        # запоминает, что за таким id числилось у прежней машины, и перенос
+        # на этот id ждет, пока это снимется, - иначе чистка сняла бы и
+        # перенесенное. До имен внутри сети и одобрения маршрутов ниже: иначе
+        # они достались бы новой ноде с тем же id.
+        if raw and await noderefs.prune(session, raw):
+            await policy_apply.apply_policy(session, client, settings)
         # Привязки вступают в силу только после установки тега нового шлюза.
         if await settings_store.claim_pending_meta(session, raw, prepare_gateway):
             await policy_apply.apply_policy(session, client, settings)
         if raw and await _drop_gone_gateways(session, raw):
-            await policy_apply.apply_policy(session, client, settings)
-        # Остальные ссылки на ноды, удаленные мимо панели, и на id, которые
-        # headscale отдал другой машине. До имен внутри сети и одобрения
-        # маршрутов ниже: иначе они достались бы новой ноде с тем же id.
-        if raw and await noderefs.prune(session, raw):
             await policy_apply.apply_policy(session, client, settings)
         meta = await settings_store.get_node_meta(session)
         # Список нод и настройки DNS читаем и публикуем под тем же замком,
