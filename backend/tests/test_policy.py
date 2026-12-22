@@ -165,6 +165,8 @@ async def test_auto_approve_revokes_only_what_the_panel_approved(monkeypatch, tm
     monkeypatch.setattr(settings_store, "get_routing", lambda s: _async(store["routing"]))
     monkeypatch.setattr(settings_store, "get_node_meta", lambda s: _async({}))
     monkeypatch.setattr(settings_store, "set_agent_all", lambda s, d: _async(None))
+    # отпечатков машин нет: занятых id тоже (noderefs)
+    monkeypatch.setattr(settings_store, "get_raw", lambda s, k: _async(None))
 
     node = {"id": "5", "availableRoutes": ["10.1.0.0/24", "10.9.9.0/24"],
             "approvedRoutes": ["10.1.0.0/24", "192.168.5.0/24"]}
