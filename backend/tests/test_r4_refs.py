@@ -17,6 +17,7 @@ from app import hs_client, noderefs, policy_apply, settings_store
 from app.config import Settings
 from app.hs_client import HeadscaleClient, HeadscaleError
 from app.models import AuditLog
+from tests.test_r4_auth import api  # noqa: F401 - фикстура API для тестов «Принять машину»
 
 BASE = "http://headscale:8080"
 V0 = "/api/headscale/v0"
