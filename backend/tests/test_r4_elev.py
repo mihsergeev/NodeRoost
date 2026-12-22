@@ -211,7 +211,7 @@ async def _state(client, control) -> str:
         ], sort_keys=True, default=str)
 
 
-DIRECTION = {"src_kind": "node", "src": ["6"], "dst": "10.0.0.0/8", "via": "7", "ports": "*"}
+DIRECTION = {"src_kind": "node", "src": ["6"], "dst": "10.0.0.0/8", "via": "5", "ports": "*"}
 WIDENING = {
     "direction": ("post", "/api/routing", DIRECTION),
     "role": ("post", "/api/nodes/7/tags", {"tags": ["web", "db"]}),
@@ -287,6 +287,7 @@ async def test_auto_kind_and_group_directions_count_as_widening(api, hs):
     «все устройства»."""
     h = await _login(api)
     async with api.factory() as s:
+        await settings_store.set_agent_all(s, {})  # с маршрутами устройством не сделать
         await settings_store.set_node_meta(s, "7", kind="device")
         await s.commit()
     _refused(await api.post("/api/nodes/7/meta", json={"kind": ""}, headers=h))
@@ -323,7 +324,7 @@ async def test_rights_of_another_machine_with_the_same_id_are_not_kept_silently(
 async def test_public_domain_moving_inside_needs_confirmation(api, hs, monkeypatch):
     """Кнопка «Проверить адреса» принимала смену публичного адреса на внутренний
     без пароля - направление открывало хосты в сети ноды-выхода."""
-    answers = {"moved.example": ["10.0.0.5"], "site.example": ["203.0.113.9"]}
+    answers = {"moved.example": ["10.0.0.5"], "site.example": ["9.9.9.9"]}
 
     async def resolve(dst):
         return answers[dst], ""
@@ -331,7 +332,7 @@ async def test_public_domain_moving_inside_needs_confirmation(api, hs, monkeypat
     monkeypatch.setattr(routing, "resolve_dst", resolve)
     async with api.factory() as s:
         await settings_store.set_routing(s, {
-            did: {"src_kind": "node", "src": ["6"], "dst": dst, "via": "7", "ips": ["203.0.113.1"]}
+            did: {"src_kind": "node", "src": ["6"], "dst": dst, "via": "7", "ips": ["1.1.1.1"]}
             for did, dst in (("a", "moved.example"), ("b", "site.example"))
         })
         await s.commit()
@@ -343,10 +344,10 @@ async def test_public_domain_moving_inside_needs_confirmation(api, hs, monkeypat
     h = await _login(api)
     _refused(await api.post("/api/routing/refresh", headers=h))
     # обычная смена адреса прошла, внутренний адрес не принят
-    assert await ips() == {"a": ["203.0.113.1"], "b": ["203.0.113.9"]}
+    assert await ips() == {"a": ["1.1.1.1"], "b": ["9.9.9.9"]}
     ok = await api.post("/api/routing/refresh", headers=await _elevated(api, h))
     assert ok.status_code == 200, ok.text
-    assert await ips() == {"a": ["10.0.0.5"], "b": ["203.0.113.9"]}
+    assert await ips() == {"a": ["10.0.0.5"], "b": ["9.9.9.9"]}
     # внутренний адрес уже подтвержден - дальше кнопка пароль не спрашивает
     assert (await api.post("/api/routing/refresh", headers=h)).status_code == 200
 
@@ -361,7 +362,9 @@ async def test_password_is_checked_outside_the_locks(api, hs, monkeypatch):
 
     h = await _login(api)
     monkeypatch.setattr(auth_api, "_verify_password", verify)
-    for name, (method, path, body) in WIDENING.items():
+    # шлюз - последним: пока он включен, exit в настройках агента снять нельзя
+    for name in sorted(WIDENING, key=lambda n: n == "gateway"):
+        method, path, body = WIDENING[name]
         reply = await getattr(api, method)(path, json={**body, **STEP_UP}, headers=h)
         assert reply.status_code == 200, (name, reply.text)
     assert held and set(held) == {(False, False)}

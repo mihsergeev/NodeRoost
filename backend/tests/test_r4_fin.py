@@ -185,6 +185,7 @@ async def _set_meta(session, node_id, **body):
     return await set_meta(node_id, NodeMetaIn(**body), None, USER, session)
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_refused_gateway_push_reverts_only_its_own_fields(session, monkeypatch):
     """Шлюз включен, теги навешены, итоговый пуш отвергнут: заметка, exit агента
     и теги возвращаются, а то, что агент записал, пока шёл пуш, остается."""
@@ -244,6 +245,7 @@ async def test_cancelled_meta_push_is_rolled_back(session, monkeypatch):
     assert hs.pushes == 2  # отмененный пуш и сверка с прежним состоянием
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_refused_exit_clients_push_restores_devices(session, monkeypatch):
     from app.api import nodes as api_nodes
     from app.api.nodes import set_exit_clients
@@ -269,6 +271,7 @@ async def test_refused_exit_clients_push_restores_devices(session, monkeypatch):
     assert (await settings_store.get_node_meta(session))["6"]["exit_via"] == ["5"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_tags_and_routes_call_headscale_outside_the_settings_lock(session, monkeypatch):
     from app.api import nodes as api_nodes
     from app.api.nodes import set_routes, set_tags

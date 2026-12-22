@@ -148,6 +148,7 @@ async def test_admin_revocation_rolls_back_after_headscale_loses_response(client
     assert not any(r["src"] == ["100.64.0.71"] for r in hs.policy["acls"])
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_a_marked_device_never_gets_routes_or_exit(client, monkeypatch):
     """Регрессия (воспроизведено на стенде): узлу с ручным типом «устройство»
     одобрялся маршрут в карточке и ставился exit заданием агенту - и другое
@@ -177,6 +178,7 @@ async def test_a_marked_device_never_gets_routes_or_exit(client, monkeypatch):
     assert demoted.status_code == 400, demoted.text
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_exit_client_revocation_rolls_back_then_clears_forced_agent(client, monkeypatch):
     hs, headers = await _policy_nodes(client, monkeypatch)
     gateway = await client.post("/api/nodes/70/meta", headers=headers, json={"exit_gateway": True})
@@ -206,6 +208,7 @@ async def test_exit_client_revocation_rolls_back_then_clears_forced_agent(client
         assert "use_exit" not in (await settings_store.get_agent_all(session))["71"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_no_exit_through_itself_and_no_forced_exit_on_a_gateway(client, monkeypatch):
     """Регрессия: API разрешал ноде принудительный выход через саму себя и шлюзу -
     через другой шлюз. Агент получал одновременно exit=true и use_exit, tailscale
@@ -229,6 +232,7 @@ async def test_no_exit_through_itself_and_no_forced_exit_on_a_gateway(client, mo
     assert again.status_code == 400, again.text
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_exit_node_and_forced_exit_exclude_each_other(client, monkeypatch):
     """Регрессия: сервер с принудительным выходом через шлюз можно было сделать
     exit-нодой в окне маршрутов (и наоборот). tailscale отказывал, агент падал
@@ -260,6 +264,7 @@ async def test_exit_node_and_forced_exit_exclude_each_other(client, monkeypatch)
     assert again.status_code == 400, again.text
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_gateway_takes_over_a_manual_exit_approval(client, monkeypatch):
     """Регрессия: exit, одобренный вручную до галки шлюза, после снятия галки
     оставался одобренным - коллектор отзывает только одобренное панелью."""
@@ -284,6 +289,7 @@ async def test_gateway_takes_over_a_manual_exit_approval(client, monkeypatch):
     assert not set(hs.nodes["73"]["approvedRoutes"]) & {"0.0.0.0/0", "::/0"}
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_roles_restore_previous_tags_and_policy_after_final_push_fails(client, monkeypatch):
     hs, headers = await _policy_nodes(client, monkeypatch)
     url = "/api/nodes/70/tags"
@@ -303,6 +309,7 @@ async def test_roles_restore_previous_tags_and_policy_after_final_push_fails(cli
     assert "tag:original" not in hs.policy["tagOwners"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_cannot_remove_last_server_role_from_gateway(client, monkeypatch):
     hs, headers = await _policy_nodes(client, monkeypatch)
     gateway = await client.post("/api/nodes/70/meta", headers=headers, json={"exit_gateway": True})
@@ -312,6 +319,7 @@ async def test_cannot_remove_last_server_role_from_gateway(client, monkeypatch):
     assert set(hs.nodes["70"]["tags"]) == {"tag:servers", "tag:xgw-70"}
 
 
+@pytest.mark.usefixtures("stepped_up")
 @pytest.mark.parametrize("alias", ["0x46", "0106"])
 async def test_node_id_alias_cannot_bypass_gateway_checks(client, monkeypatch, alias):
     hs, headers = await _policy_nodes(client, monkeypatch)
@@ -374,6 +382,7 @@ async def test_route_removal_rolls_back_after_lost_headscale_response(client, mo
         assert not (await settings_store.get_agent_all(session))["70"]["routes"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_collector_does_not_restore_manually_revoked_route(client, monkeypatch):
     from app import collector
     from app.config import get_settings
@@ -394,6 +403,7 @@ async def test_collector_does_not_restore_manually_revoked_route(client, monkeyp
     assert hs.nodes["70"]["approvedRoutes"] == [other, "10.12.0.0/24"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_route_kind_and_acl_roll_back_if_policy_push_is_interrupted(client, monkeypatch, cancel):
     from types import SimpleNamespace
@@ -450,6 +460,7 @@ async def test_route_kind_and_acl_roll_back_if_policy_push_is_interrupted(client
     assert "100.64.0.72:22" in hs.policy["acls"][0]["dst"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_single_exit_prefix_approves_both_families(client, monkeypatch):
     hs, headers = await _policy_nodes(client, monkeypatch)
     resp = await client.post(
@@ -501,6 +512,7 @@ async def test_reconnect_returns_prepared_script_after_headscale_delete_response
     assert observed_roles == ["tag:edge"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_direction_rechecks_gateway_kind_after_resolving_destination(client, monkeypatch):
     from app import routing
     from app.api import routing as api_routing
@@ -527,6 +539,7 @@ async def test_direction_rechecks_gateway_kind_after_resolving_destination(clien
         assert not await settings_store.get_routing(session)
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_direction_delete_retries_after_headscale_loses_acl_response(client, monkeypatch):
     from app.api import routing as api_routing
 
@@ -559,6 +572,7 @@ async def test_direction_delete_retries_after_headscale_loses_acl_response(clien
         assert did not in await settings_store.get_routing(session)
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_agent_config_update_keeps_concurrent_route_ownership(client, monkeypatch):
     import asyncio
 

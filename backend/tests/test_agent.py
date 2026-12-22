@@ -1,3 +1,5 @@
+import pytest
+
 from app import agent
 from tests.conftest import ADMIN_PASSWORD
 
@@ -83,6 +85,7 @@ def test_agent_does_not_start_tailscaled_behind_the_admin():
     assert "systemctl is-active --quiet tailscaled" in setup
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_agent_change_is_written_to_the_audit_log(client, monkeypatch):
     """Смена маршрутов ноды — изменение того, что она объявляет ВСЕЙ сети.
 
@@ -113,6 +116,7 @@ async def test_agent_change_is_written_to_the_audit_log(client, monkeypatch):
     assert entry["target"] == "7" and "10.9.0.0/24" in entry["detail"]
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_agent_update_cannot_disable_a_gateway_or_create_a_missing_node(client, monkeypatch):
     from app import settings_store
     from app.api import agent as api_agent

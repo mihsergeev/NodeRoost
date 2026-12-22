@@ -67,6 +67,7 @@ def _dst_entries(policy: dict) -> list[str]:
 # --- 1. роль не делает авто-устройство сервером ------------------------------
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_role_keeps_auto_device_a_device(client, monkeypatch):
     hs, headers = await _control(client, monkeypatch, [
         {"id": "301", "ipAddresses": ["100.64.3.1"], "tags": []},
@@ -88,6 +89,7 @@ async def test_role_keeps_auto_device_a_device(client, monkeypatch):
     assert not any(d.startswith("100.64.3.1:") for d in _dst_entries(hs.policy))
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_pinned_device_kind_rolls_back_with_tags(client, monkeypatch):
     hs, headers = await _control(client, monkeypatch, [
         {"id": "304", "ipAddresses": ["100.64.3.4"], "tags": []},
@@ -102,6 +104,7 @@ async def test_pinned_device_kind_rolls_back_with_tags(client, monkeypatch):
         assert "kind" not in ((await settings_store.get_node_meta(s)).get("304") or {})
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_explicit_server_kind_is_not_pinned(client, monkeypatch):
     hs, headers = await _control(client, monkeypatch, [
         {"id": "305", "ipAddresses": ["100.64.3.5"], "tags": []},

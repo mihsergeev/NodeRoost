@@ -596,6 +596,7 @@ async def test_unprepared_gateway_waits_for_the_next_cycle(session):
     assert await settings_store.claim_pending_meta(session, [node], ok) == 1
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_agent_config_checks_the_node_outside_the_settings_lock(client, monkeypatch):
     from app.api import agent as api_agent
     from app import settings_store
@@ -621,7 +622,8 @@ async def test_agent_config_checks_the_node_outside_the_settings_lock(client, mo
     assert resp.status_code == 200, resp.text
     assert (await client.post("/api/agent/7/reissue", headers=h)).status_code == 200
     # GET и перевыпуск проверяют ноду, только пока записи агента у нее нет
-    assert held == [False, False]
+    # PUT с новым маршрутом идет дважды: до подтверждения паролем и после
+    assert len(held) == 3 and not any(held)
 
 
 async def test_direction_push_runs_outside_the_settings_lock(session, monkeypatch):
