@@ -646,11 +646,12 @@ class HeadscaleClient:
         return await self._dual(v1, v0)
 
     async def _v0_apikey_id(self, prefix: str) -> str:
-        """В v0 ключ удаляется только по id; панель знает префикс (маску из
-        списка или голый)."""
+        """В v0 ключ удаляется только по id; панель знает маску префикса из
+        списка (как в /api/v1). Голый префикс не принимаем: по маске панель
+        узнает свой ключ (api/settings._is_panel_key), и голый ее обходил."""
         for k in await self._v0_list("/api-keys", "apiKeys"):
             raw = str(k.get("prefix", "") or "")
-            if prefix and prefix in (raw, _masked_api_prefix(raw)):
+            if raw and prefix == _masked_api_prefix(raw):
                 return str(k.get("id", ""))
         raise HeadscaleError("headscale 404: api key not found", status_code=404)
 

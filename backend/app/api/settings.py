@@ -73,9 +73,15 @@ async def update_branding(
 def _is_panel_key(prefix: str, panel_key: str) -> bool:
     """headscale маскирует префикс как «<реальный>***». Наш ключ — тот, что
     начинается с реального префикса (работает и для старого формата
-    «xxxxxxx.секрет», и для нового «hskey-api-xxxxx-секрет»)."""
-    real = prefix.rstrip("*")
-    return bool(panel_key and real and panel_key.startswith(real))
+    «xxxxxxx.секрет», и для нового «hskey-api-xxxxx-секрет»).
+
+    Голый префикс нового формата (12 символов без «hskey-api-») - тоже наш
+    ключ: так его хранит headscale, и запрос с голым префиксом раньше обходил
+    эту проверку и отзывал ключ, которым работает панель."""
+    real = prefix.strip().rstrip("*")
+    if not (panel_key and real):
+        return False
+    return panel_key.startswith(real) or panel_key.startswith(f"hskey-api-{real}-")
 
 
 def _key_prefix(full: str) -> str:
