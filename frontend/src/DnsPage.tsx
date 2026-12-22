@@ -86,10 +86,12 @@ export function DnsPage({ onUnauthorized }: Props) {
   }, [])
   useHeadscaleRestart(pending && !busy && !srvBusy, markApplied, onUnauthorized)
 
+  // Отказы сервера идут через t(): у известных текстов есть перевод, а
+  // отказы с подставленными именем и зоной переводит шаблон (EN_TEMPLATES).
   const handle = useCallback(
     (err: unknown) => {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
-      else setError(err instanceof Error ? err.message : t('Ошибка'))
+      else setError(err instanceof Error ? t(err.message) : t('Ошибка'))
     },
     [onUnauthorized, t],
   )
@@ -298,7 +300,7 @@ export function DnsPage({ onUnauthorized }: Props) {
       setSrvSaved(true)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
-      else setSrvErr(err instanceof Error ? err.message : t('Ошибка'))
+      else setSrvErr(err instanceof Error ? t(err.message) : t('Ошибка'))
     } finally {
       setSrvBusy(false)
     }
