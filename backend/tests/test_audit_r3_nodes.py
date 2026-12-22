@@ -181,6 +181,7 @@ async def test_empty_network_without_node_refs_still_builds(session):
 # --- 4. переименование не занимает имя DNS-записи панели ---------------------
 
 
+@pytest.mark.usefixtures("stepped_up")
 async def test_rename_refuses_name_of_panel_dns_record(client, monkeypatch, tmp_path):
     from app.api import nodes as api_nodes
     from app.config import get_settings

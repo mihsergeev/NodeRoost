@@ -314,6 +314,12 @@ const EN: Record<string, string> = {
   'Показать команду установки': 'Show the install command',
   'Показать команду': 'Show the command',
   'Настройки DNS': 'DNS settings',
+  'Изменение ноды': 'Node change',
+  'Имя ноды в сети и отключение ее алертов меняются только с паролем.':
+    "A node's network name and muting its alerts can be changed only with the password.",
+  'Скрыть ноду': 'Hide the node',
+  'О скрытой ноде не приходят алерты. Подтвердите паролем.':
+    'A hidden node sends no alerts. Confirm with your password.',
   'Эти настройки решают, кто отвечает на DNS-запросы нод. Подтвердите паролем.':
     "These settings decide who answers the nodes' DNS queries. Confirm with your password.",
   'Имя меняет, куда ноды попадают по этому адресу. Подтвердите паролем.':

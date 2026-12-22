@@ -89,7 +89,11 @@ async def _put_alerts(
         if body.webhook and body.webhook == mask_secret(cur["webhook"])
         else body.webhook
     )
-    if not confirmed and _changes(cur, token, webhook, body):
+    if not _changes(cur, token, webhook, body):
+        # Не пишем вовсе: запись без пароля могла бы вернуть прежние настройки
+        # поверх тех, что сохранили в этот же момент из другой вкладки.
+        return _out(cur)
+    if not confirmed:
         raise StepUpNeeded
     # адреса, по которым панель пойдёт САМА, — проверяем до сохранения (см. urlguard)
     for field, value in (("Вебхук", webhook), ("Адрес Bot API", body.telegram_api)):

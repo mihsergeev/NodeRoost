@@ -94,7 +94,7 @@ async def summary(_: CurrentUser, session: SessionDep) -> SummaryOut:
     dns = cfg.get("dns") or {}
     ns = dns.get("nameservers") or {}
     global_ns = ns.get("global") if isinstance(ns, dict) else ns if isinstance(ns, list) else []
-    out.magic_dns = bool(dns.get("magic_dns", False))
+    out.magic_dns = bool(dns.get("magic_dns", True))  # умолчание headscale
     out.base_domain = str(dns.get("base_domain", "") or "")
     out.nameservers = [str(x) for x in (global_ns or [])]
     out.derp_embedded = bool(((cfg.get("derp") or {}).get("server") or {}).get("enabled", False))

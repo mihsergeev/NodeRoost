@@ -52,8 +52,8 @@ export function NodesPage({
   deletions: ReturnType<typeof useNodeDeletion>
 }) {
   const { t } = useI18n()
-  // Скрытие и перенос в группу доступа не расширяют, но сервер может спросить
-  // пароль (например, тип «Авто» у ноды стал бы другим) - окно, а не ошибка.
+  // Скрытие отключает алерты о ноде, на него нужен пароль. Перенос в группу
+  // доступа не меняет, но если сервер спросит - откроется окно, а не ошибка.
   const stepUp = useStepUp(onUnauthorized)
   const [nodes, setNodes] = useState<Node[] | null>(null)
   const [gone, setGone] = useState<GoneNode[]>([])
@@ -375,9 +375,9 @@ export function NodesPage({
     try {
       await stepUp.run(
         {
-          title: t('Расширение доступа'),
-          hint: t('Изменение открывает ноде или через нее новый доступ в сети. Подтвердите паролем.'),
-          action: t('Сохранить'),
+          title: t('Скрыть ноду'),
+          hint: t('О скрытой ноде не приходят алерты. Подтвердите паролем.'),
+          action: t('Подтвердить'),
         },
         () => setNodeMeta(n.id, { hidden }),
       )

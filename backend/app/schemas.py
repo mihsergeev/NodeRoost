@@ -273,7 +273,7 @@ def validate_ports(v: str) -> str:
     return v
 
 
-class NodeRenameIn(RequestModel):
+class NodeRenameIn(StepUpFields):
     name: str = Field(min_length=1, max_length=63)
 
     _norm_name = field_validator("name")(normalize_node_name)

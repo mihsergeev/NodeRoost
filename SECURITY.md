@@ -26,9 +26,10 @@ reconnecting a node, a new or changed access rule, a routing direction, a new ro
 a node, the admin flag, turning a device into a server, an exit gateway, its clients
 and a forced exit, and a new route or exit node. The same goes for what could redirect
 or blind the network without touching access: DNS settings, a new or moved name inside
-the network, reissuing the CA root or turning on its installation on the nodes, any
-change to the alerts, and the agent commands, which carry a node's token. Removing
-access and neutral edits (description, group, name) are not asked about. One confirmation lasts 5 minutes and
+the network, a new name of a node, reissuing the CA root or turning on its installation
+on the nodes, any change to the alert settings, muting or hiding a node, and the agent
+commands, which carry a node's token. Removing access and neutral edits (description,
+group) are not asked about. One confirmation lasts 5 minutes and
 covers all of these; it belongs to the session it was given in, lives only in the
 memory of that browser tab, and ends with a logout or a change of the password or 2FA.
 Downloading a backup, creating an API key and changing the password or 2FA ask every
@@ -39,7 +40,7 @@ This protects against a stolen or leaked session token. It does not protect agai
 code running inside the panel's page (XSS, a malicious browser extension) or a
 hijacked browser: those can use a confirmation you have just given, or read the
 password as you type it. Nor does it cover everything a session can do: it can still
-remove access and names, delete nodes and change the address range, the Tailscale
+remove access and names, delete nodes, turn a server into a device and change the address range, the Tailscale
 version for new nodes and the backup schedule.
 
 **The agent installs nothing the panel could have written.** The agent applies a

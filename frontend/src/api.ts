@@ -341,7 +341,7 @@ export function forgetGoneNodes(ids: string[]): Promise<{ forgotten: string[] }>
 }
 
 export function renameNode(id: string, name: string): Promise<Node> {
-  return api<Node>(`/api/nodes/${id}/rename`, {
+  return elevated<Node>(`/api/nodes/${id}/rename`, {
     method: 'POST',
     body: JSON.stringify({ name }),
   })

@@ -200,18 +200,8 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       // Окно сохраняется несколькими запросами. Если хоть один расширяет доступ,
       // пароль спрашиваем до первого: отмена оставляет ноду нетронутой целиком.
       // Последнее слово за сервером - непредвиденный отказ спросит пароль в run.
-      const texts = patch.admin
-        ? {
-            title: t('Админ-устройство'),
-            hint: t('Флаг открывает устройству все серверы сети на всех портах. Подтвердите паролем.'),
-            action: t('Сохранить'),
-          }
-        : {
-            title: t('Расширение доступа'),
-            hint: t('Изменение открывает ноде или через нее новый доступ в сети. Подтвердите паролем.'),
-            action: t('Сохранить'),
-          }
-      if (
+      const newName = name.trim().toLowerCase()
+      const widens =
         patch.admin ||
         patch.kind === 'server' ||
         patch.exit_gateway ||
@@ -219,17 +209,34 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
         patch.exit_via?.some((id) => !before.exit_via.includes(id)) ||
         (effGateway && [...exitClients].some((id) => !oldClients.includes(id))) ||
         newTags.some((tag) => !before.forced_tags.includes(tag.toLowerCase()))
-      ) {
-        await stepUp.ensure(texts)
-      }
+      // имя в MagicDNS и отключение алертов доступа не дают, но тоже с паролем
+      const renames = !!newName && newName !== before.name.toLowerCase()
+      const quiet = !widens && (renames || patch.muted || patch.hidden)
+      const texts = patch.admin
+        ? {
+            title: t('Админ-устройство'),
+            hint: t('Флаг открывает устройству все серверы сети на всех портах. Подтвердите паролем.'),
+            action: t('Сохранить'),
+          }
+        : quiet
+          ? {
+              title: t('Изменение ноды'),
+              hint: t('Имя ноды в сети и отключение ее алертов меняются только с паролем.'),
+              action: t('Сохранить'),
+            }
+          : {
+              title: t('Расширение доступа'),
+              hint: t('Изменение открывает ноде или через нее новый доступ в сети. Подтвердите паролем.'),
+              action: t('Сохранить'),
+            }
+      if (widens || quiet) await stepUp.ensure(texts)
       if (Object.keys(patch).length > 0) {
         await stepUp.run(texts, () => setNodeMeta(node.id, patch))
         applied.current = { ...before, ...patch }
         changed = true
       }
-      const newName = name.trim().toLowerCase()
       if (newName && newName !== applied.current.name.toLowerCase()) {
-        const renamed = await renameNode(node.id, newName)
+        const renamed = await stepUp.run(texts, () => renameNode(node.id, newName))
         applied.current = { ...applied.current, name: renamed.name }
         changed = true
       }

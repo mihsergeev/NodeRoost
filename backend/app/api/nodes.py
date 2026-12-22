@@ -460,10 +460,13 @@ async def _set_meta(
 
         # Все, что открывает ноде новый доступ (или открывает доступ к ней),
         # одним токеном сессии не выдается - как правило в «Доступах». Снятие
-        # прав, описание, группа, «не слать алерты» подтверждения не требуют.
+        # прав, описание и группа подтверждения не требуют. «Не слать алерты» и
+        # «скрыть» требуют: ими отключаются алерты о ноде, как и в их настройках.
         if not confirmed and (
+            (body.muted and not stored.get("muted"))
+            or (body.hidden and not stored.get("hidden"))
             # «админ» открывает все серверы на всех портах
-            (body.admin and not stored.get("admin"))
+            or (body.admin and not stored.get("admin"))
             # шлюз принимает интернет-трафик других нод
             or (gateway and not stored.get("exit_gateway"))
             # новый разрешенный выход и увод всего трафика ноды на другой шлюз
@@ -534,10 +537,10 @@ async def _set_meta(
 # Что снимают принятие машины и чистка пропавших: все, что панель держит по id
 # ноды. Заметки и блок агентов откатываются отдельно и по полям (revert_tracked):
 # за время пуша опросы нод переписывают блок агентов, и сравнение целиком откат
-# бы пропустило.
+# бы пропустило. Так же и отметки о нодах (restore_marks): их обновляет коллектор.
 _NODE_REF_KEYS = (
     settings_store.ACL_RULES_KEY, settings_store.ROUTING_KEY, settings_store.DNS_RECORDS_KEY,
-    settings_store.PENDING_META_KEY, noderefs.IDENT_KEY,
+    settings_store.PENDING_META_KEY,
 )
 
 
@@ -548,6 +551,7 @@ async def _drop_node_refs(session, client, settings, drop, ids: list[str]) -> li
     async with write_lock():
         nodes = await hs_call(client.get_nodes())
         before = {k: await settings_store.get_raw(session, k) for k in _NODE_REF_KEYS}
+        marks = await settings_store.get_raw(session, noderefs.IDENT_KEY)
         done, tracked = await drop(session, nodes, ids)
         if not done:
             return []
@@ -565,6 +569,7 @@ async def _drop_node_refs(session, client, settings, drop, ids: list[str]) -> li
                                 continue  # этот ключ не меняли
                             if await settings_store.get_raw(session, key) == after[key]:
                                 await settings_store.set_raw(session, key, value or "")
+                        await noderefs.restore_marks(session, marks, done)
                     await settings_store.revert_tracked(session, tracked)
                     await apply_policy(session, client, settings)
                 except Exception:
@@ -855,6 +860,17 @@ async def rename_node(
     user: CurrentUser,
     session: SessionDep,
 ) -> NodeOut:
+    """Имя ноды - это и ее имя в MagicDNS, поэтому новое требует пароля: иначе
+    угнанной сессией имя сервера отдали бы другой машине."""
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _rename_node(node_id, body, user, session, confirmed),
+    )
+
+
+async def _rename_node(
+    node_id: str, body: NodeRenameIn, user: CurrentUser, session: SessionDep, confirmed: bool
+) -> NodeOut:
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
@@ -865,8 +881,10 @@ async def rename_node(
     # Под замком политики: его же держит сохранение DNS-записей, и проверка
     # «имя свободно» не разъедется с записью, сохранённой в тот же момент.
     async with write_lock():
+        same = False
         for n in await hs_call(client.get_nodes()):
             if str(n.get("id", "")) == str(node_id):
+                same = str(n.get("givenName") or "").lower() == body.name
                 continue
             if str(n.get("givenName") or "").lower() == body.name:
                 raise HTTPException(
@@ -892,6 +910,8 @@ async def rename_node(
                     f"{fqdn} уже занято DNS-записью панели. Выберите другое имя "
                     "или сначала уберите эту запись.",
                 )
+        if not confirmed and not same:
+            raise StepUpNeeded
         node = await hs_call(client.rename_node(node_id, body.name))
     await audit.record(session, user.username, "node_rename", node_id, body.name)
     meta = await settings_store.get_node_meta(session)

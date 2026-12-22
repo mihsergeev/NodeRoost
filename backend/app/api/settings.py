@@ -350,12 +350,22 @@ async def update_dns(
     )
 
 
-def _dns_settings_differ(cfg: dict, body: DnsUpdateIn) -> bool:
+def _dns_flags(cfg: dict) -> tuple[bool, bool]:
+    """(MagicDNS, подмена резолвера) - как их видит headscale: без ключа в
+    config.yaml оба включены, а подмена без своих серверов не действует."""
     dns = cfg.get("dns") or {}
-    base, upstreams, _ = _dns_routes_in(cfg)
-    override = bool(upstreams) and bool(dns.get("override_local_dns", True))
+    _, upstreams, _ = _dns_routes_in(cfg)
     return (
-        body.magic_dns != bool(dns.get("magic_dns", False))
+        bool(cfg) and bool(dns.get("magic_dns", True)),
+        bool(upstreams) and bool(dns.get("override_local_dns", True)),
+    )
+
+
+def _dns_settings_differ(cfg: dict, body: DnsUpdateIn) -> bool:
+    magic, override = _dns_flags(cfg)
+    base, upstreams, _ = _dns_routes_in(cfg)
+    return (
+        body.magic_dns != magic
         or body.base_domain != base.strip().lower()
         or body.nameservers != [str(x) for x in upstreams]
         or (bool(body.nameservers) and body.override_local_dns) != override
@@ -626,15 +636,20 @@ async def update_dns_records(
 
 
 def _names_widen(new: list[dict], old: list[dict]) -> bool:
-    """Появляется ли действующее имя, цель или сертификат, которых не было."""
+    """Появляется ли действующее имя, цель или сертификат, которых не было.
+
+    Сертификат считаем и у выключенного имени: нода получает его независимо от
+    того, раздается ли имя (certs.wanted_for_node)."""
     def target(r: dict) -> tuple[str, str, str]:
         return str(r.get("name") or ""), str(r.get("node_id") or ""), str(r.get("ip") or "")
 
     # значения по умолчанию - как в dnsrecords для записей старых версий
-    had = {target(r): bool(r.get("cert", False)) for r in old if r.get("enabled", True)}
+    names = {target(r) for r in old if r.get("enabled", True)}
+    certified = {target(r)[:2] for r in old if r.get("cert")}
     return any(
-        target(r) not in had or (r["cert"] and not had[target(r)])
-        for r in new if r["enabled"]
+        (r["enabled"] and target(r) not in names)
+        or (r["cert"] and target(r)[:2] not in certified)
+        for r in new
     )
 
 
@@ -934,17 +949,18 @@ async def hs_info(_: CurrentUser) -> HsInfoOut:
     cfg = _read_hs_config(settings.headscale_config_path)
     dns = cfg.get("dns") or {}
     base, global_ns, split = _dns_routes_in(cfg)
+    magic, override = _dns_flags(cfg)
     derp = cfg.get("derp") or {}
     derp_server = derp.get("server") or {}
     pref = cfg.get("prefixes") or {}
     return HsInfoOut(
         server_url=str(cfg.get("server_url", "") or ""),
         dns=DnsInfo(
-            magic_dns=bool(dns.get("magic_dns", False)),
+            magic_dns=magic,
             base_domain=base,
             nameservers=[str(x) for x in global_ns],
             search_domains=[str(x) for x in (dns.get("search_domains") or [])],
-            override_local_dns=bool(dns.get("override_local_dns", False)),
+            override_local_dns=override,
             split_repair_required=any(
                 dnsrecords.is_recursive_split_route(upstreams) for upstreams in split.values()
             ),

@@ -217,6 +217,8 @@ WIDENING = {
     "role": ("post", "/api/nodes/7/tags", {"tags": ["web", "db"]}),
     "device to server": ("post", "/api/nodes/6/meta", {"kind": "server"}),
     "admin": ("post", "/api/nodes/6/meta", {"admin": True}),
+    "mute": ("post", "/api/nodes/7/meta", {"muted": True}),
+    "hide": ("post", "/api/nodes/7/meta", {"hidden": True}),
     "gateway": ("post", "/api/nodes/7/meta", {"exit_gateway": True}),
     "exit via": ("post", "/api/nodes/6/meta", {"exit_via": ["5"]}),
     "forced exit": ("post", "/api/nodes/6/meta", {"force_exit": "5"}),
@@ -262,7 +264,7 @@ async def test_narrowing_and_neutral_edits_need_no_password(api, hs):
         (did,) = await settings_store.get_routing(s)
     for method, path, body in (
         ("post", "/api/nodes/6/meta", {
-            "description": "note", "group": "org", "muted": True, "hidden": True,
+            "description": "note", "group": "org", "muted": False, "hidden": False,
             # поля как есть: повтор уже выданного - не выдача
             "exit_via": ["5"], "force_exit": "5",
         }),

@@ -72,7 +72,9 @@ async def test_only_a_new_or_moved_name_needs_the_password(api, dns_env):  # noq
     for records in (
         (nas, git, off, _name("new.lan")),
         ({**nas, "ip": "192.0.2.99"}, git, off),
-        ({**nas, "cert": True}, git, off),
+        # сертификат нода получает и у выключенного имени
+        ({**nas, "ip": "", "node_id": "7", "enabled": False, "cert": True}, git, off),
+        (nas, git, off, _name("new.lan", ip="", node_id="7", enabled=False, cert=True)),
         (nas, git, {**off, "enabled": True}),
     ):
         _refused(await put(h, *records))
@@ -85,6 +87,32 @@ async def test_only_a_new_or_moved_name_needs_the_password(api, dns_env):  # noq
     ):
         reply = await put(h, *records)
         assert reply.status_code == 200, reply.text
+
+
+async def test_certificate_already_issued_is_kept_without_the_password(api, dns_env):  # noqa: F811
+    h = await _login(api)
+    web = _name("web.lan", ip="", node_id="7", cert=True)
+
+    async def put(headers, *records):
+        return await api.put(NAMES, json={"records": list(records)}, headers=headers)
+
+    assert (await put(await _elevated(api, h), web)).status_code == 200
+    for record in (web, {**web, "enabled": False}, {**web, "enabled": False, "cert": False}):
+        reply = await put(h, record)
+        assert reply.status_code == 200, reply.text
+    _refused(await put(h, {**web, "enabled": False}))
+
+
+def test_missing_dns_flags_mean_what_headscale_reads():
+    from app.api.settings import _dns_flags
+
+    assert _dns_flags({}) == (False, False)  # конфиг не прочитан
+    assert _dns_flags({"dns": {"base_domain": "mesh.internal"}}) == (True, False)
+    servers = {"nameservers": {"global": ["192.0.2.53"]}}
+    assert _dns_flags({"dns": servers}) == (True, True)
+    assert _dns_flags({"dns": {**servers, "magic_dns": False, "override_local_dns": False}}) == (
+        False, False,
+    )
 
 
 async def test_ca_root_needs_the_password_unless_trust_is_removed(api):  # noqa: F811
@@ -129,6 +157,26 @@ async def test_alerts_cannot_be_silenced_or_moved_without_the_password(api):  # 
 
         kept = await settings_store.get_alert_config(s, get_settings())
     assert kept["telegram_token"] == cfg["telegram_token"]
+
+
+async def test_a_node_name_is_moved_only_with_the_password(api, net):  # noqa: F811
+    h = await _login(api)
+    renamed = []
+
+    async def rename(nid, name):
+        renamed.append((nid, name))
+        net.nodes[nid] = {**net.nodes[nid], "givenName": name}
+        return net.nodes[nid]
+
+    net.rename_node = rename
+    now = net.nodes["801"]["givenName"]
+    _refused(await api.post("/api/nodes/801/rename", json={"name": "db"}, headers=h))
+    assert renamed == []
+    same = await api.post("/api/nodes/801/rename", json={"name": now}, headers=h)
+    assert same.status_code == 200, same.text
+    ok = await api.post("/api/nodes/801/rename", json={"name": "db", **STEP_UP}, headers=h)
+    assert ok.status_code == 200, ok.text
+    assert renamed[-1] == ("801", "db")
 
 
 # --- токен агента ---------------------------------------------------------------
@@ -247,7 +295,15 @@ async def test_refused_policy_returns_the_removed_settings(api, net, monkeypatch
     from app.api import nodes as api_nodes
     from app.hs_client import HeadscaleError
 
+    # Пока headscale думает, коллектор обновляет отметки другой ноды: откат
+    # обязан вернуть удержание снятых и не стереть чужую правку.
     async def refuse(*_):
+        async with api.factory() as s:
+            ident = await noderefs.load(s)
+            assert not ident["held"]
+            ident["gone"]["777"] = {"since": "2026-12-22T11:00:00+00:00", "seen": True}
+            await settings_store.set_raw(s, noderefs.IDENT_KEY, json.dumps(ident))
+            await s.commit()
         raise HeadscaleError("отказ", status_code=502)
 
     h = await _login(api)
@@ -256,6 +312,11 @@ async def test_refused_policy_returns_the_removed_settings(api, net, monkeypatch
     monkeypatch.setattr(api_nodes, "require_policy", refuse)
     reply = await api.post("/api/nodes/gone/forget", json={"ids": list(LOST)}, headers=h)
     assert reply.status_code >= 400
+    async with api.factory() as s:
+        ident = await noderefs.load(s)
+        assert ident["gone"].pop("777")
+        await settings_store.set_raw(s, noderefs.IDENT_KEY, json.dumps(ident))
+        await s.commit()
     assert await _dump(api) == before
 
 

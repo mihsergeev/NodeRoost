@@ -497,6 +497,21 @@ async def accept(
     return taken, tracked
 
 
+async def restore_marks(session: AsyncSession, before: str | None, ids: list[str]) -> None:
+    """Вернуть отметки за `ids`, какими они были в `before` (значение IDENT_KEY до
+    accept или forget_gone), после отказа headscale. Только за ними: пока headscale
+    отвечал, коллектор мог обновить остальное, а вернуть целиком - стереть это."""
+    old, state = _load(before), await load(session)
+    for nid in ids:
+        for part in ("fp", "gone", "reused"):
+            if nid in old[part]:
+                state[part][nid] = old[part][nid]
+            else:
+                state[part].pop(nid, None)
+    state["held"] = sorted((set(state["held"]) - set(ids)) | (set(old["held"]) & set(ids)))
+    await settings_store.set_raw(session, IDENT_KEY, json.dumps(state, sort_keys=True))
+
+
 async def gone_list(session: AsyncSession, nodes: list[dict]) -> list[dict]:
     """Исчезнувшие ноды, настройки которых панель держит и сама не снимет:
     пропали разом (held) или ждут, пока примут машины на чужих id (см. prune)."""

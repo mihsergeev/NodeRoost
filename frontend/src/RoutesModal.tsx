@@ -238,7 +238,10 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
     setSetupBusy(true)
     setError(null)
     try {
-      setSetup(await stepUp.run(agentSetupTexts(t), () => getAgentSetup(node.id)))
+      const fresh = await stepUp.run(agentSetupTexts(t), () => getAgentSetup(node.id))
+      loadSeq.current += 1
+      setAgentCfg(fresh)
+      setSetup(fresh)
     } catch (err) {
       handle(err)
     } finally {
@@ -248,7 +251,9 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
 
   // Команда с токеном или кнопка, которая ее покажет.
   function command(kind: 'setup' | 'remove', button: string) {
-    const text = kind === 'setup' ? setup?.setup_oneline : setup?.remove_oneline
+    // Токен перевыпустили в другой вкладке - прежняя команда уже не сработает.
+    const current = setup && setup.token_at === agent?.token_at ? setup : null
+    const text = kind === 'setup' ? current?.setup_oneline : current?.remove_oneline
     return text ? (
       <>
         <pre className="enroll-script cmd-oneline">{text}</pre>
