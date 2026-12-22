@@ -5,6 +5,30 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.32.0] - 2026-12-22
+
+### Security
+
+- Actions that widen access now need the current password, and the 2FA code when 2FA is on: adding or reconnecting a node, a new or changed access rule, the admin flag, a new role, turning a device into a server, exit gateways with their clients and forced exit, routing directions, newly approved routes and exit nodes. A stolen session token alone no longer lets anyone bring a machine into the network or widen access. Removing access does not ask.
+- One confirmation lasts five minutes in the tab that made it. It is kept in memory only, is tied to that session and ends with sign-out and with a password or 2FA change. Backups, API keys, password and 2FA changes still ask every time.
+- Turning 2FA on or off ends every other session of the account.
+- "Check addresses" accepts a routing domain that moved from a public to an internal address only after the password.
+- If headscale gives a node id to another machine (its database was recreated or restored from an old copy), that machine no longer gets the rules, admin flag, gateway and directions of the previous one.
+- In-network names and the MagicDNS base domain can no longer take over a public suffix such as `co.uk` or a reverse zone. Names saved earlier stay in the list without a DNS route, and the DNS page points them out.
+- Agent 17: with a forced exit node, a node keeps answering on its public IPv6 address. Before, only IPv4 replies stayed out of the tunnel. Update the agents from the node card.
+
+### Fixed
+
+- Rules, notes, directions, agent settings and names of a node deleted directly in headscale are removed after five minutes, with an audit entry. If most of the network disappears at once, nothing is removed and the audit log says so.
+- Rules for a node, "all servers", admin access and exit through allowed gateways also cover the node's IPv6 address inside the network. Before, on installations with an IPv6 prefix, they worked over IPv4 only.
+- A slow headscale no longer stalls agent polls and other edits: the panel saves the change first and pushes it afterwards. If headscale refuses, does not answer or the request is cancelled, the panel puts the change back.
+
+### Changed
+
+- The panel supports the new headscale API v0 next to `/api/v1`, which headscale 0.33 removes. It switches by itself when `/api/v1` is gone; `NODEROOST_HEADSCALE_API` (`auto`, `v1`, `v0`) overrides this.
+- API: the requests above answer `400 stepup_required` when they widen access. Send `password` and `otp` in the body, or get a token from `POST /api/auth/step-up` and send it in `X-Noderoost-Elevation`.
+- API: `POST /api/auth/2fa/enable` and `/disable` return a new `access_token`; the one used for the request stops working.
+
 ## [0.31.0] - 2026-12-22
 
 ### Changed

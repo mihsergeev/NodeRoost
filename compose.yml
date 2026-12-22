@@ -96,6 +96,7 @@ services:
       # интеграция с headscale по внутренней сети
       NODEROOST_HEADSCALE_URL: http://headscale:8080
       NODEROOST_HEADSCALE_API_KEY: ${NODEROOST_HEADSCALE_API_KEY:-}
+      NODEROOST_HEADSCALE_API: ${NODEROOST_HEADSCALE_API:-auto}
       NODEROOST_HEADSCALE_SERVER_URL: https://${NODEROOST_HS_DOMAIN}
     volumes:
       - ./data:/data

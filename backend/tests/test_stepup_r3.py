@@ -4,12 +4,15 @@
 использованный код - не попытка угадать."""
 
 import base64
+import time
+from types import SimpleNamespace
 
 import pytest
 
 from app import alerts, ratelimit, totp
 from app.config import get_settings
 
+from tests import test_step_up
 from tests.conftest import ADMIN_PASSWORD
 from tests.test_step_up import NAME, _code, _headers
 
@@ -18,8 +21,6 @@ SECRET = base64.b32encode(b"1234567890" * 2).decode()
 
 
 def test_totp_accepts_a_code_typed_in_groups():
-    import time
-
     now = time.time()
     code = totp._hotp(SECRET, int(now // 30))
     spaced = f"{code[:3]} {code[3:]}"
@@ -66,6 +67,11 @@ async def test_stepup_password_is_limited_per_account_too(client, monkeypatch, _
 
 
 async def test_a_just_used_code_is_not_a_failed_guess(client, tmp_path, monkeypatch, _clean_limits):
+    # Время стоит: на границе 30-секундного окна код прошлого шага из «уже
+    # использован» становился просто неверным, и тест изредка падал.
+    clock = SimpleNamespace(time=lambda now=time.time(): now)
+    monkeypatch.setattr(totp, "time", clock)
+    monkeypatch.setattr(test_step_up, "time", clock)
     monkeypatch.setenv("NODEROOST_DATA_DIR", str(tmp_path))
     get_settings.cache_clear()
     (tmp_path / "backups").mkdir()
