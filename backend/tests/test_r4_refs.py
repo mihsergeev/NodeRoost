@@ -107,3 +107,28 @@ async def test_v0_client_finds_keys_only_by_mask(monkeypatch, _fresh_detection):
     assert deleted == []
     await client.expire_apikey("hskey-api-0123456789ab-***")
     assert deleted == [f"{V0}/api-keys/4"]
+
+
+# --- обратные зоны в split DNS ---------------------------------------------------
+
+
+def test_reverse_zone_with_resolver_is_an_ordinary_corporate_split():
+    from app import dnsrecords
+    from app.api.settings import _wide_zones
+
+    split = {
+        "10.in-addr.arpa": ["10.0.0.53"],
+        "8.b.d.0.1.0.0.2.ip6.arpa": ["2001:db8::53"],
+        "168.192.in-addr.arpa": [],  # без резолвера MagicDNS отвечает сам
+        "16.172.in-addr.arpa": ["100.100.100.100"],  # петля, а не резолвер
+        "in-addr.arpa": ["10.0.0.53"],
+        "ip6.arpa": ["2001:db8::53"],
+        "arpa": ["10.0.0.53"],
+    }
+    assert _wide_zones("ts.example.com", split) == [
+        "168.192.in-addr.arpa", "16.172.in-addr.arpa", "in-addr.arpa", "ip6.arpa", "arpa",
+    ]
+    assert dnsrecords.wide_zone("10.in-addr.arpa", "", ["10.0.0.53"]) == ""
+    assert dnsrecords.wide_zone("10.in-addr.arpa", "", ["", " "])
+    # имя внутри сети по-прежнему не может забрать обратную зону
+    assert dnsrecords.wide_zone("10.in-addr.arpa")

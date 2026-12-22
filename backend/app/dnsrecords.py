@@ -168,7 +168,7 @@ _GENERIC_SLD = frozenset({
 _REVERSE_ZONES = ("in-addr.arpa", "ip6.arpa")
 
 
-def wide_zone(zone: str, base_domain: str = "") -> str:
+def wide_zone(zone: str, base_domain: str = "", resolvers: list[str] | None = None) -> str:
     """Почему split DNS-маршрут на эту зону перехватывает лишнее. Пусто - можно.
 
     Маршрут уводит в MagicDNS ВСЕ имена зоны на каждой ноде, которая берет DNS
@@ -180,6 +180,12 @@ def wide_zone(zone: str, base_domain: str = "") -> str:
 
     Частная зона из одного слова («lan», «mesh») сюда не входит: изолированные
     зоны - штатный режим имен внутри сети (см. routes_for_split).
+
+    resolvers - резолверы маршрута из dns.nameservers.split. Обратная зона своей
+    сети с резолвером («10.in-addr.arpa -> 10.0.0.53») - штатный корпоративный
+    split: имена адресов этой сети уходят к ее DNS, остальные - как обычно.
+    Широкими остаются сами in-addr.arpa, ip6.arpa и arpa, а также обратная зона
+    без резолвера: на нее MagicDNS отвечает сам и ломает разрешение адресов.
     """
     from app import ca  # локально: ca тянет список TLD с диска
 
@@ -187,7 +193,11 @@ def wide_zone(zone: str, base_domain: str = "") -> str:
     if not name:
         return "корень DNS: все имена"
     labels = name.split(".")
-    if name == "arpa" or any(name == z or name.endswith("." + z) for z in _REVERSE_ZONES):
+    if name == "arpa" or name in _REVERSE_ZONES:
+        return "обратная зона адресов (in-addr.arpa, ip6.arpa)"
+    if any(name.endswith("." + z) for z in _REVERSE_ZONES):
+        if any(str(r).strip() and not _is_mesh_resolver(str(r)) for r in resolvers or []):
+            return ""
         return "обратная зона адресов (in-addr.arpa, ip6.arpa)"
     public = set(ca.public_tlds())
     if len(labels) == 1 and name in public:

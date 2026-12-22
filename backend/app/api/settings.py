@@ -833,9 +833,10 @@ def _wide_zones(base: str, split: dict) -> list[str]:
     out: list[str] = []
     if base and dnsrecords.wide_zone(base):
         out.append(base)
-    for zone in split:
+    for zone, resolvers in split.items():
         name = str(zone)
-        if dnsrecords.wide_zone(name, base) and name not in out:
+        resolvers = resolvers if isinstance(resolvers, list) else []
+        if dnsrecords.wide_zone(name, base, resolvers) and name not in out:
             out.append(name or ".")
     return out
 
