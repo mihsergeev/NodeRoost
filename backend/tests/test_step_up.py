@@ -7,7 +7,9 @@ import hashlib
 import hmac
 import struct
 import time
+from types import SimpleNamespace
 
+from app import totp
 from app.config import get_settings
 
 from tests.conftest import ADMIN_PASSWORD
@@ -29,6 +31,11 @@ async def _headers(client):
 
 
 async def test_backup_download_needs_the_password_and_the_2fa_code(client, tmp_path, monkeypatch):
+    # Время стоит: если 30-секундное окно сменится по ходу теста, код прошлого
+    # шага выйдет из допуска, и включение 2FA изредка отвечало 400.
+    clock = SimpleNamespace(time=lambda now=time.time(): now)
+    monkeypatch.setattr(totp, "time", clock)
+    monkeypatch.setitem(globals(), "time", clock)
     monkeypatch.setenv("NODEROOST_DATA_DIR", str(tmp_path))
     get_settings.cache_clear()
     (tmp_path / "backups").mkdir()
