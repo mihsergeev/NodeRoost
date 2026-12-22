@@ -6,6 +6,7 @@
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -132,8 +133,11 @@ class TestUpdateRollback(unittest.TestCase):
                               capture_output=True, timeout=30).stdout.strip()
 
     def update(self, **env):
+        # Исполнитель CI может сам игнорировать HUP (как nohup), а сигнал,
+        # который игнорировался до запуска, bash не перехватывает.
         result = subprocess.run(["bash", str(self.app / "ops" / "update.sh")],
-                                env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+                                env={**self.env, **env}, capture_output=True, text=True, timeout=60,
+                                preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
         return result, (self.state / "log").read_text(encoding="utf-8").splitlines()
 
     def version(self) -> str:
@@ -220,10 +224,10 @@ class TestUpdateRollback(unittest.TestCase):
         self.assertIn(f"cp -a {snap}/db.sqlite*", result.stderr)
 
     def test_interrupted_update_goes_back_too(self):
-        for signal in ("INT", "TERM", "HUP"):
-            with self.subTest(signal=signal):
-                result, _ = self.update(TEST_SIGNAL=signal, TEST_HS_NEW="hs-new", TEST_MIGRATE="rev2")
-                if signal == "HUP":  # терминала больше нет, ход отката - в файле
+        for name in ("INT", "TERM", "HUP"):
+            with self.subTest(signal=name):
+                result, _ = self.update(TEST_SIGNAL=name, TEST_HS_NEW="hs-new", TEST_MIGRATE="rev2")
+                if name == "HUP":  # терминала больше нет, ход отката - в файле
                     log = self.app / "data" / "pre-update" / "update-interrupted.log"
                     self.assertEqual(log.stat().st_mode & 0o777, 0o600)
                     result.stderr += log.read_text(encoding="utf-8")
