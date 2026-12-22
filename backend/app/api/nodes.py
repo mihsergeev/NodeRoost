@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from app import aclgen, audit, ca, enroll, exitvia, geoip, hostinfo, noderefs, routing, settings_store
 from app.clientip import client_ip
 from app.config import get_settings
-from app.api.auth import confirm_step_up
+from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.deps import CurrentUser, NodeIdPath, SessionDep
 from app.hs_client import HeadscaleError, get_client
 from app.hs_util import hs_call, norm_ts, require_hs
@@ -285,6 +285,21 @@ async def _require_server_for_routes(session, node, meta, gateway, agent_cfg=Non
         )
 
 
+def _kind_widens(before, meta, after, new_meta, directions) -> bool:
+    """Расширяет ли смена типа доступ.
+
+    Сервером нода становится целью правил «-> все серверы» и admin-устройств и
+    источником правил и направлений «все серверы». Устройством - источником
+    направлений «все устройства»: если такие есть, это тоже новый доступ.
+    """
+    kind = effective_kind(after, new_meta)
+    if effective_kind(before, meta) == kind:
+        return False
+    return kind == "server" or any(
+        d.get("src_kind") == "devices" and routing._dst_ips(d) for d in directions.values()
+    )
+
+
 async def _undo_node_change(session, client, settings, node_id, written, previous_tags=None):
     """Вернуть записанное запросом и сверить с ним headscale.
 
@@ -307,17 +322,15 @@ async def set_meta(
     user: CurrentUser,
     session: SessionDep,
 ) -> NodeOut:
-    stepped_up = False
-    if body.admin:
-        # Флаг «админ» открывает ноде все серверы на всех портах. Выдать его
-        # одним токеном сессии значит расширить доступ без пароля - как правило
-        # в «Доступах». Снятие флага и прочие поля подтверждения не требуют.
-        # Пароль проверяем до замка, чтобы bcrypt не держал правки; решение
-        # по свежему состоянию - ниже, под замком.
-        stored = (await settings_store.get_node_meta(session)).get(node_id) or {}
-        if not stored.get("admin"):
-            await confirm_step_up(session, request, user, body.password, body.otp)
-            stepped_up = True
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _set_meta(node_id, body, user, session, confirmed),
+    )
+
+
+async def _set_meta(
+    node_id: str, body: NodeMetaIn, user: CurrentUser, session: SessionDep, confirmed: bool
+) -> NodeOut:
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
@@ -333,16 +346,11 @@ async def set_meta(
         # политики, а он здесь взят, так что прочитанное не устареет до записи.
         meta = await settings_store.get_node_meta(session)
         stored = meta.get(node_id) or {}
-        # Флаг от прежней машины с тем же id (headscale отдал id другой) новой
-        # машине не принадлежит: политика его и так не выдает (noderefs), и
-        # «оставить» его без пароля тоже нельзя.
-        was_admin = bool(stored.get("admin")) and node_id not in noderefs.stale_ids(
-            [node], await noderefs.load(session)
-        )
-        if body.admin and not was_admin and not stepped_up:
-            # На входе нода была админской, а флаг сняли, пока запрос ждал
-            # замка: тогда это новая выдача, и без пароля она не проходит.
-            await confirm_step_up(session, request, user, body.password, body.otp)
+        # Права прежней машины с тем же id (headscale отдал id другой) новой
+        # машине не принадлежат: политика их и так не выдает (noderefs), и
+        # «оставить» их без пароля тоже нельзя.
+        stale = node_id in noderefs.stale_ids([node], await noderefs.load(session))
+        held = {} if stale else stored
         was_gateway = bool(stored.get("exit_gateway"))
         gateway = was_gateway if body.exit_gateway is None else body.exit_gateway
         agents = await settings_store.get_agent_all(session)
@@ -414,6 +422,25 @@ async def set_meta(
                     status.HTTP_400_BAD_REQUEST, "У шлюза выхода нет IPv4-адреса в сети"
                 )
 
+        # Все, что открывает ноде новый доступ (или открывает доступ к ней),
+        # одним токеном сессии не выдается - как правило в «Доступах». Снятие
+        # прав, описание, группа, «не слать алерты» подтверждения не требуют.
+        held_meta = {**meta, node_id: held}
+        if not confirmed and (
+            # «админ» открывает все серверы на всех портах
+            (body.admin and not held.get("admin"))
+            # шлюз принимает интернет-трафик других нод
+            or (gateway and not held.get("exit_gateway"))
+            # новый разрешенный выход и увод всего трафика ноды на другой шлюз
+            or (via is not None and set(map(str, via)) - set(map(str, held.get("exit_via") or [])))
+            or (force and force != str(held.get("force_exit") or ""))
+            or _kind_widens(
+                node, held_meta, node, _kind_ctx(held_meta, node_id, body.kind),
+                await settings_store.get_routing(session),
+            )
+        ):
+            raise StepUpNeeded
+
         tag = exitvia.gateway_tag(node_id)
         async with settings_store.tracked_update(session) as written:
             await settings_store.set_node_meta(
@@ -471,10 +498,20 @@ async def set_meta(
 async def set_exit_clients(
     node_id: NodeIdPath,
     body: ExitClientsIn,
+    request: Request,
     user: CurrentUser,
     session: SessionDep,
 ) -> NodeOut:
     """Обновить разрешённые устройства и сбросить принудительный выход у исключённых."""
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _set_exit_clients(node_id, body, user, session, confirmed),
+    )
+
+
+async def _set_exit_clients(
+    node_id: str, body: ExitClientsIn, user: CurrentUser, session: SessionDep, confirmed: bool
+) -> NodeOut:
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
@@ -484,14 +521,24 @@ async def set_exit_clients(
         if not node:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
         nodes = await hs_call(client.get_nodes()) or []
+        # Мета меняется только под замком политики - до записи она не устареет.
+        meta = await settings_store.get_node_meta(session)
+        if node_id not in exitvia.gateways(meta):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Сервер не помечен шлюзом выхода")
+        device_ids = [
+            str(n.get("id", "")) for n in nodes if effective_kind(n, meta) != "server"
+        ]
+        # Новый клиент получает выход в интернет через шлюз. Запись прежней машины
+        # с тем же id (см. noderefs) новой машине выхода не дает.
+        stale = noderefs.stale_ids(nodes, await noderefs.load(session))
+        allowed = {
+            did for did in device_ids
+            if did not in stale and node_id in map(str, (meta.get(did) or {}).get("exit_via") or [])
+        }
+        if not confirmed and (set(device_ids) & set(body.devices)) - allowed:
+            raise StepUpNeeded
         # Запись - короткой транзакцией, пуш - после нее, без замка настроек.
         async with settings_store.tracked_update(session) as written:
-            meta = await settings_store.get_node_meta(session)
-            if node_id not in exitvia.gateways(meta):
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, "Сервер не помечен шлюзом выхода")
-            device_ids = [
-                str(n.get("id", "")) for n in nodes if effective_kind(n, meta) != "server"
-            ]
             changed = await settings_store.set_gateway_clients(
                 session, node_id, body.devices, device_ids
             )
@@ -709,6 +756,15 @@ async def set_tags(
     user: CurrentUser,
     session: SessionDep,
 ) -> NodeOut:
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _set_tags(node_id, body, user, session, confirmed),
+    )
+
+
+async def _set_tags(
+    node_id: str, body: NodeTagsIn, user: CurrentUser, session: SessionDep, confirmed: bool
+) -> NodeOut:
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
@@ -759,6 +815,15 @@ async def set_tags(
                 session, client, node_id, current, proposed, meta, new_meta,
                 "Сделайте ноду сервером или выберите другую роль.",
             )
+            # Роль приносит ноде доступы, которые на нее выданы. Снятие роли
+            # доступ сужает, кроме смены типа (сервер без ролей - устройство).
+            if not confirmed and (
+                set(tags) - set(node_tags(current))
+                or _kind_widens(
+                    current, meta, proposed, new_meta, await settings_store.get_routing(session)
+                )
+            ):
+                raise StepUpNeeded
             # Тип пишем до пуша: политика собирается из БД и должна уже видеть
             # «устройство». Запросы к headscale идут после записи, без замка
             # настроек, а при сбое тип возвращается вместе с тегами.
@@ -789,6 +854,15 @@ async def set_routes(
     session: SessionDep,
 ) -> NodeOut:
     """Задаёт полный список одобренных маршрутов ноды (subnet + exit)."""
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _set_routes(node_id, body, user, session, confirmed),
+    )
+
+
+async def _set_routes(
+    node_id: str, body: NodeRoutesIn, user: CurrentUser, session: SessionDep, confirmed: bool
+) -> NodeOut:
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
@@ -807,7 +881,18 @@ async def set_routes(
         previous = node.get("approvedRoutes") or []
         meta = await settings_store.get_node_meta(session)
         gateway = node_id in exitvia.gateways(meta)
+        # Галочки модалки относятся к subnet-маршрутам. Exit-маршруты
+        # агента управляются отдельно и сохраняются при правке галочек.
+        if ((await settings_store.get_agent_all(session)).get(node_id) or {}).get("exit"):
+            routes = list(dict.fromkeys([*routes, *(r for r in previous if r in EXIT_ROUTES)]))
         proposed = {**node, "approvedRoutes": routes}
+        # Одобренная подсеть доступна всем, кому ее открывают правила, и приходит
+        # на все ноды с accept-routes, а нода без явного типа становится сервером.
+        if not confirmed and (
+            set(routes) - routing.approved_route_set(previous)
+            or _kind_widens(node, meta, proposed, meta, await settings_store.get_routing(session))
+        ):
+            raise StepUpNeeded
         async with settings_store.tracked_update(session) as written:
             all_cfg = await settings_store.get_agent_all(session)
             cfg = all_cfg.get(node_id) or {}
@@ -819,11 +904,6 @@ async def set_routes(
                     f"Маршруты {', '.join(sorted(from_directions))} заданы "
                     "в разделе «Маршрутизация» — снимите их там.",
                 )
-            # Галочки модалки относятся к subnet-маршрутам. Exit-маршруты
-            # агента управляются отдельно и сохраняются при правке галочек.
-            if cfg.get("exit"):
-                routes = list(dict.fromkeys([*routes, *(r for r in previous if r in EXIT_ROUTES)]))
-                proposed["approvedRoutes"] = routes
             await _require_server_for_routes(session, proposed, meta, gateway)
             kind_changed = effective_kind(node, meta) != effective_kind(proposed, meta)
             if cfg:

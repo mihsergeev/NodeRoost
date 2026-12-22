@@ -17,6 +17,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app import agent, audit, ca, certs, policy_apply, ratelimit, routing, settings_store
+from app.api.auth import StepUpNeeded, with_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, NodeIdPath, PublicRateLimit, SessionDep
 from app.hs_client import HeadscaleError, get_client
@@ -300,7 +301,16 @@ async def get_agent(node_id: NodeIdPath, _: CurrentUser, session: SessionDep) ->
 
 @router.put("/{node_id}", response_model=AgentOut)
 async def put_agent(
-    node_id: NodeIdPath, body: AgentIn, user: CurrentUser, session: SessionDep
+    node_id: NodeIdPath, body: AgentIn, request: Request, user: CurrentUser, session: SessionDep
+) -> AgentOut:
+    return await with_step_up(
+        session, request, user, body,
+        lambda confirmed: _put_agent(node_id, body, user, session, confirmed),
+    )
+
+
+async def _put_agent(
+    node_id: str, body: AgentIn, user: CurrentUser, session: SessionDep, confirmed: bool
 ) -> AgentOut:
     async with _agent_entry_lock(session, node_id, check=True):
         meta = (await settings_store.get_node_meta(session)).get(node_id) or {}
@@ -330,6 +340,13 @@ async def put_agent(
             )
         all_cfg = await settings_store.get_agent_all(session)
         cfg = all_cfg.get(node_id, {})
+        # Маршрут и exit из этого конфига коллектор одобряет сам: подсеть за нодой
+        # становится доступна всем, кому ее открывают правила, а выход - всем с
+        # доступом «в интернет». Новое требует подтверждения, снятие - нет.
+        had = {routing._as_cidr(routing.canonical_ip(r) or r) for r in cfg.get("routes") or []}
+        widens = {r.strip() for r in body.routes if r.strip()} - had
+        if (widens or (body.exit_node and not cfg.get("exit"))) and not confirmed:
+            raise StepUpNeeded
         if not cfg.get("token"):
             cfg["token"] = secrets.token_urlsafe(16)
             cfg["token_at"] = _now_iso()

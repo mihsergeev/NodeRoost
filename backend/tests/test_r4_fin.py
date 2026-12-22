@@ -256,7 +256,7 @@ async def test_refused_exit_clients_push_restores_devices(session, monkeypatch):
     await settings_store.set_node_meta(session, "6", kind="device", description="laptop")
     hs.refuse_push = 1
     with pytest.raises(HTTPException) as e:
-        await set_exit_clients("5", ExitClientsIn(devices=["6"]), USER, session)
+        await set_exit_clients("5", ExitClientsIn(devices=["6"]), None, USER, session)
     assert e.value.status_code == 502
     _assert_outside_settings_lock(hs)
     assert (await settings_store.get_node_meta(session))["6"] == {
@@ -264,7 +264,7 @@ async def test_refused_exit_clients_push_restores_devices(session, monkeypatch):
     }
     assert hs.pushes == 2
 
-    out = await set_exit_clients("5", ExitClientsIn(devices=["6"]), USER, session)
+    out = await set_exit_clients("5", ExitClientsIn(devices=["6"]), None, USER, session)
     assert out.id == "5"
     assert (await settings_store.get_node_meta(session))["6"]["exit_via"] == ["5"]
 
@@ -327,22 +327,23 @@ async def test_admin_flag_dropped_while_waiting_needs_step_up(session, monkeypat
 
 
 async def test_admin_flag_dropped_while_waiting_checks_the_password(session, monkeypatch):
-    from app.api import nodes as api_nodes
+    from app.api import auth as api_auth
 
     checked = []
 
     async def confirm(session, request, user, password, otp):
         checked.append((password, settings_store._held.get(), policy_apply._held.get()))
 
-    monkeypatch.setattr(api_nodes, "confirm_step_up", confirm)
+    monkeypatch.setattr(api_auth, "confirm_step_up", confirm)
     hs, task = await _race_admin_flag(session, monkeypatch, password="secret")
     out = await task
     assert out.admin
-    # на входе пароль не спрашивали (нода была админской), под замком - да
-    assert checked == [("secret", False, True)]
+    # решение принято по свежему состоянию, а пароль проверен уже вне замков
+    assert checked == [("secret", False, False)]
 
 
 async def test_admin_flag_password_is_checked_once(session, monkeypatch):
+    from app.api import auth as api_auth
     from app.api import nodes as api_nodes
 
     checked = []
@@ -350,7 +351,7 @@ async def test_admin_flag_password_is_checked_once(session, monkeypatch):
     async def confirm(session, request, user, password, otp):
         checked.append(password)
 
-    monkeypatch.setattr(api_nodes, "confirm_step_up", confirm)
+    monkeypatch.setattr(api_auth, "confirm_step_up", confirm)
     hs = _Control([{"id": "6", "ipAddresses": ["100.64.0.6"], "tags": []}])
     _patch(monkeypatch, api_nodes, hs)
     out = await _set_meta(session, "6", kind="device", admin=True, password="secret")

@@ -30,6 +30,9 @@ class RequestModel(BaseModel):
 class StepUpFields(RequestModel):
     """Необязательное подтверждение в теле запроса: текущий пароль и код 2FA.
 
+    Интерфейс вместо них шлет заголовок с подтверждением на 5 минут
+    (auth.ELEVATION_HEADER), поля - для скриптов.
+
     Для операций, которые выпускают новую машину в сеть или расширяют доступы:
     одного токена сессии для них мало (см. auth.confirm_step_up). Поля
     необязательные, чтобы ответ без них был понятным 400 «stepup_required», а не
@@ -273,7 +276,7 @@ class NodeRenameIn(RequestModel):
     _norm_name = field_validator("name")(normalize_node_name)
 
 
-class NodeTagsIn(RequestModel):
+class NodeTagsIn(StepUpFields):
     tags: list[str] = Field(default_factory=list, max_length=64)
 
 
@@ -331,7 +334,7 @@ def _wide_or_local(route: str) -> None:
         )
 
 
-class NodeRoutesIn(RequestModel):
+class NodeRoutesIn(StepUpFields):
     # полный список одобряемых маршрутов (CIDR); exit-node = 0.0.0.0/0 + ::/0
     routes: list[str] = Field(default_factory=list, max_length=256)
 
@@ -380,7 +383,7 @@ class NodeRoutesIn(RequestModel):
         return out
 
 
-class ExitClientsIn(RequestModel):
+class ExitClientsIn(StepUpFields):
     # серверная сторона выбора выхода: id устройств, которым разрешён выход через
     # этот шлюз (обратная проекция device.exit_via)
     devices: list[str] = Field(default_factory=list, max_length=512)
@@ -551,7 +554,7 @@ class AclRulesIn(StepUpFields):
     revision: str | None = None
 
 
-class AgentIn(RequestModel):
+class AgentIn(StepUpFields):
     # что нода должна анонсировать; применяет агент на самой ноде
     routes: list[str] = Field(default_factory=list, max_length=256)
     exit_node: bool = False
@@ -656,6 +659,13 @@ class StepUpIn(RequestModel):
 
     password: str = Field(min_length=1, max_length=128)
     otp: str | None = Field(None, max_length=16)
+
+
+class ElevationOut(BaseModel):
+    """Подтверждение на несколько минут: шлется заголовком, а не в теле."""
+
+    elevation_token: str
+    expires_in: int
 
 
 class ApiKeyCreateIn(StepUpIn):
@@ -1030,7 +1040,7 @@ class BackupConfig(RequestModel):
     keep: int = Field(default=7, ge=1, le=365)
 
 
-class DirectionIn(RequestModel):
+class DirectionIn(StepUpFields):
     """Направление: кто → куда → через какую ноду."""
 
     # кто ходит: конкретные ноды (src) либо группа целиком. Группа хранится

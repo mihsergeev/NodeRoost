@@ -328,13 +328,21 @@ def acl_rules(
     return rules
 
 
-async def refresh(session: AsyncSession, *, force: bool = False) -> list[str]:
+async def refresh(
+    session: AsyncSession, *, force: bool = False,
+    accept_private: bool | None = None, held: list[str] | None = None,
+) -> list[str]:
     """Перерезолвивает адреса направлений, у которых истёк срок свежести.
 
     Возвращает id направлений, у которых набор адресов ИЗМЕНИЛСЯ — по ним
     вызывающий должен перепушить политику и обновить состояние агентов.
     Направление с литеральным IP не резолвится вовсе.
+
+    accept_private - принимать ли смену публичного адреса на внутренний (по
+    умолчанию как force). Направления, где такая смена отклонена, попадают в held.
     """
+    if accept_private is None:
+        accept_private = force
     directions = await settings_store.get_routing(session)
     if not directions:
         return []
@@ -377,7 +385,7 @@ async def refresh(session: AsyncSession, *, force: bool = False) -> list[str]:
         # 192.168.x): так выглядит истекший, угнанный домен или подделанный ответ
         # резолвера, и фоновое обновление открыло бы источникам доступ к любому
         # хосту в сети ноды-выхода. Принимаем такую смену только по кнопке
-        # «Обновить» (force), когда админ видит, что делает.
+        # «Обновить» после подтверждения паролем, когда админ видит, что делает.
         #
         # Адреса, снятые за неделю без резолва, не снимают и защиту: о прошлом
         # говорит флаг was_public. Запись, снятую до появления флага, узнаем по
@@ -390,7 +398,9 @@ async def refresh(session: AsyncSession, *, force: bool = False) -> list[str]:
             was_public = bool(d.get("was_public"))
         else:
             was_public = STALE_NOTE in str(d.get("error") or "")
-        if not force and was_public and any(_is_private(ip) for ip in ips):
+        if not accept_private and was_public and any(_is_private(ip) for ip in ips):
+            if held is not None:
+                held.append(did)
             err = (
                 f"домен стал указывать на внутренний адрес ({', '.join(ips)}) - "
                 "прежние адреса оставлены; если так и задумано, нажмите «Обновить»"

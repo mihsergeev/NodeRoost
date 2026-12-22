@@ -46,6 +46,23 @@ def _fresh_write_locks(monkeypatch):
     monkeypatch.setattr(auth_api, "_BCRYPT_SLOTS", asyncio.Semaphore(2))
 
 
+@pytest.fixture
+def stepped_up(monkeypatch):
+    """Операция, расширяющая доступ, считается подтвержденной паролем.
+
+    Для тестов о другом (теги, маршруты, откаты). Само подтверждение проверяют
+    test_r4_auth.py и test_r4_elev.py - там фикстуру не подключать.
+    """
+    from app.api import auth as auth_api
+    from app.api import routing as routing_api
+
+    async def confirmed(*a):
+        return None
+
+    monkeypatch.setattr(auth_api, "confirm_step_up", confirmed)
+    monkeypatch.setattr(routing_api, "confirm_step_up", confirmed)
+
+
 @pytest_asyncio.fixture
 async def client():
     get_settings.cache_clear()
