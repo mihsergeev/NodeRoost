@@ -5,6 +5,48 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.37.0] - 2026-12-24
+
+### Security
+
+- A node could be renamed without the password and without a log entry: the enrollment status request took the new name from its address, so a stolen session could give a server's name to another machine. The name now comes only from the enrollment itself, once and while the key is alive, and the rename is logged.
+- After a backup with another CA root was restored, nodes kept getting certificates signed by the previous one. Such certificates are removed and the panel issues new ones.
+- Headscale 0.29.9: built with Go 1.27.5 and newer dependencies that carry security fixes.
+
+### Fixed
+
+- An update started from a terminal no longer depends on SSH. It runs as a separate process, finishes on its own after a lost connection and writes its progress to `data/pre-update/update.log`. On Ubuntu 26.04 (sudo-rs) a lost connection used to leave the panel down: neither the update nor the rollback finished.
+- Ctrl+C or a lost SSH connection while the database was being moved to a new Postgres version, or while a backup was being restored, left the panel and Headscale stopped. Everything is now put back as it was.
+- Two updates at once, or a restore next to an update, are no longer possible: the second one says right away that the first is still going.
+- `ops/install.sh` never ran the official Docker installer, and on Debian without Docker the installation failed.
+- When git cannot check the directory, the update shows its error instead of talking about uncommitted changes.
+- Alerts that no channel accepted are sent again: about the end of a node key, a failed backup, a node or an agent that is back. An agent is no longer called silent right after its node has returned to the network.
+- An agent interrupted in the middle of a run could take the routes and the internet exit off the node and never bring them back. A reconnected node could lose them for the same reason: the agent took its task for one already applied.
+- The agent called a connection failure or a missing `openssl` a forged update signature.
+- Removing the agent turns off the forced exit through a gateway first: otherwise the server could become unreachable by its public address.
+- With many connections the agent showed the panel only the first 2000. All of them are now checked in turn, and a long list of cuts in the log is no longer shortened silently.
+- Removing the last role or subnet turned a server without an explicit type into a device, and the access rules to it silently stopped working. The panel now warns about it, and a reconnected server stays a server.
+- A rule that has stopped working no longer prevents another access from being revoked.
+- Saving the checkboxes in the routes window erased a route that had just been given to the agent.
+- Names inside the network changed in two tabs no longer overwrite each other: the second tab gets a refusal and a fresh list. API: the `revision` field in `/api/hs-info/dns-records`; without it nothing is checked.
+- Adding a node under a name that is taken no longer hangs: the node keeps its own name and the window says so.
+- "Check access" said "does not get through" about a public address that the node reaches on its own, past the network.
+- Settings of a node whose reconnection was started and abandoned are no longer kept forever.
+- With fifty or more agents polling at once the panel could freeze for 30 seconds: requests waited for each other while holding database connections. Checking open connections takes several times less CPU in large networks.
+- When Headscale came up with another or an empty database, the panel at once erased the gateway choice and the forced exit of devices, and their traffic went out directly. These settings now wait for the administrator's decision like the others.
+- The panel sends an alert about an empty node list in Headscale. It used to stop watching the nodes silently.
+- After the clock was set back, an agent could be taken for a live one for hours even if it was silent.
+- The panel said nothing about a second failure to remove an expired access if the first rule had been removed by hand.
+- A name longer than 64 characters is refused at once if it needs a certificate. The order used to fail every minute.
+- Interface: the port in the access windows no longer stays "any" after the target changes, the reconnect window does not close while the one-time script is being prepared, the term window says when the access is already gone, the directions table and the DNS page fit on a phone, and focus returns to the button that opened a window.
+
+### Upgrade notes
+
+- The agent fixes need agent release 19: the "Update the agent" button on the node's card, or the one for all nodes. Until then everything works as before.
+- The Headscale version changes, so it stops for a moment while its database is copied. Connected nodes keep talking to each other. The schema of the Headscale database does not change. Rebuild your own image from `NODEROOST_HEADSCALE_IMAGE` yourself.
+- This update is started by the previous script, but the new one takes over right after the code is fetched, so the protection from a lost SSH connection already works now.
+- The agent sees connections to the server's address in the mesh. If the server advertises a subnet and a client came in by the server's address in that subnet, the connection lives until it is closed, even after the access is revoked.
+
 ## [0.36.0] - 2026-12-22
 
 ### Added
