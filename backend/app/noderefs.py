@@ -303,19 +303,6 @@ async def _status_names(session: AsyncSession) -> dict[str, str]:
     return {str(nid): str(name or "") for nid, name in rows}
 
 
-async def _waiting_ids(session: AsyncSession) -> set[str]:
-    """Прежние id нод, ждущих переподключения: их ссылки переведет на новый id
-    claim_pending_meta, снимать их нельзя."""
-    raw = await settings_store.get_raw(session, settings_store.PENDING_META_KEY)
-    try:
-        pending = json.loads(raw) if raw else {}
-    except ValueError:
-        pending = {}
-    if not isinstance(pending, dict):
-        return set()
-    return {str(v.get("old_id") or "") for v in pending.values() if isinstance(v, dict)}
-
-
 async def _stored_refs(session: AsyncSession) -> set[str]:
     return referenced_ids(
         await settings_store.get_acl_rules(session),
@@ -350,7 +337,7 @@ async def prune(
         state = await load(session)
         stale = stale_ids(nodes, state)
         refs = await _stored_refs(session)
-        absent = refs - present.keys() - await _waiting_ids(session)
+        absent = refs - present.keys() - await settings_store.waiting_ids(session, now)
         # Сколько нод осталось собой: машины на чужих id в счет не идут.
         own = len(present) - len(stale)
         # id, занятый другой машиной, на который ничего не ссылается, снимать
@@ -526,7 +513,7 @@ async def gone_list(session: AsyncSession, nodes: list[dict]) -> list[dict]:
     if not ids:
         return []
     ids &= await _stored_refs(session)
-    ids -= {str(n.get("id", "")) for n in nodes} | await _waiting_ids(session)
+    ids -= {str(n.get("id", "")) for n in nodes} | await settings_store.waiting_ids(session)
     meta = await settings_store.get_node_meta(session)
     out = []
     for nid in sorted(ids, key=lambda x: (len(x), x)):

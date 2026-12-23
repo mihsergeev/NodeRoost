@@ -289,16 +289,19 @@ async def _refuse_role_rules_on_device(session, client, node_id, before, after, 
         )
 
 
-async def _refuse_node_rules_on_device(session, node_id, node, meta, new_meta):
+async def _refuse_node_rules_on_device(session, node_id, node, meta, new_meta, proposed=None):
     """Не дать смене типа молча выключить правила «-> эта нода».
 
     Устройство не бывает назначением: сборщик выбрасывает такие правила, и
     доступ, который админ видит в «Доступах», в сети пропадал без единой ошибки.
     При сохранении правил это ловит policy._refuse_inert_rules, а здесь в то же
-    состояние попадают с другой стороны - сервер переводят в устройства.
+    состояние попадают с другой стороны - сервер переводят в устройства сменой
+    типа либо снимают последнюю роль или маршрут, из-за которых он был сервером
+    (`proposed` - нода после правки).
     Отказываем только в новой потере: уже устройство правку не блокирует.
     """
-    if effective_kind(node, meta) != "server" or effective_kind(node, new_meta) == "server":
+    after = effective_kind(proposed or node, new_meta)
+    if effective_kind(node, meta) != "server" or after == "server":
         return
     nid = str(node_id)
     for r in await settings_store.get_acl_rules(session):
@@ -308,7 +311,7 @@ async def _refuse_node_rules_on_device(session, node_id, node, meta, new_meta):
                 status.HTTP_400_BAD_REQUEST,
                 "Нода - цель правил доступа, а к устройствам доступ не открывают: "
                 "эти правила перестали бы работать. Сначала уберите их в «Доступах» "
-                "или оставьте тип «Сервер».",
+                "или задайте ноде тип «Сервер».",
             )
 
 
@@ -840,15 +843,14 @@ async def _reconnect_node(
     async with settings_store.atomic_update(session):
         meta = await settings_store.get_node_meta(session)
         note = dict(meta.get(node_id) or {})
-        directions = await settings_store.get_routing(session)
-        if not note.get("kind") and effective_kind(node, meta) == "server" and (
-            note.get("exit_gateway")
-            or any(str(d.get("via") or "") == node_id for d in directions.values())
-        ):
+        if not note.get("kind") and effective_kind(node, meta) == "server":
+            # Одобрения маршрутов на новый id не переходят, и сервер, которым нода
+            # была из-за них, вернулся бы устройством - без доступов к нему.
             note["kind"] = "server"
         await settings_store.stash_node_meta(
-            session, name, note, old_id=node_id, key_id=key_id
+            session, name, note, old_id=node_id, key_id=key_id, until=exp.isoformat()
         )
+        await settings_store.save_enroll_name(session, key_id, name, exp.isoformat())
         url, cmd = await _join_link(session, settings, script, body.os, exp_iso)
     try:
         await hs_call(_delete_if_present(client, node_id))
@@ -998,6 +1000,9 @@ async def _set_tags(
                 session, client, node_id, current, proposed, meta, new_meta,
                 "Сделайте ноду сервером или выберите другую роль.",
             )
+            await _refuse_node_rules_on_device(
+                session, node_id, current, meta, new_meta, proposed
+            )
             # Роль приносит ноде доступы, которые на нее выданы. Снятие роли
             # доступ сужает, кроме смены типа (сервер без ролей - устройство).
             if not confirmed and (
@@ -1067,9 +1072,15 @@ async def _set_routes(
             await noderefs.refuse_taken(session, [node], {node_id})
         meta = await settings_store.get_node_meta(session)
         gateway = node_id in exitvia.gateways(meta)
+        # Маршрут, который агенту задали, а нода еще не раздала, одобрит коллектор
+        # по анонсу и возьмет на учет. Одобренный здесь он остался бы ручным.
+        requested = set(routes)
+        agent_cfg = (await settings_store.get_agent_all(session)).get(node_id) or {}
+        waiting = routing.approved_route_set(agent_cfg.get("routes") or []) - set(previous)
+        routes = [r for r in routes if r not in waiting]
         # Галочки модалки относятся к subnet-маршрутам. Exit-маршруты
         # агента управляются отдельно и сохраняются при правке галочек.
-        if ((await settings_store.get_agent_all(session)).get(node_id) or {}).get("exit"):
+        if agent_cfg.get("exit"):
             routes = list(dict.fromkeys([*routes, *(r for r in previous if r in EXIT_ROUTES)]))
         proposed = {**node, "approvedRoutes": routes}
         # Одобренная подсеть доступна всем, кому ее открывают правила, и приходит
@@ -1083,7 +1094,7 @@ async def _set_routes(
             all_cfg = await settings_store.get_agent_all(session)
             cfg = all_cfg.get(node_id) or {}
             derived = routing.routes_by_node(await settings_store.get_routing(session))
-            from_directions = set(derived.get(node_id, [])) - set(routes)
+            from_directions = set(derived.get(node_id, [])) - requested
             if from_directions:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
@@ -1091,12 +1102,17 @@ async def _set_routes(
                     "в разделе «Маршрутизация» — снимите их там.",
                 )
             await _require_server_for_routes(session, proposed, meta, gateway)
+            await _refuse_node_rules_on_device(session, node_id, node, meta, meta, proposed)
             kind_changed = effective_kind(node, meta) != effective_kind(proposed, meta)
             if cfg:
                 desired = {**cfg}
                 for key in ("routes", "panel_approved"):
                     if key in cfg:
-                        desired[key] = [r for r in (cfg[key] or []) if r in routes]
+                        # Не было в прежних одобрениях - значит, галку с него не
+                        # снимали: маршрут агенту задали, а нода его еще не раздала.
+                        desired[key] = [
+                            r for r in (cfg[key] or []) if r in routes or r not in previous
+                        ]
                 if desired != cfg:
                     all_cfg[node_id] = desired
                     await settings_store.set_agent_all(session, all_cfg)

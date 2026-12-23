@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import re
@@ -498,6 +500,11 @@ def _ca_info(cert_pem: str, auto: bool = True) -> CaInfo:
     )
 
 
+def _records_revision(records: list[dict]) -> str:
+    encoded = json.dumps(records, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
 async def _records_out(
     session, stored: list[dict], nodes: list[dict], cfg: dict, config_path: str
 ) -> DnsRecordsOut:
@@ -560,6 +567,7 @@ async def _records_out(
     root = _ca_info(cfg_root, await ca.auto_install(session))
     return DnsRecordsOut(
         records=out,
+        revision=_records_revision(stored),
         ca=root,
         active=dnsrecords.hs_path_configured(
             cfg, settings.headscale_extra_records_path_in_hs
@@ -688,7 +696,13 @@ async def _update_dns_records(
             if base_domain
         }
         previous = await settings_store.get_dns_records(session)
+        if body.revision is not None and body.revision != _records_revision(previous):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Имена изменили в другом окне. Список обновлен - повторите правку.",
+            )
         stored_names = {str(r.get("name") or "") for r in previous}
+        with_cert = {str(r.get("name") or "") for r in previous if r.get("cert")}
         # Имя на id, занятый другой машиной, - только уже сохраненное как есть:
         # новое или измененное ждет принятия машины (noderefs).
         kept_as_is = {
@@ -706,6 +720,11 @@ async def _update_dns_records(
                 # Сохранена до появления проверки: маршрута она не получает
                 # (routes_for_split), а отказ ломал бы правку всего списка.
                 log.warning("имя %s оставлено, хотя зона слишком широкая: %s", r.name, wide)
+            if r.cert and len(r.name) > certs.MAX_NAME and r.name not in with_cert:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"{r.name}: сертификат выпускается для имени до {certs.MAX_NAME} символов",
+                )
             if r.node_id and r.node_id not in known:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,

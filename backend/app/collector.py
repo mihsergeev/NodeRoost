@@ -59,12 +59,8 @@ async def _drop_gone_gateways(session: AsyncSession, raw: list[dict]) -> bool:
     сети, и молча оставались без интернета. Шлюз, ожидающий переподключения,
     не трогаем: его ссылки переведет на новый id claim_pending_meta.
     """
-    import json
-
     present = {str(n.get("id", "")) for n in raw}
-    pending_raw = await settings_store.get_raw(session, settings_store.PENDING_META_KEY)
-    pending = json.loads(pending_raw) if pending_raw else {}
-    waiting = {str(v.get("old_id") or "") for v in pending.values() if isinstance(v, dict)}
+    waiting = await settings_store.waiting_ids(session)
     referenced: set[str] = set()
     for entry in (await settings_store.get_node_meta(session)).values():
         if not isinstance(entry, dict):

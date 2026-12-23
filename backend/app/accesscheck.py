@@ -59,6 +59,22 @@ def _route_for(nodes: list[dict], ip) -> tuple[list[dict], list[dict]]:
     return [n for online, size, n in active if (online, size) == top], pending
 
 
+def _given(router: dict, ip, reach: list[str]) -> bool:
+    """Отдает ли headscale маршрут `router` к ip тому, чьи правила ведут в reach."""
+    nets = [
+        net for net in _networks(router, "availableRoutes") & _networks(router, "approvedRoutes")
+        if net.prefixlen and ip in net
+    ]
+    for raw in reach:
+        try:
+            target = ipaddress.ip_network(raw, strict=False)
+        except ValueError:
+            continue
+        if any(target.version == net.version and target.overlaps(net) for net in nets):
+            return True
+    return False
+
+
 def _gives_exit(node: dict, ip) -> bool:
     route = ipaddress.ip_network("0.0.0.0/0" if ip.version == 4 else "::/0")
     return is_online(node) and route in (
@@ -127,6 +143,7 @@ async def check(
         )
 
     matched: list[dict] = []
+    reach: list[str] = []  # все назначения правил источника, кроме «интернет»
     for origin, rules in (
         ("rule", inp.rules), ("admin", inp.admin_rules), ("direction", inp.route_rules),
     ):
@@ -136,6 +153,7 @@ async def check(
                 continue
             if not hits(resolved[0], sources, source_tags):
                 continue
+            reach += [s for s in resolved[1] if s != "autogroup:internet"]
             if not hits(resolved[1], targets, target_tags):
                 continue
             ports = str(r.get("ports") or "*").strip() or "*"
@@ -156,6 +174,12 @@ async def check(
         if any(n is src for n in [*active, *pending]):
             note("own_network", _name(src))
             return result("direct", matched)
+        if addr.is_global:
+            # Маршрут headscale отдает, только если раздающая нода на связи, а
+            # правило источника задевает ее сеть. Иначе публичный адрес для него
+            # обычный: он ходит туда мимо сети, и «не дойдет» было бы неправдой.
+            active = [n for n in active if is_online(n) and _given(n, addr, reach)]
+            pending = []
         if active:
             via = _name(active[0])
             if not is_online(active[0]):

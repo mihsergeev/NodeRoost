@@ -3,14 +3,14 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from app import audit, ca, enroll, hostinfo, noderefs, settings_store
+from app import audit, ca, enroll, hostinfo, noderefs, policy_apply, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, PublicRateLimit, SessionDep
 from app.api.auth import confirm_step_up
 from app.api.nodes import _map_node, refuse_record_name
 from app.hs_client import get_client
 from app.hs_util import hs_call, require_hs
-from app.schemas import EnrollIn, EnrollOut, EnrollStatusOut, normalize_node_name
+from app.schemas import EnrollIn, EnrollOut, EnrollStatusOut
 
 router = APIRouter(prefix="/enroll", tags=["enroll"])
 # Скрипт подключения по ссылке — публично, на домене control-сервера: машину как
@@ -107,6 +107,7 @@ async def enroll_node(
         ca_pem=ca_pem,
     )
     url, cmd = await _join_link(session, settings, script, body.os, exp_iso)
+    await settings_store.save_enroll_name(session, key_id, body.name, exp.isoformat())
     await audit.record(session, user.username, "node_enroll", body.name)
     return EnrollOut(
         os=body.os,
@@ -122,21 +123,17 @@ async def enroll_node(
 
 @router.get("/status", response_model=EnrollStatusOut)
 async def enroll_status(
-    key_id: str, hostname: str, _: CurrentUser, session: SessionDep
+    key_id: str, user: CurrentUser, session: SessionDep, hostname: str = ""
 ) -> EnrollStatusOut:
-    """Поллинг: появилась ли нода, зарегистрированная выданным ключом."""
+    """Поллинг: появилась ли нода, зарегистрированная выданным ключом.
+
+    hostname не используется, его присылает прежний интерфейс. Имя берем то, что
+    выдано вместе с ключом под паролем: по параметру запроса угнанная сессия
+    переименовывала любую ноду, подключенную через панель, без пароля и следа.
+    """
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
-    # Имя приходит параметром запроса и дальше уходит в переименование, поэтому
-    # проверяем его так же, как везде: иначе мимо нормализации проезжало
-    # «WEB-FRA» рядом с «web-fra» - headscale их различает, MagicDNS нет, и
-    # обращение по имени молча уходило на чужую машину.
-    if hostname:
-        try:
-            hostname = normalize_node_name(hostname)
-        except ValueError as e:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
     nodes = await hs_call(client.get_nodes())
 
     # ТОЛЬКО точное совпадение по выданному pre-auth-ключу: ключ — единственная
@@ -162,23 +159,7 @@ async def enroll_status(
         # будто не сработало. Переименовываем запись под запрошенное имя и
         # говорим, чью запись переиспользовали. Найдена она по НАШЕМУ ключу,
         # выданному минуту назад, так что подменить чужую ноду этим нельзя.
-        was = str(n.get("givenName") or "")
-        reused = None
-        if hostname and was and was != hostname:
-            taken = any(
-                str(o.get("givenName") or "").lower() == hostname
-                and str(o.get("id", "")) != str(n.get("id", ""))
-                for o in nodes
-            )
-            if taken:
-                raise HTTPException(
-                    status.HTTP_409_CONFLICT, "Имя уже занято другой нодой"
-                )
-            await refuse_record_name(session, settings, hostname)
-            renamed = await hs_call(client.rename_node(str(n.get("id", "")), hostname))
-            reused = was
-            if renamed:
-                n = renamed.get("node") or renamed
+        n, reused, busy = await _apply_name(session, client, settings, user, n, key_id)
         # Мету и сведения о хосте передаём как в остальных ручках: интерфейс
         # перерисовывает карточку ЭТИМ ответом, и без них у ноды пропадали тип,
         # описание, группа, ОС и флаг страны - выглядело как потеря настроек.
@@ -188,8 +169,40 @@ async def enroll_status(
             connected=True,
             node=_map_node(n, meta, hinfo, await noderefs.taken_ids(session, [n])),
             reused_from=reused,
+            name_busy=busy,
         )
     return EnrollStatusOut(connected=False)
+
+
+async def _apply_name(session, client, settings, user, node: dict, key_id: str):
+    """Дать ноде имя, под которым ее подключали. Ответ: (нода, прежнее имя, если
+    переименовали, занято ли имя). Занятое имя - не отказ: машина уже в сети, а с
+    409 окно ждало ее бесконечно и не доходило ни до типа, ни до агента."""
+    async with policy_apply.write_lock():
+        name = await settings_store.get_enroll_name(session, key_id)
+        if not name:
+            return node, None, False
+        was = str(node.get("givenName") or "")
+        node_id = str(node.get("id", ""))
+        busy = was != name and any(
+            str(o.get("givenName") or "").lower() == name and str(o.get("id", "")) != node_id
+            for o in await hs_call(client.get_nodes())
+        )
+        if was != name and not busy:
+            try:
+                await refuse_record_name(session, settings, name)
+            except HTTPException:
+                busy = True
+        reused = None
+        if was and was != name and not busy:
+            renamed = await hs_call(client.rename_node(node_id, name))
+            node = (renamed or {}).get("node") or renamed or node
+            reused = was
+            await audit.record(session, user.username, "node_rename", node_id, name)
+        # Один раз: переименованную потом вручную ноду опрос обратно не вернет.
+        await settings_store.drop_enroll_name(session, key_id)
+    return node, reused, busy
+
 
 # --- Сертификат CA: поставить одной командой ---
 # Публично и без токена намеренно: сертификат CA и так стоит на каждой ноде, а

@@ -520,6 +520,8 @@ async def test_direction_rechecks_gateway_kind_after_resolving_destination(clien
     hs, headers = await _policy_nodes(client, monkeypatch)
     monkeypatch.setattr(api_routing, "get_client", lambda _: hs)
     monkeypatch.setattr(api_routing, "require_hs", lambda _: None)
+    async with client._transport.app.state.session_factory() as session:
+        await settings_store.set_agent_all(session, {})  # база одна на файл
 
     async def resolve_after_kind_changes(dst):
         changed = await client.post("/api/nodes/70/meta", headers=headers, json={

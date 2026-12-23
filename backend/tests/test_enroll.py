@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from app import enroll
+from app import enroll, settings_store
 from app.config import Settings
 from tests.conftest import ADMIN_PASSWORD
 
@@ -191,6 +191,12 @@ class _ReuseClient:
                          "ipAddresses": ["100.64.0.4"], "preAuthKey": {"id": "5"}}}
 
 
+def _issued(name):
+    async def get(_session, key_id):
+        return name if key_id == "5" else ""
+    return get
+
+
 async def _status(client, monkeypatch, hostname):
     from app.api import enroll as api_enroll
 
@@ -200,7 +206,8 @@ async def _status(client, monkeypatch, hostname):
     r = await client.post("/api/auth/login",
                           json={"username": "admin", "password": ADMIN_PASSWORD})
     tok = r.json()["access_token"]
-    resp = await client.get(f"/api/enroll/status?key_id=5&hostname={hostname}",
+    monkeypatch.setattr(settings_store, "get_enroll_name", _issued(hostname))
+    resp = await client.get("/api/enroll/status?key_id=5",
                             headers={"Authorization": f"Bearer {tok}"})
     return resp.json(), hs
 

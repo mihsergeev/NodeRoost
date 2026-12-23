@@ -194,7 +194,7 @@ def device_role_targets(rules: list[dict], nodes: list[dict], meta: dict) -> lis
     return out
 
 
-async def _refuse_inert_rules(rules, nodes: list[dict], meta: dict) -> None:
+async def _refuse_inert_rules(rules: list[dict], nodes: list[dict], meta: dict) -> None:
     """Отказать в правиле, которое ничего не даст, — вместо тихого выбрасывания.
 
     Сборщик политики отбрасывает правила, ведущие к устройству, к роли, висящей
@@ -210,7 +210,7 @@ async def _refuse_inert_rules(rules, nodes: list[dict], meta: dict) -> None:
         return str(n.get("givenName") or n.get("name") or nid)
 
     for r in rules:
-        src, dst = r.src.model_dump(), r.dst.model_dump()
+        src, dst = r.get("src") or {}, r.get("dst") or {}
         if dst.get("kind") == "node":
             nid = str(dst.get("value") or "")
             node = by_id.get(nid)
@@ -227,9 +227,7 @@ async def _refuse_inert_rules(rules, nodes: list[dict], meta: dict) -> None:
                     f"«{name_of(nid)}» и источник, и цель: сама с собой нода и так "
                     "разговаривает, такое правило ничего не меняет.",
                 )
-    on_device = device_role_targets(
-        [{"dst": r.dst.model_dump()} for r in rules], nodes, meta
-    )
+    on_device = device_role_targets(rules, nodes, meta)
     if on_device:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -300,7 +298,11 @@ async def put_rules(
                 status.HTTP_400_BAD_REQUEST, f"Ноды {gone[0]} больше нет — обновите список"
             )
         meta = await settings_store.get_node_meta(session)
-        await _refuse_inert_rules(body.rules, nodes, meta)
+        # Только новое: правило, которое перестало работать раньше, не должно
+        # мешать правке остальных, в том числе снятию чужого доступа.
+        await _refuse_inert_rules(
+            ruleterm.widening(rules_dicts, _as_submitted(prev)), nodes, meta
+        )
         async with settings_store.atomic_update(session):
             if body.revision != _rules_revision(await settings_store.get_acl_rules(session)):
                 raise _rules_conflict()

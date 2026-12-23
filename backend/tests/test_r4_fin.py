@@ -287,6 +287,7 @@ async def test_tags_and_routes_call_headscale_outside_the_settings_lock(session,
 
     hs = _Control(_servers("5"))
     _patch(monkeypatch, api_nodes, hs)
+    hs.nodes["5"]["approvedRoutes"] = ["10.5.0.0/24"]
     await settings_store.set_agent_all(session, {"5": {"routes": ["10.5.0.0/24"]}})
     await set_tags("5", NodeTagsIn(tags=["servers", "web"]), None, USER, session)
     await set_routes("5", NodeRoutesIn(routes=["10.5.0.0/24"]), None, USER, session)

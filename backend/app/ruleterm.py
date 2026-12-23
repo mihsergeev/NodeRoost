@@ -153,7 +153,13 @@ def changes(new: list[dict], old: list[dict], names: dict[str, str], limit: int 
     """Что изменилось в наборе - для журнала: + выдано, ~ срок или заметка, - снято.
     limit - знаков: журнал хранит до 2000, и приписка об остатке должна уместиться."""
     def flat(rules: list[dict]) -> dict[tuple, dict]:
-        return {key: {**r, "ports": key[2]} for r in rules for key in grants(r)}
+        # Два правила на одну пару и порт: действует то, что дольше (_until).
+        out: dict[tuple, dict] = {}
+        for r in rules:
+            for key in grants(r):
+                if key not in out or expiry(r) > expiry(out[key]):
+                    out[key] = {**r, "ports": key[2]}
+        return out
 
     was, now = flat(old), flat(new)
     lines = [f"+ {describe(r, names)}" for key, r in now.items() if key not in was]

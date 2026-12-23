@@ -56,6 +56,8 @@ async def expire_due(
         return 0
     async with session_factory() as session:
         if not any(ruleterm.is_expired(r) for r in await settings_store.get_acl_rules(session)):
+            # Просроченное правило могли убрать руками: следующий сбой - уже новый.
+            _failing_since, _stuck_alerted = None, False
             return 0
     client = get_client(settings)
     async with policy_apply.write_lock(), session_factory() as session:

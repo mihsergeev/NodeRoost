@@ -501,6 +501,9 @@ class EnrollStatusOut(BaseModel):
     node: NodeOut | None = None
     # Имя, под которым эта машина уже стояла в сети: запись переиспользована.
     reused_from: str | None = None
+    # Запрошенное имя занято (другой нодой или DNS-записью): нода осталась под
+    # своим, переименовать ее можно в карточке.
+    name_busy: bool = False
 
 
 # --- ACL-политика ---
@@ -1037,6 +1040,10 @@ class DnsRecordListItem(DnsRecordIn):
 
 class DnsRecordsUpdateIn(StepUpFields):
     records: list[DnsRecordListItem] = Field(default_factory=list, max_length=200)
+    # Версия списка, который правили (DnsRecordsOut.revision). Список заменяется
+    # целиком, и без нее вторая вкладка молча удаляла имена, добавленные в первой.
+    # Не прислали (скрипты, работавшие с API раньше) - не сверяем.
+    revision: str | None = None
 
     @model_validator(mode="after")
     def _no_dupes(self) -> "DnsRecordsUpdateIn":
@@ -1088,6 +1095,7 @@ class CaSettingsIn(StepUpFields):
 
 class DnsRecordsOut(BaseModel):
     records: list[DnsRecordOut] = []
+    revision: str = ""
     ca: CaInfo = CaInfo()
     # headscale уже знает про наш файл (иначе записи никуда не раздаются)
     active: bool = False

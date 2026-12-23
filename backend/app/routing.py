@@ -531,6 +531,11 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
         if not agents and not derived:
             return False
         meta = await settings_store.get_node_meta(session)
+        targets = {
+            str((r.get("dst") or {}).get("value") or "")
+            for r in await settings_store.get_acl_rules(session)
+            if (r.get("dst") or {}).get("kind") == "node"
+        }
         kind_changed = False
         nodes = await client.get_nodes()
         # id, занятый другой машиной: маршруты и учет одобрений в панели -
@@ -561,6 +566,15 @@ async def reconcile_approvals(session: AsyncSession, client) -> bool:
             stale = mine - (want | requested)
             added = want - approved
             target = (approved - stale) | added
+            if (
+                kind == "server"
+                and nid in targets
+                and effective_kind({**node, "approvedRoutes": sorted(target)}, meta) != "server"
+            ):
+                # Сервером ноду делал только снимаемый маршрут, а на нее ведут
+                # правила доступа: став устройством, она молча выпала бы из них.
+                await settings_store.set_node_meta(session, nid, kind="server")
+                meta[nid] = {**(meta.get(nid) or {}), "kind": "server"}
             if added:
                 # Учет пишем до запроса. Если ответ потеряется после записи
                 # в Headscale, коллектор всё равно сможет отозвать маршрут.

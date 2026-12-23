@@ -8,7 +8,7 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 
 from anyio import CancelScope
@@ -295,19 +295,84 @@ PENDING_META_KEY = "node_meta_pending"
 
 @serialized
 async def stash_node_meta(
-    session: AsyncSession, name: str, entry: dict, old_id: str = "", key_id: str = ""
+    session: AsyncSession, name: str, entry: dict, old_id: str = "", key_id: str = "",
+    until: str = "",
 ) -> None:
     """Отложить заметку до регистрации одноразовым ключом переподключения.
 
     Имя остаётся ключом записи для совместимости с сохранёнными заметками.
-    Старый id нужен для перевода ссылок на новую ноду.
+    Старый id нужен для перевода ссылок на новую ноду. until - срок ключа: после
+    него вернуться по этой записи уже некому (см. waiting_ids).
     """
     if not name or (not entry and not old_id):
         return
     raw = await _get_raw(session, PENDING_META_KEY)
     pending = json.loads(raw) if raw else {}
-    pending[name] = {"meta": entry, "old_id": str(old_id), "key_id": str(key_id)}
+    pending[name] = {
+        "meta": entry, "old_id": str(old_id), "key_id": str(key_id), "until": until,
+    }
     await _set_raw(session, PENDING_META_KEY, json.dumps(pending, ensure_ascii=False))
+
+
+# Нода могла подключиться в последний момент, а перенос ждать headscale.
+_PENDING_SLACK = timedelta(days=1)
+
+
+async def waiting_ids(session: AsyncSession, now: datetime | None = None) -> set[str]:
+    """Прежние id нод, ждущих переподключения: их ссылки переведет на новый id
+    claim_pending_meta, снимать их нельзя. Ключ истек - ждать больше некого: раньше
+    брошенное переподключение держало настройки удаленной ноды бессрочно."""
+    raw = await _get_raw(session, PENDING_META_KEY)
+    try:
+        pending = json.loads(raw) if raw else {}
+    except ValueError:
+        pending = {}
+    if not isinstance(pending, dict):
+        return set()
+    limit = (now or datetime.now(timezone.utc)) - _PENDING_SLACK
+    out: set[str] = set()
+    for entry in pending.values():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            until = datetime.fromisoformat(str(entry.get("until") or ""))
+        except ValueError:
+            until = None  # запись до 0.37: срок неизвестен
+        if until is None or until > limit:
+            out.add(str(entry.get("old_id") or ""))
+    return out - {""}
+
+
+# {id ключа: {name, until}} - под каким именем подключали машину этим ключом
+ENROLL_NAMES_KEY = "enroll_names"
+
+
+@serialized
+async def save_enroll_name(session: AsyncSession, key_id: str, name: str, until: str) -> None:
+    raw = await _get_raw(session, ENROLL_NAMES_KEY)
+    now = datetime.now(timezone.utc).isoformat()
+    data = {
+        k: v for k, v in (json.loads(raw) if raw else {}).items()
+        if str(v.get("until", "")) > now
+    }
+    data[str(key_id)] = {"name": name, "until": until}
+    await _set_raw(session, ENROLL_NAMES_KEY, json.dumps(data, ensure_ascii=False))
+
+
+async def get_enroll_name(session: AsyncSession, key_id: str) -> str:
+    """Имя, выданное вместе с ключом, пока ключ жив и имя не применили."""
+    raw = await _get_raw(session, ENROLL_NAMES_KEY)
+    item = (json.loads(raw) if raw else {}).get(str(key_id)) or {}
+    alive = str(item.get("until", "")) > datetime.now(timezone.utc).isoformat()
+    return str(item.get("name") or "") if alive else ""
+
+
+@serialized
+async def drop_enroll_name(session: AsyncSession, key_id: str) -> None:
+    raw = await _get_raw(session, ENROLL_NAMES_KEY)
+    data = json.loads(raw) if raw else {}
+    if data.pop(str(key_id), None) is not None:
+        await _set_raw(session, ENROLL_NAMES_KEY, json.dumps(data, ensure_ascii=False))
 
 
 def _pending_claims(pending: dict, meta: dict, nodes: list[dict]):
