@@ -239,6 +239,7 @@ ss() { return 1; }
 ip() { return 1; }
 iptables() { return 1; }
 ip6tables() { return 1; }
+openssl() { return 1; }
 timeout() { shift; "$@"; }
 tailscale() {
   log "tailscale $*"
@@ -691,7 +692,7 @@ async def test_a_stale_window_does_not_drop_dns_names(api, dns_env):  # noqa: F8
 # --- установка и восстановление -------------------------------------------------------
 
 OPS = Path(__file__).resolve().parents[2] / "ops"
-LINUX = sys.platform == "linux"
+LINUX = sys.platform == "linux" and shutil.which("bash") is not None
 
 
 @pytest.mark.skipif(not LINUX, reason="scripts run on a Linux host")
@@ -752,6 +753,9 @@ def test_an_interrupted_restore_starts_the_services_again(tmp_path, name):
         f'kill -{name} "$(cat {tmp_path}/pid)"; }} ;;\nesac\nexit 0\n'
     )
     docker.chmod(0o755)
+    chown = docker.parent / "chown"  # тест идет и не от root
+    chown.write_text("#!/bin/sh\n")
+    chown.chmod(0o755)
     text = (OPS / "restore.sh").read_text(encoding="utf-8")
     text = text.replace("/run/", f"{tmp_path}/").replace("/var/log/", f"{tmp_path}/")
     (tmp_path / "restore.sh").write_text(text)
