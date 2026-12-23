@@ -85,6 +85,7 @@ async def panel(api, monkeypatch):  # noqa: F811
 
     async def ask(*lines, me="100.64.0.2 fd7a:115c:a1e0::2") -> list[int]:
         """Номера с единицы среди lines (первую строку, «self», не считаем)."""
+        ratelimit._hits.clear()
         body = "\n".join([f"self {me}", *(f"{x} 50000" for x in lines)]) + "\n"
         r = await api.post("/agent/-/sessions", content=body, headers=TOKEN)
         assert r.status_code == 200, r.text

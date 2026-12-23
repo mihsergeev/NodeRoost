@@ -36,7 +36,8 @@ NAME="@@NAME@@"
 # на машине, которую подключают, могут быть и другие пользователи. Симлинк,
 # подложенный заранее под предсказуемое имя, увёл бы запись root по чужому пути.
 NRTMP=$(mktemp -d)
-trap 'rm -rf "$NRTMP"' EXIT INT TERM
+trap 'rm -rf "$NRTMP"' EXIT
+trap 'exit 130' INT TERM
 
 ARCH=$(uname -m)
 case "$ARCH" in
@@ -100,6 +101,12 @@ fi
 # или из чужого тайлнета). Tailscale в этом случае отказывается менять сервер и
 # просит --force-reauth — раньше скрипт просто падал с его английской строкой.
 # Пробуем как обычно, а на этом отказе переспрашиваем с force-reauth, сказав почему.
+# --reset снимает и то, что поставил агент панели: маршруты и выход через шлюз.
+# Стираем его отметку «применено», чтобы он поставил их снова: сам он сравнивает
+# только задание, а оно не изменилось. До - на случай обрыва, после - на случай
+# прогона агента, который шел в это же время.
+AGENT_STATE=/lib65/noderoost-agent/state
+rm -f "$AGENT_STATE"
 if ! tailscale up --reset --login-server="$LOGIN" --authkey="$KEY" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
     if grep -q "force-reauth" "$NRTMP/nr-up.err"; then
         echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
@@ -110,7 +117,7 @@ if ! tailscale up --reset --login-server="$LOGIN" --authkey="$KEY" --hostname="$
         exit 1
     fi
 fi
-rm -f "$NRTMP/nr-up.err"
+rm -f "$NRTMP/nr-up.err" "$AGENT_STATE"
 # Докладываем то, ЧТО ЕСТЬ, а не то, что просили. На машине, уже подключённой к
 # этой сети, `tailscale up` возвращает 0 при любом ключе — ключ ей не нужен, и
 # скрипт с просроченным ключом бодро писал «нода подключена», хотя в панели не
@@ -301,7 +308,8 @@ NAME="@@NAME@@"
 # Свой каталог вместо фиксированных имён в общем /tmp: часть команд ниже идёт
 # под sudo, а предсказуемое имя в общем каталоге можно подменить симлинком.
 NRTMP=$(mktemp -d)
-trap 'rm -rf "$NRTMP"' EXIT INT TERM
+trap 'rm -rf "$NRTMP"' EXIT
+trap 'exit 130' INT TERM
 
 if ! command -v tailscale >/dev/null 2>&1; then
   if ! command -v brew >/dev/null 2>&1; then
@@ -576,7 +584,8 @@ fi
 # блок сертификата пишет во временный каталог: без него "$NRTMP" пуст и файл
 # ложился в корень файловой системы
 NRTMP=$(mktemp -d)
-trap 'rm -rf "$NRTMP"' EXIT INT TERM
+trap 'rm -rf "$NRTMP"' EXIT
+trap 'exit 130' INT TERM
 @@CABLOCK@@
 echo "NodeRoost: отпечаток поставленного сертификата —"
 echo "  @@FP@@"

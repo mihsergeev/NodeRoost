@@ -496,8 +496,12 @@ async def request_agent_update(
 async def _wanted_hash(session, node_id: str, cfg: dict) -> str:
     """sha256 состояния, которое панель отдаёт ноде СЕЙЧАС, — ровно того текста,
     что агент кладёт в файл и хеширует у себя."""
+    return hashlib.sha256((await _state_body(session, node_id, cfg)).encode()).hexdigest()
+
+
+async def _state_body(session, node_id: str, cfg: dict) -> str:
     want_exit = bool(cfg.get("exit", False))
-    body = agent.state_body(
+    return agent.state_body(
         await _wanted_routes(session, node_id, cfg),
         want_exit,
         # Записи, сохраненные до проверки в API: раздающая выход нода чужим не
@@ -505,7 +509,6 @@ async def _wanted_hash(session, node_id: str, cfg: dict) -> str:
         "" if want_exit else str(cfg.get("use_exit") or ""),
         "true",
     )
-    return hashlib.sha256(body.encode()).hexdigest()
 
 
 @public_router.get("/agent/{token}/setup")
@@ -587,12 +590,7 @@ async def agent_state(token: AgentToken, request: Request, session: SessionDep) 
     if await _node_gone(node_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
     await settings_store.touch_agent_poll(session, token)
-    body = agent.state_body(
-        await _wanted_routes(session, node_id, cfg),
-        bool(cfg.get("exit", False)),
-        str(cfg.get("use_exit") or ""),
-        "true",
-    )
+    body = await _state_body(session, node_id, cfg)
     settings = get_settings()
     # Заказ обновления живёт в настройках ноды: его ставит администратор кнопкой,
     # и он висит, пока агент не отчитается уже новой версией скрипта.
@@ -641,6 +639,10 @@ async def agent_sessions(token: AgentToken, request: Request, session: SessionDe
     соединения этой ноды, но не передать ей свои данные в команду.
     """
     node_id, _ = await _known(request, session, token)
+    # Агент спрашивает раз в минуту, а каждый запрос идет в headscale и может
+    # писать в журнал: общего лимита публичных ручек тут много.
+    if ratelimit.too_many(f"sessions:{node_id}", limit=sessions.MAX_PER_MINUTE):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Слишком много запросов")
     settings = get_settings()
     if not settings.headscale_api_key:
         return Response(content="", media_type="text/plain")

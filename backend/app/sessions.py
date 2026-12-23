@@ -30,6 +30,9 @@ log = logging.getLogger("noderoost.sessions")
 Conn = tuple[str, int, int]  # адрес клиента, порт ноды, порт клиента
 
 MAX_LINES = 2001
+MAX_PER_MINUTE = 5
+# Поле журнала вмещает 2000 символов: не поместившееся считаем, а не теряем.
+MAX_DETAIL = 1900
 # Агент ждет ответа 15 секунд. Не успели - отвечаем пусто и ничего не пишем в
 # журнал: обрыва не будет.
 TIMEOUT = 10.0
@@ -99,17 +102,26 @@ def denied(
     inbound = [r for r in rules if match(r[1], *here)]
     outbound = [r for r in rules if match(r[0], *here)]
     owner = {ip: n for n in inp.nodes for ip in aclgen._ips(n)}
+    # Правила клиента подбираем один раз на адрес, а не на каждое соединение: на
+    # двух тысячах строк с одного адреса панель иначе замирала на секунды.
+    ports: dict[str, tuple[list[str], list[str]]] = {}
     out: dict[int, str] = {}
     for number, (ip, port, client_port) in conns.items():
         client = owner.get(ip)
         if client is None or client is node:
             continue
-        there = ([ip], node_tags(client))
-        if any(accesscheck._covers(p, port) and match(src, *there) for src, _, p in inbound):
+        if ip not in ports:
+            there = ([ip], node_tags(client))
+            ports[ip] = (
+                sorted({p for src, _, p in inbound if match(src, *there)}),
+                sorted({p for _, dst, p in outbound if match(dst, *there)}),
+            )
+        allowed, allowed_back = ports[ip]
+        if any(accesscheck._covers(p, port) for p in allowed):
             continue
         # Программа может звонить наружу со своего слушаемого порта: такое
         # соединение разрешает правило в обратную сторону.
-        if any(accesscheck._covers(p, client_port) and match(dst, *there) for _, dst, p in outbound):
+        if any(accesscheck._covers(p, client_port) for p in allowed_back):
             continue
         out[number] = str(client.get("id", ""))
     return out
@@ -161,4 +173,15 @@ async def _record(
             for (who, port), n in times.items() if n == count
         )
         if rows:
-            await audit.record(session, "panel", action, node_id, "; ".join(rows))
+            await audit.record(session, "panel", action, node_id, _joined(rows))
+
+
+def _joined(rows: list[str]) -> str:
+    size = shown = 0
+    for row in rows:
+        size += len(row) + 2
+        if size > MAX_DETAIL:
+            break
+        shown += 1
+    rest = len(rows) - shown
+    return "; ".join(rows[:shown]) + (f" и еще {rest}" if rest else "")

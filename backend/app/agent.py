@@ -114,7 +114,11 @@ TMPD=\$(mktemp -d)
 # Каталог, а не одиночный файл: производные имена (\$TMP.ca, \$TMP.crt) mktemp
 # не защищает - они предсказуемы, общий /tmp читаем всем, а между созданием
 # и записью стоят сетевые запросы. В своём каталоге подменять нечего.
-trap 'rm -rf "\$TMPD"' EXIT INT TERM
+trap 'rm -rf "\$TMPD"' EXIT
+# По сигналу выходим. Без exit прогон шел дальше уже без своих файлов, читал
+# задание как пустое и снимал с ноды маршруты и выход, а отметка «применено»
+# оставалась прежней, и следующие прогоны их не возвращали.
+trap 'exit 143' INT TERM HUP
 TMP="\$TMPD/state"
 # Демон не запущен — значит, его остановили намеренно. Не поднимаем и не шумим.
 systemctl is-active --quiet tailscaled 2>/dev/null || {
@@ -258,10 +262,17 @@ if [ -n "\$WANT_REL" ] && [ -n "\$AGENT_PUB_B64" ] && [ "\$WANT_REL" -gt "\$AGEN
     echo "NodeRoost: обновление агента отложено - не создать временный каталог" >&2
   else
   printf '%s' "\$AGENT_PUB_B64" | base64 -d > "\$UPD/agent.pub" 2>/dev/null
-  agent_curl -fsS --max-time 30 --max-filesize 65536 -o "\$UPD/manifest.json" "\$API/manifest" 2>/dev/null
-  agent_curl -fsS --max-time 30 --max-filesize 65536 -o "\$UPD/manifest.sig" "\$API/manifest.sig" 2>/dev/null
-  agent_curl -fsS --max-time 60 --max-filesize 2097152 -o "\$UPD/setup.tmpl" "\$API/setup.tmpl" 2>/dev/null
-  if ! openssl dgst -sha256 -verify "\$UPD/agent.pub" -signature "\$UPD/manifest.sig" \
+  # Обрыв связи и отсутствие openssl - не подмена: о ней говорим, только когда
+  # все скачано и проверять есть чем.
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "NodeRoost: обновление агента отложено - нет openssl, проверить подпись нечем" >&2
+    rm -rf "\$UPD"
+  elif ! { agent_curl -fsS --max-time 30 --max-filesize 65536 -o "\$UPD/manifest.json" "\$API/manifest" 2>/dev/null \
+    && agent_curl -fsS --max-time 30 --max-filesize 65536 -o "\$UPD/manifest.sig" "\$API/manifest.sig" 2>/dev/null \
+    && agent_curl -fsS --max-time 60 --max-filesize 2097152 -o "\$UPD/setup.tmpl" "\$API/setup.tmpl" 2>/dev/null; }; then
+    echo "NodeRoost: обновление агента отложено - не скачалось с панели" >&2
+    rm -rf "\$UPD"
+  elif ! openssl dgst -sha256 -verify "\$UPD/agent.pub" -signature "\$UPD/manifest.sig" \
        "\$UPD/manifest.json" >/dev/null 2>&1; then
     echo "NodeRoost: ПОДПИСЬ ОБНОВЛЕНИЯ НЕВЕРНА — отказ (панель могла быть подменена)" >&2
     rm -rf "\$UPD"
@@ -455,7 +466,15 @@ cut_sessions() {
   # новый ключ), и тогда панель судила бы наши соединения по чужим правилам.
   {
     echo "self \$MESH_IPS"
-    cut -d' ' -f1-3 "\$TMPD/conns" | sort -u | head -n 2000
+    # За раз отдаем не больше 2000. Когда их больше, каждый прогон начинаем с
+    # другого места: иначе хвост списка панель не увидела бы никогда.
+    cut -d' ' -f1-3 "\$TMPD/conns" | sort -u > "\$TMPD/all"
+    ALL=\$(grep -c . "\$TMPD/all"); SKIP=0
+    if [ "\$ALL" -gt 2000 ]; then
+      SKIP=\$((\$(date +%s) / 60 * 2000 % ALL))
+      echo "NodeRoost: соединений из сети \$ALL, за прогон проверяю 2000" >&2
+    fi
+    { tail -n +\$((SKIP + 1)) "\$TMPD/all"; head -n "\$SKIP" "\$TMPD/all"; } | head -n 2000
   } > "\$TMPD/ask"
   # Прежняя панель этой ручки не знает и ответит 404: тогда ничего не рвем.
   CODE=\$(agent_curl -sS --max-time 15 --max-filesize 65536 -X POST --data-binary @"\$TMPD/ask" \
@@ -738,6 +757,10 @@ grep -v -e '^cert=' -e '^script=' -e '^update=' -e '^ca=' "\$TMP" > "\$TMPD/core
 # после успеха: сбойный set (напр. exit-нода ещё не видна в netmap) не «замораживает»
 # повтор. connmark выше применяется каждый запуск независимо от этого.
 if cmp -s "\$TMPD/core" "$DIR/state"; then rm -f "\$TMP" "\$TMPD/core"; exit 0; fi
+# Дальше настройки меняются по частям. Прервись прогон посередине, прежняя отметка
+# врала бы: вернули в панели старое задание - и агент счел бы его уже примененным,
+# оставив на ноде лишний маршрут.
+rm -f "$DIR/state"
 
 # Форвардинг нужен любому узлу, раздающему маршруты (subnet-роутер) — без ip_forward
 # пакеты молча дропаются. Закрепляем в sysctl.d, чтобы пережило ребут.
@@ -860,6 +883,19 @@ _REMOVE = r"""#!/bin/sh
 # NodeRoost — снять агента (нода перестанет получать маршруты из панели).
 set +e
 systemctl disable --now noderoost-agent.timer 2>/dev/null
+# Идущий прогон вернул бы правила, корень CA или самого агента уже после снятия.
+# KILL, а не обычная остановка: агент до релиза 19 по TERM продолжал работу.
+systemctl kill -s KILL noderoost-agent.service 2>/dev/null
+systemctl stop noderoost-agent.service 2>/dev/null
+# Принудительный выход снимаем первым: без правил ниже ответы на входящие
+# ушли бы в шлюз, и вход на сервер по внешнему адресу закрылся бы.
+if [ -f /lib65/noderoost-agent/panel-route ] \
+   || grep -q '^use_exit=.' /lib65/noderoost-agent/state 2>/dev/null; then
+  if command -v timeout >/dev/null 2>&1; then timeout 60 tailscale set --exit-node=
+  else tailscale set --exit-node=; fi \
+    && echo "NodeRoost: выход в интернет через шлюз снят." \
+    || echo "NodeRoost: не удалось снять выход через шлюз. Снимите сами: tailscale set --exit-node=" >&2
+fi
 rm -f /etc/systemd/system/noderoost-agent.service /etc/systemd/system/noderoost-agent.timer
 systemctl daemon-reload 2>/dev/null
 # снять connmark-правила сохранения inbound (иначе повиснут после удаления агента)
