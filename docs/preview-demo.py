@@ -57,6 +57,9 @@ class DemoState:
             self.agents[node["id"]] = agent
         self.lock = threading.RLock()
         self.direction_seq = 2
+        self.revision = 0
+        self.responses["/api/policy/rules"].setdefault("revision", "0")
+        self.responses["/api/hs-info/dns-records"].setdefault("revision", "0")
 
     def node(self, node_id: str) -> dict:
         for node in self.nodes:
@@ -103,6 +106,8 @@ class DemoState:
         if method == "GET":
             if path == "/api/nodes":
                 return 200, self.nodes
+            if path == "/api/branding":
+                return 200, {"company_name": "NodeRoost"}
             if path == "/api/nodes/gone":
                 return 200, []
             if path == "/api/agent/outdated":
@@ -206,7 +211,9 @@ class DemoState:
                          "dst_name": "", "problems": [] if rules else [{"code": "no_rule", "name": ""}]}
         if method == "PUT" and path == "/api/policy/rules":
             rules = body.get("rules", [])
-            r[path] = {"rules": rules, "generated": json.dumps({"demo_rules": rules}, indent=2)}
+            self.revision += 1
+            r[path] = {"rules": rules, "revision": str(self.revision),
+                       "generated": json.dumps({"demo_rules": rules}, indent=2)}
             return 200, r[path]
         if method == "POST" and path == "/api/routing/refresh":
             return 200, r["/api/routing"]

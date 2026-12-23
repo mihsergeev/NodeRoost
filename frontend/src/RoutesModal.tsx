@@ -184,7 +184,10 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
     setBusy(true)
     setError(null)
     try {
-      const approved = [...checked]
+      // Галки окно помнит с открытия, а маршруты агента могли смениться прямо в
+      // нем: берем их текущий список, иначе новый маршрут стирался, а убранный
+      // возвращался.
+      const approved = [...manual.filter((r) => checked.has(r)), ...(agent?.routes ?? [])]
       if (node.is_exit_node) approved.push(...EXIT.filter((e) => node.available_routes.includes(e)))
       await stepUp.run(stepUpTexts, () => setNodeRoutes(node.id, approved))
       onSaved()

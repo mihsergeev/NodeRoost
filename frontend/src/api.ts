@@ -717,6 +717,7 @@ export function setCa(body: {
 
 export type DnsRecords = {
   records: DnsRecord[]
+  revision: string
   ca: CaInfo
   active: boolean
   restart_pending: boolean
@@ -734,10 +735,11 @@ export function setDnsRecords(
     enabled: boolean
     cert: boolean
   }[],
+  revision: string,
 ): Promise<DnsRecords> {
   return elevated<DnsRecords>('/api/hs-info/dns-records', {
     method: 'PUT',
-    body: JSON.stringify({ records }),
+    body: JSON.stringify({ records, revision }),
   })
 }
 
@@ -950,6 +952,8 @@ export type EnrollStatus = {
   node: Node | null
   // имя, под которым машина уже стояла в сети (запись переиспользована)
   reused_from?: string | null
+  // запрошенное имя занято, нода осталась под своим
+  name_busy?: boolean
 }
 
 export function enrollNode(name: string, os: NodeOs): Promise<EnrollResult> {
@@ -961,10 +965,9 @@ export function enrollNode(name: string, os: NodeOs): Promise<EnrollResult> {
 
 export function enrollStatus(
   keyId: string,
-  hostname: string,
   signal?: AbortSignal,
 ): Promise<EnrollStatus> {
-  const q = new URLSearchParams({ key_id: keyId, hostname })
+  const q = new URLSearchParams({ key_id: keyId })
   return api<EnrollStatus>(`/api/enroll/status?${q.toString()}`, { signal })
 }
 

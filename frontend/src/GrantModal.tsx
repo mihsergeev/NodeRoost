@@ -50,10 +50,12 @@ export function GrantModal({
   const term = useTerm()
 
   // для IP/подсети разумный порт по умолчанию — «любой» (а не SSH:22), пока
-  // пользователь сам не выбрал порт
+  // пользователь сам не выбрал порт. Порт один на всю выдачу: отмечены и
+  // серверы - оставляем прежний, иначе им молча открылись бы все порты.
+  const onlyDest = !!dest.trim() && picked.size === 0
   useEffect(() => {
-    if (!portTouched && dest.trim()) setPort('*')
-  }, [dest, portTouched])
+    if (!portTouched) setPort(onlyDest ? '*' : (initialPort ?? '22'))
+  }, [onlyDest, portTouched, initialPort])
 
   const options = useMemo(() => {
     // role='target' (кто сюда) — любые ноды/юзеры; role='source' (куда) — только серверы

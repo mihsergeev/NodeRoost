@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import type { AclRule, Node } from './api'
-import { setRuleTerm } from './aclrules'
+import { hasRule, setRuleTerm } from './aclrules'
 import { portLabel, selLabel } from './aclui'
 import { useI18n } from './i18n'
 import { TermFields, useTerm } from './TermFields'
@@ -24,7 +24,8 @@ export function TermModal({
   const titleId = useId()
   useModalDismiss(onClose)
   const term = useTerm({ expires_at: rule.expires_at ?? '', note: rule.note ?? '' })
-  const ready = term.value() !== null
+  const gone = !hasRule(rules, rule)
+  const ready = term.value() !== null && !gone
 
   return (
     <div className="modal-backdrop">
@@ -44,6 +45,9 @@ export function TermModal({
           </p>
         )}
         <TermFields term={term} dsts={[rule.dst]} nodes={nodes} />
+        {gone && (
+          <p className="form-error">{t('Этого доступа уже нет: закончился срок или его сняли.')}</p>
+        )}
         <div className="modal-actions">
           <button className="ghost" onClick={onClose}>
             {t('Отмена')}

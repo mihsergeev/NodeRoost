@@ -226,10 +226,21 @@ export function DnsPage({ onUnauthorized }: Props) {
     await acl.save(next)
     // предупреждение считает сервер: после новых правил спрашиваем его заново
     try {
-      setRecs(await getDnsRecords())
+      showRecs(await getDnsRecords())
     } catch (err) {
       handle(err)
     }
+  }
+
+  // Свежий список с сервера. Незаконченную правку не трогаем: ее при сохранении
+  // остановит сверка версии, если список успели изменить.
+  function showRecs(next: DnsRecords) {
+    if (dirty) {
+      setRecs((prev) => prev && { ...next, revision: prev.revision })
+      return
+    }
+    setRecs(next)
+    setRows(rowsOf(next))
   }
 
   async function save() {
@@ -256,7 +267,7 @@ export function DnsPage({ onUnauthorized }: Props) {
           hint: t('Имя меняет, куда ноды попадают по этому адресу. Подтвердите паролем.'),
           action: t('Сохранить'),
         },
-        () => setDnsRecords(records),
+        () => setDnsRecords(records, recs.revision),
       )
       setRecs(updated)
       setRows(rowsOf(updated))
@@ -264,6 +275,15 @@ export function DnsPage({ onUnauthorized }: Props) {
       setSaved(true)
     } catch (err) {
       handle(err)
+      if (err instanceof ApiError && err.status === 409) {
+        try {
+          const fresh = await getDnsRecords()
+          setRecs(fresh)
+          setRows(rowsOf(fresh))
+        } catch (reloadErr) {
+          handle(reloadErr)
+        }
+      }
     } finally {
       setBusy(false)
     }
@@ -651,7 +671,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                 <div className="dns-actions">
                   <button
                     className="danger small"
-                    disabled={caBusy}
+                    disabled={caBusy || !Number.isInteger(years) || years < 1 || years > 30}
                     onClick={async () => {
                       if (
                         !window.confirm(

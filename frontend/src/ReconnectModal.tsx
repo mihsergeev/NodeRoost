@@ -23,10 +23,15 @@ type Props = {
 export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
-  const dismiss = useModalDismiss(onClose)
   const stepUp = useStepUp(onUnauthorized)
   const [os, setOs] = useState<NodeOs>('linux')
   const [busy, setBusy] = useState(false)
+  // Пока ключ готовится, окно не закрываем: запись ноды уже удаляется, а
+  // одноразовый скрипт показать было бы негде.
+  const close = () => {
+    if (!busy) onClose()
+  }
+  const dismiss = useModalDismiss(close)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<EnrollResult | null>(null)
   const [newIp, setNewIp] = useState<string | null>(null)
@@ -42,7 +47,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
       if (!alive || pending || getToken() !== token) return
       pending = true
       try {
-        const s = await enrollStatus(result.key_id, result.hostname, AbortSignal.timeout(10000))
+        const s = await enrollStatus(result.key_id, AbortSignal.timeout(10000))
         if (alive && getToken() === token && s.connected && s.node) {
           // Сервер переносит настройки по ключу подключения. Запись из
           // старой карточки здесь могла бы перезаписать более свежую правку.
@@ -127,7 +132,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Переподключить «{name}»', { name: node.name })}</h3>
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={close} disabled={busy}>
             {t('Закрыть')}
           </button>
         </div>
@@ -153,7 +158,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
             </div>
             {error && <p className="form-error">{error}</p>}
             <div className="modal-actions">
-              <button className="ghost" onClick={onClose}>
+              <button className="ghost" onClick={close} disabled={busy}>
                 {t('Отмена')}
               </button>
               <button onClick={start} disabled={busy}>

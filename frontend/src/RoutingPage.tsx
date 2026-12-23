@@ -460,6 +460,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
                   <span className="muted small">{rows.length}</span>
                 </button>
                 {open && (
+                  <div className="table-scroll">
                   <table className="keys-table dir-table">
                     <thead>
                       <tr>
@@ -521,6 +522,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 )}
               </div>
             )

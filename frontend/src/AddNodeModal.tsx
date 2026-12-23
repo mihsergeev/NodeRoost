@@ -43,6 +43,8 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
   const [connected, setConnected] = useState(false)
   // имя старой записи, если машина уже была в сети
   const [reused, setReused] = useState<string | null>(null)
+  // запрошенное имя занято: под каким нода осталась на самом деле
+  const [busyName, setBusyName] = useState<string | null>(null)
   // headscale дал новой машине id, который раньше был у другой: тип и агента
   // можно задать только после «Принять машину»
   const [taken, setTaken] = useState<Pick<Node, 'id' | 'name'> | null>(null)
@@ -88,7 +90,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
       request = controller
       const deadline = setTimeout(() => controller.abort(), 10000)
       try {
-        const s = await enrollStatus(result.key_id, result.hostname, controller.signal)
+        const s = await enrollStatus(result.key_id, controller.signal)
         if (!active() || !s.connected) return
         clearInterval(poll)
         setError(null)
@@ -113,6 +115,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         if (!active()) return
         setConnected(true)
         setReused(s.reused_from || null)
+        setBusyName((s.name_busy && s.node?.name) || null)
         enrolled()
         if (kind === 'server' && s.node && !isTaken && !cancelled) {
           try {
@@ -380,6 +383,15 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
                 </button>
                 {acceptMachines.error && <p className="form-error" role="alert">{acceptMachines.error}</p>}
               </div>
+            )}
+
+            {connected && busyName && (
+              <p className="form-error" role="status">
+                {t('Имя «{want}» уже занято, нода подключена под именем «{name}». Переименовать ее можно в карточке.', {
+                  want: result.hostname,
+                  name: busyName,
+                })}
+              </p>
             )}
 
             {connected && reused && (

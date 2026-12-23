@@ -25,6 +25,7 @@ const ACTIONS: Record<string, string> = {
   node_chown: 'Смена владельца',
   node_routes: 'Маршруты ноды',
   node_expire: 'Истёк ключ ноды',
+  node_accept: 'Машина принята',
   node_delete: 'Удалена нода',
   node_refs_cleanup: 'Сняты ссылки на удаленную ноду',
   node_refs_held: 'Ссылки на исчезнувшие ноды оставлены',

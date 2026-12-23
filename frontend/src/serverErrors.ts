@@ -117,8 +117,8 @@ export const SERVER_EN: [string, string][] = [
     'Invalid role name "{a}": Latin letters, digits, hyphen, dot, _',
   ],
   [
-    'Нода - цель правил доступа, а к устройствам доступ не открывают: эти правила перестали бы работать. Сначала уберите их в «Доступах» или оставьте тип «Сервер».',
-    'This node is a target of access rules, and devices cannot be opened for access: these rules would stop working. First remove them in "Access" or keep the type "Server".',
+    'Нода - цель правил доступа, а к устройствам доступ не открывают: эти правила перестали бы работать. Сначала уберите их в «Доступах» или задайте ноде тип «Сервер».',
+    'This node is a target of access rules, and devices cannot be opened for access: these rules would stop working. First remove them in "Access" or set the node type to "Server".',
   ],
   ['Нода не может выходить в интернет через саму себя.', 'A node cannot go online through itself.'],
   [
@@ -156,7 +156,15 @@ export const SERVER_EN: [string, string][] = [
     'Роль «{a}» висит и на устройстве, поэтому целью быть не может: иначе доступ открылся бы и к личной машине. Снимите роль с устройства или выберите другую.',
     'Role "{a}" is also set on a device, so it cannot be a target: access to a personal machine would open too. Remove the role from the device or choose another one.',
   ],
+  [
+    'Имена изменили в другом окне. Список обновлен - повторите правку.',
+    'The names were changed in another window. The list has been refreshed - make your change again.',
+  ],
   ['Ноды {a} больше нет — обновите список', 'Node {a} no longer exists - refresh the list'],
+  [
+    '{a}: сертификат выпускается для имени до {b} символов',
+    '{a}: a certificate can be issued for a name of up to {b} characters',
+  ],
   ['Срок доступа уже прошел - выберите дату в будущем', 'The access term has already passed - choose a date in the future'],
   // accesscheck.py
   ['headscale вернул пустой список нод', 'headscale returned an empty list of nodes'],

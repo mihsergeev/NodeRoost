@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 // стек открытых модалок (их onClose): Escape закрывает ВЕРХНЮЮ (последнюю),
 // чтобы во вложенных окнах не закрывались сразу оба
@@ -56,11 +56,9 @@ if (typeof document !== 'undefined') {
   document.addEventListener('keydown', onTab, true)
 }
 
-function push(close: () => void): () => void {
+function push(close: () => void, opener: HTMLElement | null): () => void {
   stack.push(close)
-  prevFocus.push(
-    document.activeElement instanceof HTMLElement ? document.activeElement : null,
-  )
+  prevFocus.push(opener)
   if (!escBound) {
     document.addEventListener('keydown', onEsc)
     escBound = true
@@ -92,6 +90,11 @@ function push(close: () => void): () => void {
 export function useModalDismiss(onClose: () => void) {
   const ref = useRef(onClose)
   ref.current = onClose
-  useEffect(() => push(() => ref.current()), [])
+  // Запоминаем при первой отрисовке: к моменту эффекта поле с autoFocus уже
+  // забрало фокус, и возвращать его было бы некуда.
+  const [opener] = useState(() =>
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  )
+  useEffect(() => push(() => ref.current(), opener), [opener])
   return () => {}
 }

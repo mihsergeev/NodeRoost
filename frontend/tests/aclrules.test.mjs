@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  expandRules, leftText, replacedTerms, sessionsOutlive, setRuleTerm, termExpiry, toggleRule, toLocalInput,
+  expandRules, hasRule, leftText, replacedTerms, sessionsOutlive, setRuleTerm, termExpiry, toggleRule, toLocalInput,
 } from '../src/aclrules.ts'
 
 const node = (value) => ({ kind: 'node', value })
@@ -94,4 +94,12 @@ test('the time left is rounded so that it never promises more', () => {
   assert.equal(left('2030-01-01T00:00:30Z'), 'еще 1 мин')
   assert.equal(left('2030-01-01T05:59:00Z'), 'еще 5 ч')
   assert.equal(left('2030-01-04T00:00:00Z'), 'еще 3 дн.')
+})
+
+test('a window with an access that has ended notices that it is gone', () => {
+  const rules = [rule('22,443')]
+  assert.equal(hasRule(rules, rule('443')), true)
+  assert.equal(hasRule(rules, rule('22,443')), true)
+  assert.equal(hasRule(rules, rule('80')), false)
+  assert.equal(hasRule([], rule('22')), false)
 })

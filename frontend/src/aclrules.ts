@@ -74,6 +74,12 @@ export function setRuleTerm(rules: AclRule[], rule: AclRule, term: RuleTerm): Ac
   return all.map((r) => (pairKey(r.src, r.dst, r.ports) === key ? { ...r, ...term } : r))
 }
 
+// Есть ли еще доступ в списке: срок мог выйти, пока окно с ним было открыто.
+export function hasRule(rules: AclRule[], rule: AclRule): boolean {
+  const known = new Set(expandRules(rules).map((r) => pairKey(r.src, r.dst, r.ports)))
+  return expandRules([rule]).some((r) => known.has(pairKey(r.src, r.dst, r.ports)))
+}
+
 // Где снятый доступ не оборвет уже открытое соединение: серверы без агента,
 // который это умеет, и адреса за нодой (соединение идет через нее насквозь).
 export function sessionsOutlive(

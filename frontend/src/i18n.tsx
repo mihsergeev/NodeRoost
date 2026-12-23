@@ -293,6 +293,11 @@ const EN: Record<string, string> = {
   'Описание ноды': 'Node description',
   'Смена владельца': 'Owner changed',
   'Маршруты ноды': 'Node routes',
+  'Машина принята': 'Machine accepted',
+  'Имя «{want}» уже занято, нода подключена под именем «{name}». Переименовать ее можно в карточке.':
+    'The name “{want}” is already taken, so the node joined as “{name}”. You can rename it in its card.',
+  'Этого доступа уже нет: закончился срок или его сняли.':
+    'This access no longer exists: its term ended or it was removed.',
   'Истёк ключ ноды': 'Node key expired',
   'Удалена нода': 'Node deleted',
   'Слишком широкие зоны DNS: {zones}. Они перехватывают у нод имена за пределами сети. Смените базовый домен, уберите такие имена из списка или удалите зону из dns.nameservers.split в config.yaml.':

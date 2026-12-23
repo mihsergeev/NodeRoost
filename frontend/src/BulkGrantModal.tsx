@@ -56,7 +56,7 @@ export function BulkGrantModal({
 
   // внешний адрес → порт по умолчанию «любой» (а не SSH:22), пока не выбрали сами
   useEffect(() => {
-    if (!portTouched && destKind === 'external') setPort('*')
+    if (!portTouched) setPort(destKind === 'external' ? '*' : 'custom')
   }, [destKind, portTouched])
 
   const roles = useMemo(() => roleList(nodes), [nodes])
@@ -114,7 +114,7 @@ export function BulkGrantModal({
         ? [...targets]
             // если источник ровно один и он же цель — показывать эту пару нельзя,
             // она не создастся
-            .filter((tg) => !(who.size === 1 && who.has(tg)))
+            .filter((tg) => !(who.size === 1 && tg.startsWith('node:') && who.has(tg)))
             .map(label)
             .join(', ')
         : dest.trim()
