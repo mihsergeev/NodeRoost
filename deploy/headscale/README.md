@@ -1,7 +1,7 @@
 # Headscale reverse DNS backport
 
 This optional image applies the IPv4 reverse-zone fix from upstream
-[PR #3482](https://github.com/juanfont/headscale/pull/3482) to Headscale v0.29.8.
+[PR #3482](https://github.com/juanfont/headscale/pull/3482) to Headscale v0.29.9.
 Octet-aligned pools, such as `172.16.0.0/16`, produce one reverse DNS route
 instead of 256. Non-aligned prefixes retain their exact reverse-zone coverage.
 
@@ -21,10 +21,10 @@ docker run --rm noderoost-headscale:dns-20261115 version -o json
 
 The Go 1.27.5 builder checks the upstream revision, applies the patch, runs the complete
 `hscontrol/util` test package, and compiles a static binary with VCS metadata.
-Go derives the version from the v0.29.8 tag and marks the patched tree dirty,
+Go derives the version from the v0.29.9 tag and marks the patched tree dirty,
 so the binary identifies itself separately from the unmodified release.
 
-The final image inherits the pinned official v0.29.8 runtime and replaces only
+The final image inherits the pinned official v0.29.9 runtime and replaces only
 `/ko-app/headscale`. Its CA certificates, user, entrypoint, and environment stay
 inherited. Source, Git metadata, build tools, and dependencies remain in the
 builder stage. This directory does not change the deployment or panel version.

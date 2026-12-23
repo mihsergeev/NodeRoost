@@ -51,7 +51,7 @@ services:
     # панелью. NODEROOST_HEADSCALE_IMAGE в .env - только для своего образа
     # (например local/... из deploy/headscale): закрепленный там образ
     # ops/update.sh не меняет и лишь предупреждает о расхождении с релизом.
-    image: ${NODEROOST_HEADSCALE_IMAGE:-headscale/headscale:0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0}
+    image: ${NODEROOST_HEADSCALE_IMAGE:-headscale/headscale:0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8}
     restart: unless-stopped
     logging: *default-logging
     security_opt:
