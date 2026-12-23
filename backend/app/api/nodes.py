@@ -14,6 +14,7 @@ from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.deps import CurrentUser, NodeIdPath, SessionDep
 from app.hs_client import HeadscaleError, get_client
 from app.hs_util import hs_call, norm_ts, require_hs
+from app.models import NodeMetricSample
 from app.nodekind import editable_tags, effective_kind, is_online, node_tags
 from app.policy_apply import apply_policy, declare_tags, require_policy, write_lock
 from app.schemas import (  # noqa: I001
@@ -1180,5 +1181,13 @@ async def delete_node(
             await settings_store.clear_node_meta(session, node_id)
             await settings_store.forget_node_refs(session, node_id)
         await audit.record(session, user.username, "node_delete", node_id, client_ip(request))
+        try:
+            if not await client.get_nodes():
+                # Удалили последнюю: пустой список теперь законный, и коллектор не
+                # должен принять его за потерю базы headscale (_had_nodes).
+                session.add(NodeMetricSample(total=0, online=0))
+                await session.commit()
+        except HeadscaleError:
+            pass  # нода уже удалена, а коллектор спросит список сам
         # Набор серверов мог измениться после удаления.
         await apply_policy(session, client, settings)

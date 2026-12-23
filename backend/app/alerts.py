@@ -218,7 +218,7 @@ def _fmt_group(
 
 
 async def reconcile_selfcheck(
-    session: AsyncSession, settings: Settings, ok: bool
+    session: AsyncSession, settings: Settings, ok: bool, *, empty: bool = False
 ) -> str | None:
     """Самоконтроль панели: алерт, когда control-сервер headscale упал/поднялся.
 
@@ -270,6 +270,11 @@ async def reconcile_selfcheck(
             "🔥 NodeRoost: control-сервер headscale недоступен — ноды не "
             "опрашиваются, статусы устарели"
         )
+        if empty:
+            text = (
+                "🔥 NodeRoost: headscale отвечает, но список нод пуст, хотя ноды были. "
+                "Похоже на потерю базы headscale. Статусы и доступы панель пока не трогает"
+            )
         if alerts_enabled(cfg):
             errors = await send_alert(cfg, text, settings.panel_url or None)
             if all_failed(cfg, errors):

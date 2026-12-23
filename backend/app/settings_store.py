@@ -63,6 +63,11 @@ async def write_lock():
             _held.reset(token)
 
 
+def lock_held() -> bool:
+    """Держит ли замок настроек сам вызывающий запрос."""
+    return _held.get()
+
+
 def serialized(fn):
     """Функция правит настройки: выполняем её по одной за раз."""
 
@@ -853,7 +858,8 @@ async def touch_agent_poll(session: AsyncSession, token: str) -> None:
         prev = cfg.get("last_poll")
         if prev:
             try:
-                if (now - datetime.fromisoformat(prev)).total_seconds() < 30:
+                # отметка из будущего - часы перевели назад, ее надо обновить
+                if 0 <= (now - datetime.fromisoformat(prev)).total_seconds() < 30:
                     return
             except (ValueError, TypeError):
                 pass

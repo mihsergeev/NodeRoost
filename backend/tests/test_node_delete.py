@@ -18,6 +18,9 @@ async def test_delete_gateway_cleans_dependents_only_after_headscale_accepts(
     class Headscale:
         deleted = []
 
+        async def get_nodes(self):
+            return [{"id": "1"}]
+
         async def delete_node(self, node_id):
             if delete_fails:
                 raise HeadscaleError("headscale 503: staging failure")

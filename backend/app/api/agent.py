@@ -86,6 +86,11 @@ async def _known(request: Request | None, session, token: str) -> tuple[str, dic
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown token")
     _charge_token(request, token)
+    if not settings_store.lock_held():
+        # Дальше запрос ждет headscale и замок настроек. С занятым соединением
+        # ждать нельзя: держателю замка тоже нужно соединение, и при полусотне
+        # одновременных опросов все стояли до таймаута пула.
+        await session.rollback()
     return found
 
 

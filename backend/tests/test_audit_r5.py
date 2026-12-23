@@ -20,7 +20,7 @@ from app import (
     routing, ruleterm, settings_store,
 )
 from app.config import Settings
-from app.models import AuditLog, Certificate, NodeStatus, User
+from app.models import AuditLog, Certificate, NodeMetricSample, NodeStatus, User
 from tests.test_access_terms import SETTINGS, _HS, _at, _check, _codes, _put, _rule, _seed, _stored
 from tests.test_access_terms import _node as _net_node
 from tests.test_certs import _csr
@@ -585,6 +585,91 @@ def test_journal_sees_the_longer_of_two_copies():
     for old in ([forever, temporary], [temporary, forever]):
         assert ruleterm.changes([temporary], old, {}).startswith("~ ")
         assert ruleterm.changes([forever], old, {}) == ""
+
+
+def _machine(i, key=None, created="2026-01-01T00:00:00Z"):
+    return {
+        "id": str(i), "name": f"n{i}", "givenName": f"n{i}", "online": True,
+        "machineKey": f"mkey:{key or i:064x}", "createdAt": created,
+        "ipAddresses": [f"100.64.0.{i}"], "tags": ["tag:web"],
+        "approvedRoutes": [], "availableRoutes": [], "expiry": None,
+    }
+
+
+async def _nothing(*_a, **_k):
+    return False
+
+
+async def test_gateway_choice_survives_a_mass_disappearance(session_factory, monkeypatch, channel):
+    """База headscale поднята заново: настройки самих нод ждут решения, а выбор
+    шлюза у устройств стирался в первом же цикле."""
+    hs = _HS()
+    hs.nodes = [_machine(i) for i in range(1, 11)]
+    monkeypatch.setattr(collector, "get_client", lambda _s: hs)
+    monkeypatch.setattr(collector.dnsrecords, "sync", _nothing)
+    monkeypatch.setattr(policy_apply, "apply_policy", _nothing)
+    monkeypatch.setattr(policy_apply, "reconcile_policy", _nothing)
+    st = Settings(headscale_api_key="k")
+    async with session_factory() as s:
+        await settings_store.set_node_meta(s, "5", kind="server", exit_gateway=True)
+        await settings_store.set_node_meta(s, "6", kind="device", exit_via=["5"], force_exit="5")
+        await settings_store.set_agent_use_exit(s, "6", "100.64.0.5")
+        for i in range(1, 11):
+            await settings_store.set_node_meta(s, str(i), description=f"d{i}")
+    await collector.collect_once(session_factory, st)
+    hs.nodes = [_machine(1, key=777, created="2026-12-20T00:00:00Z")]
+    await collector.collect_once(session_factory, st)
+    async with session_factory() as s:
+        meta = await settings_store.get_node_meta(s)
+        agents = await settings_store.get_agent_all(s)
+    assert (meta["6"]["exit_via"], meta["6"]["force_exit"]) == (["5"], "5")
+    assert agents["6"]["use_exit"] == "100.64.0.5"
+
+
+async def test_an_empty_node_list_is_told(session, channel, monkeypatch):
+    for name, value in (("_hs_up", None), ("_hs_fail_streak", 0), ("_hs_down_since", None)):
+        monkeypatch.setattr(alerts, name, value)
+    channel.down = False
+    st = Settings(node_down_misses=2)
+    for _ in range(3):
+        await alerts.reconcile_selfcheck(session, st, False, empty=True)
+    assert len(channel.got) == 1 and "список нод пуст" in channel.got[0]
+
+
+async def test_deleting_the_last_node_is_not_a_lost_database(api, net):  # noqa: F811
+    h = await _login(api)
+    async with api.factory() as s:
+        s.add(NodeMetricSample(total=1, online=1))
+        await s.commit()
+    net.nodes[:] = net.nodes[:1]
+
+    async def delete(nid):
+        net.nodes[:] = [n for n in net.nodes if n["id"] != nid]
+
+    net.delete_node = delete
+    r = await api.delete(f"/api/nodes/{net.nodes[0]['id']}", headers=h)
+    assert r.status_code < 300, r.text
+    assert not await collector._had_nodes(api.factory)
+
+
+async def test_a_poll_mark_from_the_future_is_renewed(session):
+    ahead = (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat()
+    await settings_store.set_agent_all(session, {"1": {"token": "t" * 22, "last_poll": ahead}})
+    await settings_store.touch_agent_poll(session, "t" * 22)
+    assert (await settings_store.get_agent_all(session))["1"]["last_poll"] < ahead
+
+
+async def test_an_agent_request_waits_without_a_connection(session):
+    """С занятым соединением полсотни опросов ждали замок, а его держателю
+    соединения уже не хватало."""
+    from types import SimpleNamespace
+
+    from app.api import agent as agent_api
+
+    await settings_store.set_agent_all(session, {"1": {"token": "t" * 22}})
+    request = SimpleNamespace(state=SimpleNamespace())
+    assert (await agent_api._known(request, session, "t" * 22))[0] == "1"
+    assert not session.in_transaction()
 
 
 async def test_a_stale_window_does_not_drop_dns_names(api, dns_env):  # noqa: F811

@@ -14,6 +14,11 @@
 
 import ipaddress
 import json
+from functools import lru_cache
+
+# Проверка соединений и сборка политики сверяют каждое назначение с адресами всех
+# устройств. Разбор адреса дороже самой сверки, а адреса одни и те же.
+_address = lru_cache(maxsize=16384)(ipaddress.ip_address)
 
 
 def _ipv4(node: dict) -> str | None:
@@ -114,7 +119,7 @@ def covers_mesh(dst: str, devices: set[str] | None = None) -> bool:
         return False
     # Обе версии адресов: устройство с IPv6 в тайлнете так же нельзя открыть
     # сетью «fd7a:115c:a1e0::/64», как IPv4-сетью.
-    if any(ipaddress.ip_address(d) in net for d in (devices or set()) if "/" not in d):
+    if any(_address(d) in net for d in (devices or set()) if "/" not in d):
         return True
     return net.prefixlen < net.max_prefixlen and net.overlaps(_mesh_of(net))
 

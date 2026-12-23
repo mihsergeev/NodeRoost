@@ -324,7 +324,8 @@ async def test_empty_node_list_does_not_wipe_the_network(session_factory, monkey
     # теперь control-сервер отвечает пустым списком
     monkeypatch.setattr(collector, "get_client", lambda _s: _Client([]))
     before = len(synced)
-    assert await collector.collect_once(session_factory, Settings(headscale_api_key="k")) == 0
+    with pytest.raises(collector.EmptyNodeList):
+        await collector.collect_once(session_factory, Settings(headscale_api_key="k"))
     assert len(synced) == before, "файл имён внутри сети трогать нельзя"
 
     async with session_factory() as s:

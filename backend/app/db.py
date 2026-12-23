@@ -22,7 +22,12 @@ def create_engine_and_factory(
     url = make_url(db_url)
     if url.get_backend_name() == "sqlite" and url.database and url.database != ":memory:":
         Path(url.database).parent.mkdir(parents=True, exist_ok=True)
-    engine = create_async_engine(db_url)
+    options = {}
+    if url.get_backend_name() == "postgresql":
+        # Запрос держит соединение, и пока ждет замок политики или headscale.
+        # Пятнадцати по умолчанию не хватало; у Postgres их 100.
+        options = {"pool_size": 10, "max_overflow": 30}
+    engine = create_async_engine(db_url, **options)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     return engine, factory
 

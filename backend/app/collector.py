@@ -61,6 +61,15 @@ async def _drop_gone_gateways(session: AsyncSession, raw: list[dict]) -> bool:
     """
     present = {str(n.get("id", "")) for n in raw}
     waiting = await settings_store.waiting_ids(session)
+    # Массовая пропажа или занятые id - это сбой либо другая база headscale, а не
+    # удаление (noderefs.prune): решение за администратором, ссылки ждут его.
+    state = await noderefs.load(session)
+    if state["reused"]:
+        return False
+    waiting |= set(state["held"]) | {
+        nid for nid, mark in state["gone"].items()
+        if isinstance(mark, dict) and mark.get("mass")
+    }
     referenced: set[str] = set()
     for entry in (await settings_store.get_node_meta(session)).values():
         if not isinstance(entry, dict):
@@ -74,6 +83,10 @@ async def _drop_gone_gateways(session: AsyncSession, raw: list[dict]) -> bool:
         for nid in await settings_store.drop_gateway(session, gateway_id):
             await settings_store.set_agent_use_exit(session, nid, "")
     return bool(gone)
+
+
+class EmptyNodeList(HeadscaleError):
+    """headscale ответил, но нод у него нет, хотя в прошлый раз были."""
 
 
 async def collect_once(
@@ -91,8 +104,7 @@ async def collect_once(
             # политику (в Tailscale пустой acls = запрещено всё), стереть файл имён
             # внутри сети и снести всю историю статусов - молча, без единого алерта,
             # потому что удаление статуса переходом не считается.
-            log.warning("control-сервер вернул пустой список нод - цикл пропущен")
-            return 0
+            raise EmptyNodeList("пустой список нод, цикл пропущен")
 
         nodes = [_fields(n) for n in raw]
         total = len(nodes)
@@ -345,12 +357,12 @@ async def collector_loop(
         log.warning("metrics_interval=%s: опрос headscale нельзя выключить, интервал 60 с", interval)
         interval = 60
     while True:
-        hs_ok = True
+        hs_ok, empty = True, False
         try:
             await collect_once(session_factory, settings)
             await _prune(session_factory, settings)
         except HeadscaleError as exc:
-            hs_ok = False
+            hs_ok, empty = False, isinstance(exc, EmptyNodeList)
             log.warning("headscale недоступен при сборе метрик: %s", exc)
         except Exception:  # noqa: BLE001 — цикл не должен падать
             log.exception("ошибка сбора метрик")
@@ -358,7 +370,7 @@ async def collector_loop(
         # коллектора иначе неотличимо от «всё в порядке».
         try:
             async with session_factory() as session:
-                await alerts.reconcile_selfcheck(session, settings, hs_ok)
+                await alerts.reconcile_selfcheck(session, settings, hs_ok, empty=empty)
         except Exception:  # noqa: BLE001 — самоконтроль не должен ронять цикл
             log.exception("ошибка самоконтроля")
         await asyncio.sleep(interval)

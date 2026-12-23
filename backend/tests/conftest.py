@@ -72,6 +72,8 @@ async def client():
     app = create_app()
     engine = app.state.engine
     async with engine.begin() as conn:
+        # файл один на весь прогон, а данные у каждого теста свои
+        await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     await ensure_admin(app.state.session_factory, settings)
     transport = ASGITransport(app=app)

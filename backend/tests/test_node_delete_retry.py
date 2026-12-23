@@ -28,6 +28,9 @@ async def seed_case(client, session_factory, monkeypatch):
         accepted_deletes = 0
         errors = []
 
+        async def get_nodes(self):
+            return [{"id": "1"}]
+
         async def delete_node(self, node_id):
             assert node_id == "2"
             if self.errors:
