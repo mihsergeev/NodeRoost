@@ -195,6 +195,9 @@ subnets, exit mode, routing directions. Its install command is on the node's
 card under "Agent". Without it the node still works — you just configure routes
 on the machine itself. The agent also cuts connections to the server that no rule
 allows any more; without it an SSH session opened earlier can outlive the access.
+It sees connections to the server's address in the mesh. If the server advertises a
+subnet and a client came in by the server's address in that subnet, the connection
+lives until it is closed.
 
 ---
 
@@ -596,8 +599,12 @@ version is not in git, when the schema has changed and the dump was skipped, or
 when Headscale has changed its version and there is no copy of its database: the
 script then prints the manual steps. Whatever was written after the dump and the
 copy is lost with the rollback: changes in the panel, nodes that joined in those
-minutes. An update cut off by Ctrl+C or a lost SSH connection is rolled back too;
-after a lost connection read `data/pre-update/update-interrupted.log`. Your own
+minutes. An update cut off by Ctrl+C is rolled back too. A lost SSH connection does
+not disturb it: the update runs apart from the terminal and finishes on its own, see
+`data/pre-update/update.log`. When the output is redirected and there is no terminal,
+a lost connection leads to a rollback, logged in
+`data/pre-update/update-interrupted.log`. A second run next to an update or a restore
+that is still going does not start. Your own
 commits on top of the new version stay in a `before-rollback-…` branch. To keep the new version for
 troubleshooting: `sudo env NODEROOST_UPDATE_NO_ROLLBACK=1 ops/update.sh`.
 

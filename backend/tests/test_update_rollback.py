@@ -4,12 +4,15 @@
 предлагалось руками по подсказке: код, .env, образ базы и схема по отдельности.
 """
 
+import contextlib
 import os
+import select
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -46,6 +49,7 @@ case "$*" in
             [ "${TEST_HS_NEW:-}" = "" ] || echo migrated > data/headscale/lib/db.sqlite
             [ "${TEST_BAD:-}" != notstarted ] || exit 1
             [ -z "${TEST_SIGNAL:-}" ] || kill "-$TEST_SIGNAL" "$PPID"
+            [ -z "${TEST_SLOW:-}" ] || { echo "stack is starting"; /bin/sleep 3; }
         elif [ "${TEST_OLD_BAD:-0}" = 1 ]; then echo 0.2.0 > "$S/up"; fi
         [ -z "${TEST_CADDY:-}" ] || { echo "port 443 is already allocated" >&2; exit 1; }
         exit 0 ;;
@@ -97,6 +101,7 @@ class TestUpdateRollback(unittest.TestCase):
         text = (OPS / "update.sh").read_text(encoding="utf-8")
         text = text.replace("if mkdir -p /lib65/noderoost 2>/dev/null; then", "if false; then")
         text = text.replace("/run/noderoost-hs-apply.lock", str(root / "hs.lock"))
+        text = text.replace("/run/noderoost-update-", str(root / "update-"))
         text = text.replace("deadline=$((SECONDS + 300))", "deadline=$((SECONDS + 1))")
         for name, body in (("update.sh", text), ("data-owner.sh", "#!/bin/sh\n"),
                            ("ipv6-net.sh", "#!/bin/sh\n"),
@@ -243,6 +248,95 @@ class TestUpdateRollback(unittest.TestCase):
 
     def test_update_cut_off_by_a_lost_terminal_goes_back(self):
         self.interrupted("HUP", "Соединение с терминалом потеряно")
+
+    # --- запуск из терминала: работает отдельный процесс, терминал только показывает ---
+
+    def terminal(self, **env):
+        import pty
+
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execvpe("bash", ["bash", str(self.app / "ops" / "update.sh")],
+                       {**self.env, "TEST_SLOW": "1", **env})
+        self.addCleanup(self.close, fd)
+        return pid, fd
+
+    @staticmethod
+    def close(fd):
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+    def read(self, fd, until: str = "") -> str:
+        out, deadline = b"", time.monotonic() + 40
+        while time.monotonic() < deadline and not (until and until in out.decode("utf-8", "ignore")):
+            if not select.select([fd], [], [], 1)[0]:
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+        return out.decode("utf-8", "ignore").replace("\r\n", "\n")
+
+    def log_with(self, text: str) -> str:
+        log = self.app / "data" / "pre-update" / "update.log"
+        for _ in range(400):
+            body = log.read_text(encoding="utf-8")
+            if text in body:
+                return body
+            time.sleep(0.1)
+        self.fail(body)
+
+    def test_terminal_shows_the_whole_update(self):
+        pid, fd = self.terminal()
+        out = self.read(fd)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0, out)
+        self.assertIn("ГОТОВО", out)
+        self.assertEqual(out.count("забираю свежий код"), 1)
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.2.0")
+        log = self.app / "data" / "pre-update" / "update.log"
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
+    def test_update_goes_on_when_the_terminal_is_lost(self):
+        pid, fd = self.terminal()
+        self.read(fd, "stack is starting")
+        # второй запуск рядом с идущим обновлением не говорит «готово»
+        second = subprocess.run(["bash", str(self.app / "ops" / "update.sh")], env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(second.returncode, 1, second.stdout)
+        self.assertIn("уже идет", second.stderr)
+        os.close(fd)
+        os.waitpid(pid, 0)
+        self.log_with("ГОТОВО")
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.2.0")
+        self.assertEqual((self.state / "up").read_text().strip(), "0.2.0")
+
+    def test_ctrl_c_in_the_terminal_rolls_back_once(self):
+        pid, fd = self.terminal(TEST_MIGRATE="rev2")
+        out = self.read(fd, "stack is starting")
+        os.write(fd, b"\x03")
+        out += self.read(fd, "возвращаю версию")
+        os.write(fd, b"\x03\x03")  # нетерпеливый второй раз откат не ломает
+        out += self.read(fd)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 1, out)
+        self.assertIn("Причина: Обновление прервано.", out)
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.1.0")
+        self.assertEqual((self.state / "up").read_text().strip(), "0.1.0")
+        self.assertEqual((self.state / "rev").read_text().strip(), "rev1")
+
+    def test_rollback_after_a_lost_terminal_keeps_the_code_readable(self):
+        self.interrupted("HUP", "Соединение с терминалом потеряно")
+        self.assertEqual((self.app / ".env.example").stat().st_mode & 0o044, 0o044)
+
+    def test_a_git_failure_is_not_called_local_changes(self):
+        (self.app / ".git" / "index").write_bytes(b"broken")
+        result = subprocess.run(["bash", str(self.app / "ops" / "update.sh")], env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("git не смог проверить", result.stderr)
+        self.assertNotIn("незакоммиченные", result.stdout + result.stderr)
 
     def test_service_that_was_down_before_does_not_cancel_a_good_update(self):
         result, _ = self.update(TEST_CADDY="only")

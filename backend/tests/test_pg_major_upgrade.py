@@ -62,6 +62,7 @@ frontend
     "exec -i "*"printenv PG_MAJOR") echo "${TEST_IMAGE_MAJOR:-19}"; exit 0 ;;
     "exec -i "*"pg_restore"*)
         cat > "$TEST_STATE.restored"
+        [ -z "${TEST_SIGNAL:-}" ] || { kill "-$TEST_SIGNAL" "$PPID"; exit 0; }
         [ "${TEST_RESTORE:-ok}" = ok ] || { echo "pg_restore: error: could not execute query" >&2; exit 1; }
         exit 0 ;;
     "exec -i "*"vacuumdb"*) exit 0 ;;
@@ -185,6 +186,26 @@ class TestPgMajorUpgrade(unittest.TestCase):
         self.assertTrue(any(c.startswith("rm -f ") for c in tail), tail)
         self.assertIn("compose start db", tail)
         self.assertIn("compose start backend", tail)
+
+    def test_interrupted_transfer_starts_the_stopped_services(self):
+        """Ctrl+C или обрыв SSH: ERR на них не срабатывает, панель оставалась лежать."""
+        for name in ("INT", "TERM", "HUP"):
+            with self.subTest(signal=name):
+                shutil.rmtree(self.pg / "18", ignore_errors=True)
+                self.log.unlink(missing_ok=True)
+                self.cluster("18")
+                result = subprocess.run(
+                    ["env", "--default-signal=HUP,INT", "bash",
+                     str(self.app / "ops" / "pg-major-upgrade.sh")],
+                    cwd=self.app, env={**self.env, "TEST_SIGNAL": name},
+                    capture_output=True, text=True, timeout=60)
+                calls = self.log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("Перенос базы прерван", result.stderr)
+                self.assert_untouched_old()
+                tail = calls[self.first(calls, "pg_restore"):]
+                self.assertIn("compose start db", tail)
+                self.assertIn("compose start backend", tail)
 
     def test_row_count_mismatch_rolls_back(self):
         self.cluster("18")

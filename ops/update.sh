@@ -28,12 +28,45 @@ if ! [[ "$APP" =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ "$APP/" == */../* ]]; then
     exit 1
 fi
 
+# Каталог дампов и журналов. data/ доступен бэкенду на запись (группа 10001,
+# sticky), а каталог создает root: занятое бэкендом имя (симлинк куда угодно на
+# хосте или свой каталог) - не наш каталог, туда не пишем и оттуда не удаляем.
+DUMP_DIR="$APP/data/pre-update"
+own_dump_dir() {
+    mkdir -m 700 "$DUMP_DIR" 2>/dev/null || true
+    [ ! -L "$DUMP_DIR" ] && [ -d "$DUMP_DIR" ] && [ "$(stat -c %u -- "$DUMP_DIR")" = "$(id -u)" ] \
+        && chmod 700 "$DUMP_DIR"
+}
+
+# Второй запуск рядом с идущим обновлением или откатом (SSH оборвался, админ зашел
+# снова) видел «версия та же» и печатал «ГОТОВО», а откат тем временем возвращал
+# прежнюю. Тот же замок берет ops/restore.sh. Дескриптор наследуют перезапуск
+# скрипта новой версией и рабочий процесс ниже.
+if [ -z "${NODEROOST_UPDATE_LOCKED:-}" ] && command -v flock >/dev/null 2>&1 \
+   && { exec 8>>"/run/noderoost-update-$(printf '%s' "$APP" | cksum | cut -d' ' -f1).lock"; } 2>/dev/null; then
+    if ! flock -n 8; then
+        echo "Обновление, откат или восстановление этой панели уже идет - дождитесь конца." >&2
+        echo "Ход обновления: $DUMP_DIR/update.log" >&2
+        exit 1
+    fi
+    export NODEROOST_UPDATE_LOCKED=1
+fi
+
 # Локальные правки в рабочем дереве молча затирать нельзя — они могут быть
 # осмысленными (свой Caddyfile, патч). Останавливаемся и говорим прямо.
-if [ -e .git ] && ! git diff --quiet HEAD 2>/dev/null; then
-    echo "В $APP есть незакоммиченные изменения — обновление остановлено."
-    echo "Посмотрите 'git status', сохраните или отмените их и запустите снова."
-    exit 1
+if [ -e .git ]; then
+    GIT_RC=0
+    GIT_ERR="$(git diff --quiet HEAD 2>&1)" || GIT_RC=$?
+    if [ "$GIT_RC" = 1 ]; then
+        echo "В $APP есть незакоммиченные изменения — обновление остановлено."
+        echo "Посмотрите 'git status', сохраните или отмените их и запустите снова."
+        exit 1
+    elif [ "$GIT_RC" != 0 ]; then
+        # Не правки, а отказ git: чаще всего каталог принадлежит другому пользователю.
+        echo "git не смог проверить $APP — обновление остановлено:" >&2
+        printf '%s\n' "$GIT_ERR" >&2
+        exit 1
+    fi
 fi
 
 SELF_SUM="$(cksum < ops/update.sh)"
@@ -49,8 +82,8 @@ if [ -z "$PREV_REF" ] && [ -e .git ]; then
         PREV_REF="$(git rev-parse -q --verify HEAD 2>/dev/null || true)"
     fi
 fi
-echo ">> забираю свежий код…"
-if [ -e .git ]; then
+[ -n "${NODEROOST_UPDATE_WORKER:-}" ] || echo ">> забираю свежий код…"
+if [ -e .git ] && [ -z "${NODEROOST_UPDATE_WORKER:-}" ]; then
     if git symbolic-ref -q HEAD >/dev/null; then
         git pull --ff-only
     else
@@ -69,6 +102,47 @@ if [ -z "${NODEROOST_UPDATE_REEXEC:-}" ] && [ "$(cksum < ops/update.sh)" != "$SE
     echo ">> скрипт обновления изменился — продолжаю новой версией"
     NODEROOST_UPDATE_REEXEC=1 NODEROOST_UPDATE_PREV="$PREV_REF" exec bash ops/update.sh "$@"
 fi
+
+# Дальше обновление меняет установку, и от терминала оно зависеть не должно. SSH
+# обрывался, docker compose вставал на записи в терминал, который никто не читает
+# (sudo-rs в Ubuntu 26.04), и ни обновление, ни откат не доходили до конца. Поэтому
+# работает отдельный процесс в своей сессии с выводом в файл, а здесь этот файл
+# только показываем. Без терминала (cron, ansible) все идет как обычно.
+if [ -z "${NODEROOST_UPDATE_WORKER:-}" ] && { [ -t 1 ] || [ -t 2 ]; } \
+   && command -v setsid >/dev/null 2>&1 && own_dump_dir; then
+    LOG="$DUMP_DIR/update.log"
+    MARK="$LOG.rollback"  # есть - уже идет откат, прерывать его нельзя
+    rm -f -- "$LOG" "$MARK"
+    ( umask 077; : > "$LOG" )
+    echo ">> обновление не зависит от терминала: обрыв SSH его не прервет, ход - в $LOG"
+    NODEROOST_UPDATE_WORKER="$MARK" NODEROOST_UPDATE_PREV="$PREV_REF" \
+        setsid bash ops/update.sh "$@" </dev/null >>"$LOG" 2>&1 &
+    WORKER=$!
+    ASKED=0
+    stop_worker() {
+        if [ "$ASKED" = 1 ] || [ -e "$MARK" ]; then
+            echo ">> возвращаю прежнюю версию, это нужно довести до конца…"
+            return 0
+        fi
+        ASKED=1
+        echo ">> прерываю обновление…"
+        kill -TERM -- "-$WORKER" 2>/dev/null || true
+    }
+    trap stop_worker INT TERM
+    tail -n +1 -f --pid="$WORKER" "$LOG" &
+    TAIL=$!
+    while :; do
+        RC=0
+        wait "$WORKER" || RC=$?
+        [ "$RC" -gt 128 ] && kill -0 "$WORKER" 2>/dev/null || break
+    done
+    wait "$TAIL" || true
+    rm -f -- "$MARK"
+    exit "$RC"
+fi
+# До правки .env прерывание - просто выход, но после того, как закончит текущая
+# команда: перенос базы Postgres возвращает остановленные сервисы сам.
+trap 'exit 143' INT TERM HUP
 
 # Пропуск между caddy-docker-proxy и nginx фронта (compose.caddy.yml): без него
 # compose в этом режиме не стартует. Создаем один раз до первого вызова compose,
@@ -345,21 +419,12 @@ fi
 # не попадает. Каталог data/pre-update - только для root: внутри хэши паролей
 # и секреты 2FA. Храним три последних дампа. Сбой дампа останавливает
 # обновление до правки .env; NODEROOST_UPDATE_SKIP_BACKUP=1 пропускает и его.
-DUMP_DIR="$APP/data/pre-update"
 DUMP_FILE=""
 ALEMBIC_REV=""
 db_sh() {  # команда внутри контейнера db с кредами из его окружения
     docker compose exec -T db sh -c \
         'PGPASSWORD="${POSTGRES_PASSWORD:-}"; export PGPASSWORD; U="${POSTGRES_USER:-noderoost}"; D="${POSTGRES_DB:-noderoost}"; '"$1" \
         </dev/null
-}
-# data/ доступен бэкенду на запись (группа 10001, sticky). Каталог дампов создает
-# root: занятое бэкендом имя (симлинк куда угодно на хосте или свой каталог) - не
-# наш каталог, туда не пишем и оттуда не удаляем.
-own_dump_dir() {
-    mkdir -m 700 "$DUMP_DIR" 2>/dev/null || true
-    [ ! -L "$DUMP_DIR" ] && [ -d "$DUMP_DIR" ] && [ "$(stat -c %u -- "$DUMP_DIR")" = "$(id -u)" ] \
-        && chmod 700 "$DUMP_DIR"
 }
 db_revision() {
     local rev
@@ -424,6 +489,7 @@ trap 'rm -f "$PULL_ERR" "$BACKUP_ERR" "$PG_RESULT"' EXIT
 if ! NODEROOST_PG_UPGRADE_RESULT="$PG_RESULT" bash ops/pg-major-upgrade.sh; then
     echo "Перенос базы на новую версию Postgres не удался — обновление остановлено," >&2
     echo ".env не тронут, база осталась на прежней версии Postgres (см. выше)." >&2
+    echo "Код панели уже новый, запущена прежняя версия: повторите sudo ops/update.sh." >&2
     exit 1
 fi
 PG_FROM="$(sed -n 1p "$PG_RESULT" | tr -cd '0-9')"
@@ -651,14 +717,20 @@ revive_headscale() {
 # SSH оборвался: писать больше некуда, а откат надо довести до конца.
 lost_terminal() {
     trap '' HUP PIPE
-    umask 077
-    if own_dump_dir; then exec >> "$DUMP_DIR/update-interrupted.log" 2>&1; else exec > /dev/null 2>&1; fi
+    # umask только для журнала: с ним на весь откат git создавал бы файлы кода 0600,
+    # и собранный из них образ не запускался.
+    if own_dump_dir && ( umask 077; : >> "$DUMP_DIR/update-interrupted.log" ); then
+        exec >> "$DUMP_DIR/update-interrupted.log" 2>&1
+    else
+        exec > /dev/null 2>&1
+    fi
 }
 fail_update() {  # причина
     trap - ERR
     # прерванный на середине откат хуже любого из двух состояний
     trap '' INT TERM HUP PIPE
     set +e
+    [ -z "${NODEROOST_UPDATE_WORKER:-}" ] || : > "$NODEROOST_UPDATE_WORKER"
     if [ -n "$HS_DIR" ] && [ -z "$HS_SNAP" ]; then rm -rf -- "$HS_DIR"; fi  # недописанная копия
     echo "$1 — обновление НЕ завершено." >&2
     docker compose logs --tail 30 backend </dev/null >&2
@@ -711,6 +783,13 @@ trap 'fail_update "Обновление прервано (строка $LINENO, 
 if [ "$HS_NEW_IMAGE" = 1 ] && [ -n "$(hs_files "$HS_LIB")" ]; then
     if own_dump_dir; then
         echo ">> headscale меняет версию — копия его базы…"
+        # hs-apply.sh (правка DNS в панели) не должен запустить headscale посреди
+        # копирования
+        HS_LOCKED=0
+        if command -v flock >/dev/null 2>&1 && { exec 9>>/run/noderoost-hs-apply.lock; } 2>/dev/null; then
+            flock -w 180 9
+            HS_LOCKED=1
+        fi
         HS_STOPPED=1
         docker compose stop headscale </dev/null
         # как и дампы, храним три последних
@@ -721,6 +800,7 @@ if [ "$HS_NEW_IMAGE" = 1 ] && [ -n "$(hs_files "$HS_LIB")" ]; then
         mkdir -m 700 "$HS_DIR"
         hs_files "$HS_LIB" | while IFS= read -r f; do cp -a -- "$f" "$HS_DIR/" || exit 1; done
         HS_SNAP="$HS_DIR"
+        [ "$HS_LOCKED" = 0 ] || exec 9>&-
         echo "   копия: $HS_SNAP"
     else
         echo "   ! $DUMP_DIR - не каталог root: копии базы headscale не будет" >&2

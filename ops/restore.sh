@@ -44,6 +44,16 @@ case "$ARCHIVE" in /*) ;; *) ARCHIVE="$(pwd)/$ARCHIVE" ;; esac
 cd "$APP"
 APP=$(pwd)
 
+# Обновление и его откат меняют те же файлы и контейнеры (замок из ops/update.sh).
+LOCK="/run/noderoost-update-$(printf '%s' "$APP" | cksum | cut -d' ' -f1).lock"
+if command -v flock >/dev/null 2>&1 && ( : >> "$LOCK" ) 2>/dev/null; then
+    exec 8>>"$LOCK"
+    if ! flock -n 8; then
+        echo "обновление или восстановление этой панели уже идет, дождитесь конца" >&2
+        exit 1
+    fi
+fi
+
 TMP=$(mktemp -d)
 ENV_TMP=
 STOPPED=0
@@ -59,8 +69,17 @@ headscale_files() {
     done
 }
 
+# Вывод compose - в файл, а не в терминал: после обрыва SSH запись в него
+# останавливала compose, и восстановление висело с погашенной панелью.
+quiet() {
+    "$@" > "$TMP/compose.log" 2>&1 </dev/null && return 0
+    cat "$TMP/compose.log" >&2
+    return 1
+}
+
 cleanup() {
     rc=$?
+    trap '' HUP INT TERM PIPE  # откат доводим до конца
     [ -z "$ENV_TMP" ] || rm -f -- "$ENV_TMP"
     if [ "$STOPPED" = 1 ]; then
         if [ "$REPLACED" = 1 ] && ! headscale_files | while IFS= read -r name; do
@@ -70,7 +89,7 @@ cleanup() {
             echo "откат файлов не завершен, исходные файлы сохранены в $TMP/before" >&2
             exit 1
         fi
-        if ! docker compose start headscale backend; then
+        if ! quiet docker compose start headscale backend; then
             echo "не удалось снова запустить сервисы, исходные файлы в $TMP/before" >&2
             exit 1
         fi
@@ -81,6 +100,18 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Терминала больше нет: без этой ловушки sh умирал, не запустив cleanup, и панель с
+# headscale оставались остановленными.
+hangup() {
+    if ( umask 077; : >> /var/log/noderoost-restore.log ) 2>/dev/null; then
+        exec >> /var/log/noderoost-restore.log 2>&1
+    else
+        exec > /dev/null 2>&1
+    fi
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) соединение с терминалом потеряно, возвращаю как было"
+    exit 129
+}
+trap hangup HUP
 # Распаковываем ДО остановки контейнеров: битый файл не должен ронять живую
 # панель. Своё сообщение — вместо «gzip: stdin: not in gzip format».
 # Достаем только то, что скрипт использует дальше (и что кладет в архив
@@ -250,7 +281,7 @@ fi
 
 echo ">> останавливаю backend + headscale (db оставляю для импорта)…"
 STOPPED=1
-docker compose stop backend headscale
+quiet docker compose stop backend headscale
 install -d "$TMP/before/lib" "$TMP/before/config"
 headscale_files | while IFS= read -r name; do
     [ ! -e "$HS_DATA/$name" ] || cp -a "$HS_DATA/$name" "$TMP/before/$name" || exit 1

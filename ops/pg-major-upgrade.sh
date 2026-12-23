@@ -134,6 +134,7 @@ WAS_DB=0; WAS_BACKEND=0
 STARTED_DB=0
 fail() {
     trap - ERR
+    trap '' INT TERM HUP PIPE  # возврат сервисов доводим до конца
     set +e
     echo "$*" >&2
     if docker inspect "$CT" >/dev/null 2>&1; then
@@ -152,6 +153,9 @@ fail() {
     exit 1
 }
 trap 'fail "Перенос базы прерван: команда на строке $LINENO завершилась с ошибкой."' ERR
+# Ctrl+C или обрыв SSH: ERR на них не срабатывает, и backend с базой оставались
+# остановленными.
+trap 'fail "Перенос базы прерван."' INT TERM HUP PIPE
 
 # 1. Старый сервер: должен работать на старом образе.
 if [ "$WAS_DB" = 0 ]; then
@@ -225,7 +229,7 @@ docker rm "$CT" >/dev/null
 [ ! -e "$STAGE/docker/postmaster.pid" ] || fail "Postgres $NEW остановился не штатно (остался postmaster.pid)."
 printf 'from=%s\nat=%s\ndump=%s\n' "$OLD" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$DUMP" > "$STAGE/$MARKER"
 mv -- "$STAGE" "$TARGET"
-trap - ERR
+trap - ERR INT TERM HUP PIPE
 
 [ -z "${NODEROOST_PG_UPGRADE_RESULT:-}" ] || printf '%s\n' "$OLD" "$NEW" > "$NODEROOST_PG_UPGRADE_RESULT"
 echo "   база перенесена на Postgres $NEW: $TARGET"

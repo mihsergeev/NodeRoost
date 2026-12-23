@@ -164,10 +164,16 @@ else
     if command -v curl >/dev/null 2>&1; then :; else apt-get update -qq </dev/null && apt-get install -y -qq curl </dev/null; fi
     # Официальный установщик знает не про каждый свежий релиз дистрибутива —
     # тогда откатываемся на пакеты самого дистрибутива.
-    if ! curl -fsSL https://get.docker.com | sh >"$NRLOG" 2>&1 </dev/null; then
+    # Скачиваем в файл: в «curl | sh </dev/null» перенаправление перекрывало трубу,
+    # sh получал пустой ввод, и установщик не запускался никогда.
+    if ! { curl -fsSL https://get.docker.com -o "$NRTMP/get-docker.sh" \
+           && sh "$NRTMP/get-docker.sh" >"$NRLOG" 2>&1 </dev/null; }; then
         warn "get.docker.com failed, falling back to the distro packages"
         apt-get update -qq </dev/null
-        apt-get install -y -qq docker.io docker-compose-v2 </dev/null || {
+        # Compose v2: в Ubuntu docker-compose-v2, в Debian (с 13) docker-compose
+        COMPOSE_PKG=docker-compose-v2
+        apt-cache show "$COMPOSE_PKG" >/dev/null 2>&1 </dev/null || COMPOSE_PKG=docker-compose
+        apt-get install -y -qq docker.io "$COMPOSE_PKG" </dev/null || {
             # Лог живёт во временном каталоге и уйдёт вместе с ним, поэтому
             # показываем хвост прямо здесь: иначе причина отказа теряется.
             tail -n 20 "$NRLOG" >&2 2>/dev/null || true
@@ -184,8 +190,11 @@ if [ -d "$DIR/.git" ]; then
     say "Updating $DIR"
     # reset --hard затирал локальные правки без вопросов, а там может лежать
     # свой Caddyfile или патч. Останавливаемся и говорим прямо - как update.sh.
-    git -C "$DIR" diff --quiet HEAD </dev/null 2>/dev/null \
+    GIT_RC=0
+    GIT_ERR="$(git -C "$DIR" diff --quiet HEAD </dev/null 2>&1)" || GIT_RC=$?
+    [ "$GIT_RC" != 1 ] \
         || die "uncommitted changes in $DIR - check 'git status', keep or drop them, then run again"
+    [ "$GIT_RC" = 0 ] || die "git could not check $DIR: $GIT_ERR"
     git -C "$DIR" fetch --tags --force -q origin main </dev/null \
         || die "could not fetch from $REPO_URL"
 else
