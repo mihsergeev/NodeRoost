@@ -43,19 +43,20 @@ def _last_attempt_from_disk(loop: asyncio.AbstractEventLoop, settings: Settings)
 
 
 async def _report(session_factory, settings: Settings, ok: bool, msg: str = "") -> None:
-    """Алерт только на переходах ok↔проблема."""
+    """Алерт только на переходах ok↔проблема.
+
+    Переход засчитан, когда сообщение принял хоть один канал: иначе разовый сбой
+    Telegram прятал бы отсутствие бэкапов до следующего перехода."""
     global _last_ok
     if ok:
         if not _last_ok:
-            _last_ok = True
-            await alerts.maybe_alert(
+            _last_ok = await alerts.maybe_alert(
                 session_factory, settings,
                 "✅ NodeRoost: автобэкап снова проходит (self-тест ок).",
             )
     elif _last_ok:
-        _last_ok = False
         log.error("проблема с бэкапом: %s", msg)
-        await alerts.maybe_alert(session_factory, settings, msg)
+        _last_ok = not await alerts.maybe_alert(session_factory, settings, msg)
 
 
 async def backup_loop(session_factory, settings: Settings) -> None:

@@ -128,15 +128,17 @@ async def send_alert(cfg: dict, text: str, link: str | None = None) -> list[str]
     return errors
 
 
-async def maybe_alert(session_factory, settings: Settings, text: str) -> None:
-    """Разовый алерт: открывает свою сессию, шлёт если каналы настроены. Best-effort."""
+async def maybe_alert(session_factory, settings: Settings, text: str) -> bool:
+    """Разовый алерт: открывает свою сессию, шлёт если каналы настроены. Best-effort.
+
+    False - сообщение не принял ни один канал, есть смысл повторить."""
     try:
         async with session_factory() as session:
             cfg = await settings_store.get_alert_config(session, settings)
-        if alerts_enabled(cfg):
-            await send_alert(cfg, text)
+        return not alerts_enabled(cfg) or not all_failed(cfg, await send_alert(cfg, text))
     except Exception:  # noqa: BLE001 — алерт не должен ронять вызывающий цикл
         log.warning("разовый алерт не отправлен", exc_info=True)
+        return False
 
 
 async def security_alert(session: AsyncSession, settings: Settings, text: str) -> None:
@@ -311,6 +313,12 @@ async def reconcile_agents(
     # столько же, сколько длится провал.
     minutes = max(minutes, int(cfg_alerts.get("down_delay_minutes") or 0))
     meta = await settings_store.get_node_meta(session)
+    # Нода лежала - молчал и агент. Считаем с ее возвращения, иначе после долгого
+    # простоя алерт приходил раньше первого опроса.
+    returned = {
+        s.node_id: _aware(s.changed_at)
+        for s in await session.scalars(select(NodeStatus)) if s.online and s.changed_at
+    }
     silent, back = [], []
     for nid, cfg in (agents or {}).items():
         last = _parse_ts(cfg.get("last_poll"))
@@ -329,7 +337,8 @@ async def reconcile_agents(
         if not online.get(nid, True):  # нода лежит — про это уже отчитались
             continue
         # пока панель не работала, отметиться было негде - это не молчание агента
-        quiet_min = int((now - max(last, _STARTED)).total_seconds() // 60)
+        since = max(last, _STARTED, returned.get(nid, _STARTED))
+        quiet_min = int((now - since).total_seconds() // 60)
         if quiet_min > minutes:
             if nid not in _agent_silent:
                 _agent_silent.add(nid)
@@ -363,12 +372,14 @@ async def reconcile_agents(
             _agent_silent.difference_update(nid for nid, _, _ in silent)
         silent_each = []
     if len(back) > 1:
-        await send_alert(
+        errors = await send_alert(
             cfg_alerts,
             f"✅ NodeRoost: {len(back)} {_plural_ru(len(back), 'агент', 'агента', 'агентов')} снова забирают настройки из панели: "
             + _names([n for _, n in back]),
             link,
         )
+        if all_failed(cfg_alerts, errors):
+            _agent_silent.update(nid for nid, _ in back)  # повторит следующий цикл
         back_each = []
     # Сообщение должно читаться человеком, который открыл телефон и не помнит, что
     # такое агент: сначала ЧТО происходит, потом ЧЕМ это грозит и чем НЕ грозит, в
@@ -389,11 +400,13 @@ async def reconcile_agents(
             _agent_silent.discard(nid)
     for nid, name in back_each:
         what = "устройство" if (meta.get(nid) or {}).get("kind") == "device" else "сервер"
-        await send_alert(
+        errors = await send_alert(
             cfg_alerts,
             f"✅ NodeRoost: {what} «{name}» снова забирает настройки из панели",
             link,
         )
+        if all_failed(cfg_alerts, errors):
+            _agent_silent.add(nid)
     return [name for _, name, _ in silent] + [name for _, name in back]
 
 
@@ -482,14 +495,18 @@ async def reconcile_nodes(
     for nid, online in online_map.items():
         is_server = km.get(nid, "server") == "server"
         if online:
-            # «снова онлайн» — только тем, о чьем падении сообщили
-            if handled.pop(nid, None) == "sent" and nid in down_minutes:
+            # «снова онлайн» — только тем, о чьем падении сообщили. "back" -
+            # о возвращении уже сообщали, но ни один канал не принял.
+            mark = handled.pop(nid, None)
+            if mark == "back" or (mark == "sent" and nid in down_minutes):
                 if is_server and nid not in mt and enabled:
                     up_ids.append(nid)
             continue
+        st = statuses[nid]
+        if handled.get(nid) == "back" and not st.online:
+            handled[nid] = "sent"  # упала снова раньше, чем дошло «снова онлайн»
         if nid in handled or not is_server:
             continue
-        st = statuses[nid]
         if st.online:
             continue  # падение еще не подтверждено антидребезгом
         if _minutes_since(st.changed_at, now) < delay:
@@ -534,7 +551,7 @@ async def reconcile_nodes(
             await settings_store.set_alerted_down(session, handled)
             await session.commit()
     if up_ids:
-        await send_alert(
+        errors = await send_alert(
             cfg,
             _fmt_group(
                 [names.get(nid, nid) for nid in up_ids], True, delay=delay,
@@ -542,12 +559,19 @@ async def reconcile_nodes(
             ),
             _link(up_ids),
         )
+        if all_failed(cfg, errors):
+            handled.update({nid: "back" for nid in up_ids})
+            await settings_store.set_alerted_down(session, handled)
+            await session.commit()
     return transitions
+
+
+def _aware(ts: datetime) -> datetime:
+    """SQLite в тестах отдает время без пояса."""
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
 
 def _minutes_since(ts: datetime | None, now: datetime) -> int:
     if ts is None:
         return 0
-    if ts.tzinfo is None:  # SQLite в тестах отдает время без пояса
-        ts = ts.replace(tzinfo=timezone.utc)
-    return max(0, int((now - ts).total_seconds() // 60))
+    return max(0, int((now - _aware(ts)).total_seconds() // 60))

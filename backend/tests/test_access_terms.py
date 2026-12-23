@@ -76,7 +76,7 @@ def hs(monkeypatch):
     monkeypatch.setattr(api_policy, "get_client", lambda _s: fake)
     monkeypatch.setattr(api_policy, "require_hs", lambda _s: None)
     monkeypatch.setattr(access_expiry, "get_client", lambda _s: fake)
-    monkeypatch.setattr(access_expiry, "_failing", False)
+    monkeypatch.setattr(access_expiry, "_failing_since", None)
     return fake
 
 
@@ -249,11 +249,14 @@ async def test_a_stuck_expiry_is_reported_once(session_factory, hs, monkeypatch)
 
     monkeypatch.setattr(alerts, "send_alert", send)
     monkeypatch.setattr(access_expiry, "_stuck_alerted", False)
-    await _seed(session_factory, [_rule(expires_at=_at(minutes=-2))])
+    clock = [NOW]
+    monkeypatch.setattr(ruleterm, "now_utc", lambda: clock[0])
+    # срок вышел давно (панель лежала), но не принял headscale снятие впервые
+    await _seed(session_factory, [_rule(expires_at=_at(hours=-5))])
     hs.fail = "headscale недоступен"
     await access_expiry.expire_due(session_factory, SETTINGS)
     assert sent == []
-    await _seed(session_factory, [_rule(expires_at=_at(minutes=-11))])
+    clock[0] = NOW + timedelta(minutes=11)
     for _ in range(2):
         assert await access_expiry.expire_due(session_factory, SETTINGS) == 0
     assert len(sent) == 1 and "headscale недоступен" in sent[0]

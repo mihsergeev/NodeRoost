@@ -305,16 +305,18 @@ async def _check_key_expiry(
         if n["id"] in (muted or set()):
             continue
         if expiring and not st.key_alerted:
-            st.key_alerted = True
-            changed = True
             if cfg is None:
                 cfg = await settings_store.get_alert_config(session, settings)
             if alerts.alerts_enabled(cfg):
-                await alerts.send_alert(
+                errors = await alerts.send_alert(
                     cfg,
                     f"🔑 NodeRoost: ключ ноды «{n['name']}» истекает через {days} дн.",
                     settings.panel_url or None,
                 )
+                if alerts.all_failed(cfg, errors):
+                    continue  # ни один канал не принял - повторим на следующем цикле
+            st.key_alerted = True
+            changed = True
         elif not expiring and st.key_alerted:
             st.key_alerted = False  # ключ продлили / срок далеко — сбрасываем дедуп
             changed = True

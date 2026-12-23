@@ -8,7 +8,7 @@
 import asyncio
 import json
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -30,7 +30,10 @@ STUCK_AFTER = timedelta(minutes=10)
 # перезапуск панели не присылал предупреждение второй раз.
 WARNED_KEY = "acl_expiry_warned"
 
-_failing = False
+# Когда headscale впервые не принял снятие. Считаем от первой неудачи, а не от
+# срока правила: после простоя панели срок мог выйти давно, а headscale еще
+# только поднимается.
+_failing_since: datetime | None = None
 _stuck_alerted = False
 
 
@@ -48,7 +51,7 @@ async def expire_due(
     Сначала политика, потом список: пока headscale ее не принял, доступ в сети
     еще есть, и правило должно оставаться на виду. Следующий проход повторит.
     """
-    global _failing, _stuck_alerted
+    global _failing_since, _stuck_alerted
     if not settings.headscale_api_key:
         return 0
     async with session_factory() as session:
@@ -68,13 +71,13 @@ async def expire_due(
         except HeadscaleError as exc:
             err = str(exc)
         if not err:
-            _failing = _stuck_alerted = False
+            _failing_since, _stuck_alerted = None, False
             await _drop(session, due, now, names)
             return len(due)
-    if not _failing:
+    if _failing_since is None:
         log.warning("доступы с истекшим сроком пока не сняты: %s", err)
-    _failing = True
-    if not _stuck_alerted and now - min(map(ruleterm.expiry, due)) >= STUCK_AFTER:
+        _failing_since = now
+    if not _stuck_alerted and now - _failing_since >= STUCK_AFTER:
         _stuck_alerted = await _alert_stuck(session_factory, settings, len(due), err)
     return 0
 

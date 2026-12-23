@@ -166,6 +166,7 @@ async def issue(
             and row.cert_pem
             and not needs_renewal(row, settings.cert_renew_days, await ca.root_not_after(session))
             and _matches_csr(row.cert_pem, csr_der)
+            and _signed_by(row.cert_pem, await ca.root_cert(session))
         ):
             # Повтор запроса с тем же ключом возвращает уже выданный сертификат.
             return row
@@ -190,6 +191,16 @@ async def issue(
         await session.commit()
         log.info("сертификат для %s выдан до %s", name, row.not_after)
         return row
+
+
+def _signed_by(pem: str, root_pem: str) -> bool:
+    try:
+        x509.load_pem_x509_certificate(pem.encode()).verify_directly_issued_by(
+            x509.load_pem_x509_certificate(root_pem.encode())
+        )
+    except Exception:  # noqa: BLE001 - любой отказ значит «выписать заново»
+        return False
+    return True
 
 
 def _matches_csr(pem: str, csr_der: bytes) -> bool:

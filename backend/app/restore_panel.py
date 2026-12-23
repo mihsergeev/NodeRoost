@@ -18,13 +18,15 @@ import logging
 import re
 import socket
 import sys
+import time
 from pathlib import Path
 
 from sqlalchemy import delete, select
 
+from app import ca
 from app.config import get_settings
 from app.db import create_engine_and_factory
-from app.models import AppSetting, TrustedDevice, User
+from app.models import AppSetting, Certificate, TrustedDevice, User
 from app.urlguard import UrlNotAllowed, is_public_ip, parse_outbound_url
 
 log = logging.getLogger("noderoost.restore")
@@ -274,6 +276,16 @@ def _read_panel_dump(path: str) -> dict:
     return data
 
 
+def _next_token_version(*known: int) -> int:
+    """Версия токенов после восстановления: ни один прежний токен не подойдет.
+
+    Шага вверх мало: в пустой базе не видно версий, выданных уже после бэкапа,
+    и отозванный токен с такой версией ожил бы. Обычно версия растет на единицу
+    при смене пароля, поэтому число минут с 1970 года заведомо больше.
+    """
+    return max(*known, int(time.time() // 60)) + 1
+
+
 async def restore_panel(path: str) -> dict:
     data = _read_panel_dump(path)
     settings = get_settings()
@@ -283,6 +295,13 @@ async def restore_panel(path: str) -> dict:
             for row in data.get("app_settings", []):
                 value = row["value"]
                 existing = await session.get(AppSetting, row["key"])
+                if row["key"] == ca.CA_CERT and (
+                    existing is None or existing.value != value
+                ):
+                    # Корень сменился, а в архиве сертификатов имен нет. Прежние
+                    # подписаны другим корнем: ноды поставят корень из архива, и
+                    # HTTPS по именам не откроется до планового продления.
+                    await session.execute(delete(Certificate))
                 if existing is not None:
                     existing.value = value
                 else:
@@ -308,11 +327,8 @@ async def restore_panel(path: str) -> dict:
                         await session.execute(delete(TrustedDevice).where(
                             TrustedDevice.username == u["username"]
                         ))
-                    # Версию токенов двигаем только вверх и ещё на шаг: иначе
-                    # старый архив вернул бы счётчик назад и оживил токены,
-                    # отозванные при смене пароля, до конца их срока.
-                    existing.token_version = (
-                        max(existing.token_version, u.get("token_version", 0)) + 1
+                    existing.token_version = _next_token_version(
+                        existing.token_version, u.get("token_version", 0)
                     )
                 else:
                     session.add(
@@ -321,7 +337,7 @@ async def restore_panel(path: str) -> dict:
                             password_hash=u["password_hash"],
                             totp_secret=secret,
                             totp_enabled=enabled,
-                            token_version=u.get("token_version", 0),
+                            token_version=_next_token_version(u.get("token_version", 0)),
                         )
                     )
             await session.commit()

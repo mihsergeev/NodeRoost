@@ -450,6 +450,7 @@ async def test_unreadable_backup_config_raises_an_alert(session_factory, tmp_pat
     async def maybe_alert(_factory, _settings, text):
         sent.append(text)
         alerted.set()
+        return True
 
     monkeypatch.setattr(settings_store, "get_backup_config", get_config)
     monkeypatch.setattr(alerts, "maybe_alert", maybe_alert)

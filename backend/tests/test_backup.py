@@ -141,7 +141,7 @@ async def test_restore_pre_2fa_backup_preserves_login(tmp_path, session_factory,
     async with session_factory() as db:
         user = await db.scalar(select(User))
         assert user.password_hash == "backup-test-hash"
-        assert user.token_version == 10
+        assert user.token_version > 10  # с запасом, а не на один шаг
         assert user.totp_enabled and totp.verify(user.totp_secret, totp._hotp(secret, 101), now=3030)
         assert user.totp_last_counter == 100
         assert not await devices.check(db, user.username, trust_token)
