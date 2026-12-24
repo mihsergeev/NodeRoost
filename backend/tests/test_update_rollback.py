@@ -106,7 +106,8 @@ class TestUpdateRollback(unittest.TestCase):
         text = text.replace("if mkdir -p /lib65/noderoost 2>/dev/null; then", "if false; then")
         text = text.replace("/run/noderoost-hs-apply.lock", str(root / "hs.lock"))
         text = text.replace("/run/noderoost-update-", str(root / "update-"))
-        text = text.replace("deadline=$((SECONDS + 300))", "deadline=$((SECONDS + 1))")
+        # не секунда: на медленном раннере она проходила раньше первой проверки
+        text = text.replace("deadline=$((SECONDS + 300))", "deadline=$((SECONDS + 4))")
         # запасной путь без отдельного процесса (нет setsid)
         text = text.replace("command -v setsid", '[ -z "${TEST_INLINE:-}" ] && command -v setsid')
         for name, body in (("update.sh", text), ("data-owner.sh", "#!/bin/sh\n"),
