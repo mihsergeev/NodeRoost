@@ -284,6 +284,9 @@ class NodeRenameIn(StepUpFields):
 
 class NodeTagsIn(StepUpFields):
     tags: list[str] = Field(default_factory=list, max_length=64)
+    # Роли, которые видел человек, открывая окно. С ними сервер применяет только
+    # разницу, без них - ставит tags целиком (прежнее поведение API).
+    base: list[str] | None = Field(default=None, max_length=64)
 
 
 class NodeMetaIn(StepUpFields):

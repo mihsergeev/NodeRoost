@@ -301,13 +301,17 @@ PENDING_META_KEY = "node_meta_pending"
 @serialized
 async def stash_node_meta(
     session: AsyncSession, name: str, entry: dict, old_id: str = "", key_id: str = "",
-    until: str = "",
+    until: str = "", roles: list[str] | None = None,
+    key_created: str = "",
 ) -> None:
     """Отложить заметку до регистрации одноразовым ключом переподключения.
 
     Имя остаётся ключом записи для совместимости с сохранёнными заметками.
     Старый id нужен для перевода ссылок на новую ноду. until - срок ключа: после
-    него вернуться по этой записи уже некому (см. waiting_ids).
+    него вернуться по этой записи уже некому (см. waiting_ids). roles - роли
+    ноды: повтору переподключения взять их больше неоткуда, ноды уже нет.
+    key_created - когда ключ выпущен: в поднятой заново базе headscale номера
+    ключей идут с начала, и по одному номеру настройки достались бы чужой машине.
     """
     if not name or (not entry and not old_id):
         return
@@ -315,8 +319,30 @@ async def stash_node_meta(
     pending = json.loads(raw) if raw else {}
     pending[name] = {
         "meta": entry, "old_id": str(old_id), "key_id": str(key_id), "until": until,
+        "roles": list(roles or []), "key_created": key_created,
     }
     await _set_raw(session, PENDING_META_KEY, json.dumps(pending, ensure_ascii=False))
+
+
+@serialized
+async def drop_pending(session: AsyncSession, key_id: str) -> None:
+    """Забыть переподключение, которое не состоялось: нода осталась на месте."""
+    raw = await _get_raw(session, PENDING_META_KEY)
+    pending = json.loads(raw) if raw else {}
+    left = {k: e for k, e in pending.items()
+            if not (isinstance(e, dict) and e.get("key_id") == key_id)}
+    if len(left) != len(pending):
+        await _set_raw(session, PENDING_META_KEY, json.dumps(left, ensure_ascii=False))
+
+
+async def pending_reconnect(session: AsyncSession, old_id: str) -> tuple[str, dict] | None:
+    """(имя, запись) начатого переподключения этой ноды. Запись без ролей (до
+    0.38) не годится: ключ без них выпустил бы ноду с другими доступами."""
+    raw = await _get_raw(session, PENDING_META_KEY)
+    for name, entry in (json.loads(raw) if raw else {}).items():
+        if isinstance(entry, dict) and entry.get("old_id") == str(old_id) and "roles" in entry:
+            return name, entry
+    return None
 
 
 # Нода могла подключиться в последний момент, а перенос ждать headscale.
@@ -380,6 +406,14 @@ async def drop_enroll_name(session: AsyncSession, key_id: str) -> None:
         await _set_raw(session, ENROLL_NAMES_KEY, json.dumps(data, ensure_ascii=False))
 
 
+def _same_moment(a: object, b: object) -> bool:
+    try:
+        one, two = (datetime.fromisoformat(str(x).replace("Z", "+00:00")) for x in (a, b))
+        return abs((one - two).total_seconds()) < 2
+    except (TypeError, ValueError):
+        return True  # не разобрать - решает номер ключа
+
+
 def _pending_claims(pending: dict, meta: dict, nodes: list[dict]):
     """Ноды, которым причитается отложенная запись: (нода, id, имя, старый id,
     итоговая запись, адрес шлюза или "").
@@ -404,6 +438,9 @@ def _pending_claims(pending: dict, meta: dict, nodes: list[dict]):
         old_id = str(entry.get("old_id") or "")
         expected_key = str(entry.get("key_id") or "")
         if nid == old_id or (expected_key and expected_key != key):
+            continue
+        created = (n.get("preAuthKey") or {}).get("createdAt")
+        if entry.get("key_created") and created and not _same_moment(entry["key_created"], created):
             continue
         note = entry.get("meta", entry) or {}  # старый формат: только заметка
         if not expected_key:

@@ -374,6 +374,22 @@ async def _undo_node_change(session, client, settings, node_id, written, previou
     await _restore_node_policy(session, client, settings, node_id, previous_tags)
 
 
+def _meta_changes(before: dict, after: dict) -> str:
+    """Что изменили в карточке - для журнала. Тексты и списки - только имя поля."""
+    out = []
+    for field in sorted(before.keys() | after.keys()):
+        old, new = before.get(field), after.get(field)
+        if old == new:
+            continue
+        if isinstance(old, bool) or isinstance(new, bool):
+            out.append(f"{field}={'on' if new else 'off'}")
+        elif field in ("kind", "force_exit"):
+            out.append(f"{field}={new or '-'}")
+        else:
+            out.append(field)
+    return ", ".join(out)
+
+
 @router.post("/{node_id}/meta", response_model=NodeOut)
 async def set_meta(
     node_id: NodeIdPath,
@@ -557,7 +573,7 @@ async def _set_meta(
                     previous_tags if tags_started else None,
                 )
             raise
-    await audit.record(session, username, "node_meta", node_id, body.kind or "")
+    await audit.record(session, username, "node_meta", node_id, _meta_changes(stored, updated))
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
     return _map_node(node, meta, hinfo, agents=await settings_store.get_agent_all(session))
 
@@ -762,6 +778,15 @@ async def _set_agent_exit(session, node_id: str, on: bool) -> None:
     await settings_store.set_agent_all(session, agents)
 
 
+async def _node_or_none(client, node_id: str) -> dict | None:
+    try:
+        return await hs_call(client.get_node(node_id), not_found=NODE_GONE) or None
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        return None
+
+
 @router.post("/{node_id}/reconnect", response_model=EnrollOut)
 async def reconnect_node(
     node_id: NodeIdPath,
@@ -776,9 +801,11 @@ async def reconnect_node(
     # Занятый id - отказ до пароля: спрашивать его ради 409 незачем.
     settings = get_settings()
     require_hs(settings)
-    node = await hs_call(get_client(settings).get_node(node_id), not_found=NODE_GONE)
+    node = await _node_or_none(get_client(settings), node_id)
     if node:
         await noderefs.refuse_taken(session, [node], {node_id})
+    elif await settings_store.pending_reconnect(session, node_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
     # Ответ - одноразовый ключ подключения, то есть машина в сети с ролями этой
     # ноды. Как и обычное подключение, требует пароля (и кода при 2FA).
     await confirm_step_up(session, request, user, body.password, body.otp)
@@ -792,12 +819,29 @@ async def _reconnect_node(
     settings = get_settings()
     require_hs(settings)
     client = get_client(settings)
-    node = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
+    node = await _node_or_none(client, node_id)
     if not node:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
+        # Ответ на первую попытку мог потеряться: нода уже удалена, а скрипт
+        # человек не получил. Повтор выдает новый по отложенной записи, иначе
+        # настройки ноды и правила за ее id не вернулись бы никогда.
+        started = await settings_store.pending_reconnect(session, node_id)
+        if started is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
+        name, entry = started
+        for n in await hs_call(client.get_nodes()):
+            # Машина уже вернулась по первому ключу и ждет переноса настроек:
+            # новый ключ в записи отвязал бы их от нее.
+            if str((n.get("preAuthKey") or {}).get("id") or "") == entry.get("key_id"):
+                raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
+        return await _issue_reconnect(
+            node_id, name, entry["roles"], dict(entry.get("meta") or {}), body, user, session
+        )
     # Заметка и правила за занятым id - прежней машины: перенос отдал бы их
     # новой (noderefs).
     await noderefs.refuse_taken(session, [node], {node_id})
+    # Нода только что вернулась по прошлому переподключению, и коллектор еще не
+    # перенес на нее настройки: переносим сейчас, иначе новая запись затрет их.
+    await settings_store.claim_pending_meta(session, [node])
     # Имя приходит из headscale, а уходит в root-скрипт, который человек
     # запускает на машине. Через обычное подключение оно валидируется схемой, и
     # тут проверка стоит одну строку: своё имя нода выбирает сама
@@ -815,6 +859,17 @@ async def _reconnect_node(
     # Обычные роли принадлежат ноде и переживают переподключение. Тег
     # шлюза привязан к старому id — новый назначит коллектор.
     roles = [t for t in node_tags(node) if not t.startswith(exitvia.GATEWAY_TAG_PREFIX)]
+    return await _issue_reconnect(node_id, name, roles, None, body, user, session, node)
+
+
+async def _issue_reconnect(
+    node_id: str, name: str, roles: list[str], note: dict | None, body: ReconnectIn,
+    user: CurrentUser, session: SessionDep, node: dict | None = None,
+) -> EnrollOut:
+    """Ключ, скрипт и отложенные настройки. node=None - нода уже удалена первой
+    попыткой, note - ее настройки из отложенной записи."""
+    settings = get_settings()
+    client = get_client(settings)
     await hs_call(declare_tags(session, client, settings, roles))
     hs_user = await hs_call(client.ensure_user(settings.default_user))
     exp = datetime.now(timezone.utc) + timedelta(minutes=settings.enroll_key_ttl_minutes)
@@ -842,14 +897,16 @@ async def _reconnect_node(
     # Готовим ссылку и перенос до удаления старой ноды. При ошибке записи она
     # останется на связи. Старая мета удаляется при подтверждении нового id.
     async with settings_store.atomic_update(session):
-        meta = await settings_store.get_node_meta(session)
-        note = dict(meta.get(node_id) or {})
-        if not note.get("kind") and effective_kind(node, meta) == "server":
-            # Одобрения маршрутов на новый id не переходят, и сервер, которым нода
-            # была из-за них, вернулся бы устройством - без доступов к нему.
-            note["kind"] = "server"
+        if node is not None:
+            meta = await settings_store.get_node_meta(session)
+            note = dict(meta.get(node_id) or {})
+            if not note.get("kind") and effective_kind(node, meta) == "server":
+                # Одобрения маршрутов на новый id не переходят, и сервер, которым нода
+                # была из-за них, вернулся бы устройством - без доступов к нему.
+                note["kind"] = "server"
         await settings_store.stash_node_meta(
-            session, name, note, old_id=node_id, key_id=key_id, until=exp.isoformat()
+            session, name, note or {}, old_id=node_id, key_id=key_id, until=exp.isoformat(),
+            roles=roles, key_created=str(key.get("createdAt") or ""),
         )
         await settings_store.save_enroll_name(session, key_id, name, exp.isoformat())
         url, cmd = await _join_link(session, settings, script, body.os, exp_iso)
@@ -857,15 +914,13 @@ async def _reconnect_node(
         await hs_call(_delete_if_present(client, node_id))
     except HTTPException:
         # Удаление могло выполниться, хотя ответ потерялся. Выдаем уже
-        # подготовленное подключение только после подтвержденного 404.
-        try:
-            await client.get_node(node_id)
-        except HeadscaleError as exc:
-            if exc.status_code != status.HTTP_404_NOT_FOUND:
-                raise
-        else:
+        # подготовленное подключение только после подтвержденного 404. Исход
+        # неясен - отказ headscale как есть: повтор найдет отложенную запись.
+        if await _node_or_none(client, node_id):
+            await settings_store.drop_pending(session, key_id)
             raise
     await audit.record(session, user.username, "node_reconnect", node_id, name)
+    await _note_empty_network(session, client)
     await apply_policy(session, client, settings)
     return EnrollOut(
         os=body.os,
@@ -970,6 +1025,14 @@ async def _set_tags(
         if not current:
             raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         previous = editable_tags(current)
+        if body.base is not None:
+            # Только то, что изменили в этом окне: роли, которые за это время
+            # поставили или сняли в другом, остаются как есть.
+            base, now = set(_normalize_tags(body.base)), set(node_tags(current))
+            tags = [t for t in tags if t in now or t not in base] + [
+                t for t in previous if t not in base and t not in tags
+                and not exitvia.is_service_tag(t)
+            ]
         if set(tags) - set(node_tags(current)):
             # Новая роль на занятом id ждет принятия машины, снятие проходит.
             await noderefs.refuse_taken(session, [current], {node_id})
@@ -1077,7 +1140,11 @@ async def _set_routes(
         # по анонсу и возьмет на учет. Одобренный здесь он остался бы ручным.
         requested = set(routes)
         agent_cfg = (await settings_store.get_agent_all(session)).get(node_id) or {}
-        waiting = routing.approved_route_set(agent_cfg.get("routes") or []) - set(previous)
+        # Так же и маршрут направления: он снимется вместе с ним.
+        derived = routing.routes_by_node(await settings_store.get_routing(session))
+        waiting = routing.approved_route_set(
+            [*(agent_cfg.get("routes") or []), *derived.get(node_id, [])]
+        ) - set(previous)
         routes = [r for r in routes if r not in waiting]
         # Галочки модалки относятся к subnet-маршрутам. Exit-маршруты
         # агента управляются отдельно и сохраняются при правке галочек.
@@ -1094,7 +1161,6 @@ async def _set_routes(
         async with settings_store.tracked_update(session) as written:
             all_cfg = await settings_store.get_agent_all(session)
             cfg = all_cfg.get(node_id) or {}
-            derived = routing.routes_by_node(await settings_store.get_routing(session))
             from_directions = set(derived.get(node_id, [])) - requested
             if from_directions:
                 raise HTTPException(
@@ -1155,6 +1221,17 @@ async def expire_node(
     return await _mapped(session, node, meta, hinfo)
 
 
+async def _note_empty_network(session, client) -> None:
+    """Ушла последняя нода: пустой список теперь законный, и коллектор не должен
+    принять его за потерю базы headscale (_had_nodes)."""
+    try:
+        if not await client.get_nodes():
+            session.add(NodeMetricSample(total=0, online=0))
+            await session.commit()
+    except HeadscaleError:
+        pass  # нода уже удалена, а коллектор спросит список сам
+
+
 async def _delete_if_present(client, node_id: str) -> None:
     try:
         await client.delete_node(node_id)
@@ -1181,13 +1258,6 @@ async def delete_node(
             await settings_store.clear_node_meta(session, node_id)
             await settings_store.forget_node_refs(session, node_id)
         await audit.record(session, user.username, "node_delete", node_id, client_ip(request))
-        try:
-            if not await client.get_nodes():
-                # Удалили последнюю: пустой список теперь законный, и коллектор не
-                # должен принять его за потерю базы headscale (_had_nodes).
-                session.add(NodeMetricSample(total=0, online=0))
-                await session.commit()
-        except HeadscaleError:
-            pass  # нода уже удалена, а коллектор спросит список сам
+        await _note_empty_network(session, client)
         # Набор серверов мог измениться после удаления.
         await apply_policy(session, client, settings)

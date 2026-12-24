@@ -153,15 +153,26 @@ async def to_cut(
     except (HeadscaleError, TimeoutError) as exc:
         log.warning("соединения ноды не проверены: %s", exc or "таймаут")
         return []
-    await _record(session, inp, node_id, {(who, conns[i][1]) for i, who in found.items()})
+    owner = {ip: str(n.get("id", "")) for n in inp.nodes for ip in aclgen._ips(n)}
+    # Полная порция - не все соединения ноды: остальные придут в следующих.
+    seen = {(owner.get(ip, ""), port) for ip, port, _ in conns.values()}
+    await _record(
+        session, inp, node_id, {(who, conns[i][1]) for i, who in found.items()},
+        seen if len(text.splitlines()) >= MAX_LINES else None,
+    )
     return sorted(found)
 
 
 async def _record(
-    session: AsyncSession, inp: policy_apply.PolicyInputs, node_id: str, now: set[tuple[str, int]]
+    session: AsyncSession, inp: policy_apply.PolicyInputs, node_id: str, now: set[tuple[str, int]],
+    portion: set[tuple[str, int]] | None = None,
 ) -> None:
+    """now - что просим оборвать; portion - что вообще было в присланном, если это
+    только часть соединений: о том, чего в ней нет, она ничего не говорит."""
     before = _asked.get(node_id, {})
     times = {key: before.get(key, 0) + 1 for key in now}
+    if portion is not None:
+        times |= {key: n for key, n in before.items() if key not in portion}
     if times:
         _asked[node_id] = times
     else:
@@ -170,7 +181,7 @@ async def _record(
     for action, count in (("session_cut", 1), ("session_cut_failed", FAILED_AFTER)):
         rows = sorted(
             f"{names.get(who) or who} → {names.get(node_id) or node_id} : {port}"
-            for (who, port), n in times.items() if n == count
+            for (who, port), n in times.items() if n == count and (who, port) in now
         )
         if rows:
             await audit.record(session, "panel", action, node_id, _joined(rows))

@@ -197,6 +197,12 @@ async def create_direction(
                 "Иначе чужой трафик пойдёт через личную машину пользователя.",
             )
         directions = await settings_store.get_routing(session)
+        # Повтор после потерянного ответа: такое направление уже есть.
+        same = ("src_kind", "dst", "via", "ports")
+        for did, d in directions.items():
+            if all(d.get(k) == entry[k] for k in same) and set(d.get("src") or []) == set(src_ids):
+                return _out(did, d, {str(n.get("id")): n for n in nodes},
+                            await settings_store.get_agent_all(session))
         did = routing.new_id()
         directions[did] = entry
         await _save_directions(session, directions, client, settings)

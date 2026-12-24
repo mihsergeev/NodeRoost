@@ -148,6 +148,18 @@ async def collect_once(
             await policy_apply.apply_policy(session, client, settings)
         if raw and await _drop_gone_gateways(session, raw):
             await policy_apply.apply_policy(session, client, settings)
+        # Шлюз без своего тега: headscale отказал посреди правки, и вернуть тег
+        # тогда не вышло. В панели шлюз включен, а выхода через него нет.
+        restored = False
+        gateways = set(exitvia.gateways(await settings_store.get_node_meta(session)))
+        if gateways:
+            gateways -= await noderefs.taken_ids(session, raw)
+        for n in raw:
+            nid = str(n.get("id", ""))
+            if nid in gateways and exitvia.gateway_tag(nid) not in editable_tags(n):
+                restored |= await prepare_gateway(n)
+        if restored:
+            await policy_apply.apply_policy(session, client, settings)
         # Заметка о ноде на id, занятом другой машиной, - прежней машины: ее тип,
         # «не беспокоить» и агент к новой не относятся (noderefs).
         taken = await noderefs.taken_ids(session, raw) if raw else set()
@@ -296,8 +308,8 @@ async def _check_key_expiry(
         return
     now = datetime.now(timezone.utc)
     known = {s.node_id: s for s in await session.scalars(select(NodeStatus))}
-    cfg: dict | None = None
     changed = False
+    due: list[tuple[NodeStatus, str, int]] = []
     for n in nodes:
         st = known.get(n["id"])
         if st is None:
@@ -313,20 +325,28 @@ async def _check_key_expiry(
         if n["id"] in (muted or set()):
             continue
         if expiring and not st.key_alerted:
-            if cfg is None:
-                cfg = await settings_store.get_alert_config(session, settings)
-            if alerts.alerts_enabled(cfg):
-                errors = await alerts.send_alert(
-                    cfg,
-                    f"🔑 NodeRoost: ключ ноды «{n['name']}» истекает через {days} дн.",
-                    settings.panel_url or None,
-                )
-                if alerts.all_failed(cfg, errors):
-                    continue  # ни один канал не принял - повторим на следующем цикле
-            st.key_alerted = True
-            changed = True
+            due.append((st, n["name"], days))
         elif not expiring and st.key_alerted:
             st.key_alerted = False  # ключ продлили / срок далеко — сбрасываем дедуп
+            changed = True
+    if due:
+        # Одним сообщением на все ноды: канал, который не отвечает, иначе держал
+        # бы каждый цикл по таймауту на ноду.
+        if len(due) == 1:
+            text = f"🔑 NodeRoost: ключ ноды «{due[0][1]}» истекает через {due[0][2]} дн."
+        else:
+            due.sort(key=lambda d: d[2])
+            text = "🔑 NodeRoost: истекают ключи нод: " + alerts._names(
+                [f"{name} (через {days} дн.)" for _, name, days in due]
+            )
+        cfg = await settings_store.get_alert_config(session, settings)
+        errors: list[str] = []
+        if alerts.alerts_enabled(cfg):
+            errors = await alerts.send_alert(cfg, text, settings.panel_url or None)
+        # Ни один канал не принял - повторим на следующем цикле
+        if not alerts.all_failed(cfg, errors):
+            for st, _, _ in due:
+                st.key_alerted = True
             changed = True
     if changed:
         await session.commit()

@@ -348,7 +348,9 @@ async def reconcile_agents(
             if nid not in _agent_silent:
                 _agent_silent.add(nid)
                 silent.append((nid, names.get(nid, nid), quiet_min))
-        elif nid in _agent_silent:
+        elif nid in _agent_silent and (now - last).total_seconds() // 60 <= minutes:
+            # Свежим должен быть сам опрос: нода, вернувшаяся из офлайна, тоже
+            # сдвигает since, но агент на ней от этого не ожил.
             _agent_silent.discard(nid)
             back.append((nid, names.get(nid, nid)))
 

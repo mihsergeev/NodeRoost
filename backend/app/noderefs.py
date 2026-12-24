@@ -337,7 +337,8 @@ async def prune(
         state = await load(session)
         stale = stale_ids(nodes, state)
         refs = await _stored_refs(session)
-        absent = refs - present.keys() - await settings_store.waiting_ids(session, now)
+        waiting = await settings_store.waiting_ids(session, now)
+        absent = refs - present.keys() - waiting
         # Сколько нод осталось собой: машины на чужих id в счет не идут.
         own = len(present) - len(stale)
         # id, занятый другой машиной, на который ничего не ссылается, снимать
@@ -383,7 +384,10 @@ async def prune(
 
         # Массовость видна в момент пропажи: через GONE_GRACE половина машин уже
         # могла вернуться под другими id, и остаток сошел бы за обычное удаление.
-        if len(vanished) > MASS_MIN and len(vanished) > own:
+        # Считаем все пропавшие ноды, а не только те, на которые есть ссылки: в сети,
+        # где настройки у трех нод из десяти, потеря базы иначе сошла бы за удаление.
+        lost = seen - present.keys() - state["gone"].keys() - waiting
+        if len(lost) > MASS_MIN and len(lost) > own:
             for nid in vanished:
                 gone[nid]["mass"] = True
 

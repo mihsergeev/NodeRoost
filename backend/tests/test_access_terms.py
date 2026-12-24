@@ -54,6 +54,9 @@ class _HS:
     async def get_nodes(self):
         return self.nodes
 
+    async def get_node(self, nid):
+        return next((n for n in self.nodes if n["id"] == str(nid)), None)
+
     async def get_policy(self):
         return {"policy": self.policy}
 
