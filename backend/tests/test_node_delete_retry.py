@@ -31,6 +31,11 @@ async def seed_case(client, session_factory, monkeypatch):
         async def get_nodes(self):
             return [{"id": "1"}]
 
+        async def get_node(self, node_id):
+            if not self.present:
+                raise hs_error(404)
+            return {"id": node_id}
+
         async def delete_node(self, node_id):
             assert node_id == "2"
             if self.errors:
@@ -195,12 +200,16 @@ async def test_lost_headscale_acknowledgement_is_safe_to_retry(client, session_f
         await original(node_id)
         raise HeadscaleError("headscale request timed out after accepting deletion")
 
-    hs.delete_node = lose_delete_ack
+    async def unavailable(node_id):
+        raise hs_error(503)
+
+    check = hs.get_node
+    hs.delete_node, hs.get_node = lose_delete_ack, unavailable  # судьба ноды неизвестна
     response = await client.delete("/api/nodes/2", headers=headers)
     assert response.status_code == 502
     assert hs.present is False and pushes == []
     assert await snapshot() == before
-    hs.delete_node = original
+    hs.delete_node, hs.get_node = original, check
     response = await client.delete("/api/nodes/2", headers=headers)
     assert response.status_code == 204
     assert await snapshot() == expected_cleanup(before)

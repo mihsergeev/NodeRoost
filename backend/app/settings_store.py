@@ -1094,7 +1094,7 @@ async def get_alerted_down(session: AsyncSession) -> dict[str, str] | None:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {str(k): (v if v in ("sent", "back") else "quiet") for k, v in data.items()}
+    return {str(k): (v if v in ("sent", "back", "sending") else "quiet") for k, v in data.items()}
 
 
 async def set_alerted_down(session: AsyncSession, data: dict[str, str]) -> None:

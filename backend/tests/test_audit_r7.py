@@ -407,3 +407,119 @@ def test_rule_headscale_would_refuse_later_is_refused_now(src, ports):
 async def test_broken_login_body_is_a_client_error(client, body):
     r = await client.post("/api/auth/login", content=body, headers={"Content-Type": "application/json"})
     assert r.status_code == 422 and "input" not in r.json()["detail"][0]
+
+
+# --- сбои посреди операции ---
+
+
+async def test_offline_alert_survives_a_stop_during_sending(session, monkeypatch):
+    """Отметка «сообщили» писалась до отправки: остановка панели теряла алерт."""
+    from app import alerts
+    from app.config import Settings
+
+    async def cfg(*a, **k):
+        return {"webhook": "https://hook.example"}
+
+    sent, stop = [], [True]
+
+    async def send(_cfg, text, link=None):
+        if stop[0]:
+            raise KeyboardInterrupt  # процесс остановлен
+        sent.append(text)
+        return []
+
+    monkeypatch.setattr(settings_store, "get_alert_config", cfg)
+    monkeypatch.setattr(alerts, "send_alert", send)
+    alerts._down_streak.clear()
+    st = Settings(node_down_misses=1)
+
+    async def seen(online):
+        await alerts.reconcile_nodes(session, st, {"1": online}, {"1": "srv"}, {"1": "server"})
+
+    await seen(True)
+    for online, word in ((False, "офлайн"), (True, "снова онлайн")):
+        stop[0] = True
+        with pytest.raises(KeyboardInterrupt):
+            await seen(online)
+        stop[0] = False
+        await seen(online)
+        assert len(sent) == 1 and word in sent.pop()
+        await seen(online)
+        assert not sent
+
+
+async def test_name_of_an_absent_node_does_not_block_the_list(client, dns_env):
+    from tests.test_audit_1220_b import _login
+
+    headers = await _login(client)
+    factory = client._transport.app.state.session_factory
+
+    async def put(*records):
+        return await client.put("/api/hs-info/dns-records", headers=headers, json={
+            "records": [{"name": n, "node_id": i} for n, i in records]})
+
+    async with factory() as s:
+        await settings_store.set_dns_records(s, [
+            {"name": "nas.lan", "node_id": "99", "ip": "", "enabled": True, "cert": False}])
+    assert (await put(("nas.lan", "99"), ("web.lan", "7"))).status_code == 200
+    # новое имя на такую ноду по-прежнему отказ
+    assert (await put(("nas.lan", "99"), ("db.lan", "99"))).status_code == 400
+
+
+async def test_route_of_names_that_were_not_saved_is_withdrawn(client, dns_env, monkeypatch):
+    from tests.test_audit_1220_b import _login, _split
+
+    headers = await _login(client)
+
+    async def put(*names):
+        return await client.put("/api/hs-info/dns-records", headers=headers, json={
+            "records": [{"name": n, "node_id": "7"} for n in names]})
+
+    real = settings_store.set_dns_records
+
+    async def lost(*a, **k):
+        raise HTTPException(500, "fixture db down")
+
+    monkeypatch.setattr(settings_store, "set_dns_records", lost)
+    assert (await put("lost.example.com")).status_code == 500
+    assert _split(dns_env) == {"lost.example.com": []}
+    monkeypatch.setattr(settings_store, "set_dns_records", real)
+    assert (await put()).status_code == 200
+    assert _split(dns_env) == {}
+
+
+async def test_delete_with_a_lost_answer_is_finished(session, monkeypatch):
+    from sqlalchemy import select
+
+    from app.api import nodes as api_nodes
+    from app.hs_client import HeadscaleError
+    from app.models import NodeMetricSample
+
+    hs = _Control(_servers("5"))
+    _patch(monkeypatch, api_nodes, hs)
+
+    async def nothing(*a, **k):
+        return None
+
+    async def get_node(nid):
+        if nid not in hs.nodes:
+            raise HeadscaleError("not found", status_code=404)
+        return hs.nodes[nid]
+
+    async def refused(nid):
+        raise HeadscaleError("bad gateway", status_code=502)
+
+    async def gone(nid):
+        hs.nodes.pop(nid)
+        raise HeadscaleError("bad gateway", status_code=502)
+
+    monkeypatch.setattr(api_nodes, "apply_policy", nothing)
+    monkeypatch.setattr(api_nodes, "_release_dns_routes", nothing)
+    hs.get_node = get_node
+    request = SimpleNamespace(client=None, headers={})
+    hs.delete_node = refused
+    with pytest.raises(HTTPException):
+        await api_nodes.delete_node("5", request, USER, session)
+    hs.delete_node = gone
+    await api_nodes.delete_node("5", request, USER, session)
+    assert (await session.scalars(select(NodeMetricSample.total))).all() == [0]

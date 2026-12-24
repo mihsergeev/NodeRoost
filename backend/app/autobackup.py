@@ -12,6 +12,7 @@ log = logging.getLogger("noderoost.autobackup")
 # состояние прошлого автобэкапа — алертим только на переходах ok↔проблема
 _last_ok = True
 _config_changed = asyncio.Event()
+_READ_RETRY = 60  # секунд до повтора, если настройки не прочитались
 _START_DELAY = 30
 
 
@@ -63,6 +64,7 @@ async def backup_loop(session_factory, settings: Settings) -> None:
     await asyncio.sleep(_START_DELAY)
     loop = asyncio.get_running_loop()
     last_attempt = _last_attempt_from_disk(loop, settings)
+    unread = False
     while True:
         _config_changed.clear()
         try:
@@ -73,6 +75,11 @@ async def backup_loop(session_factory, settings: Settings) -> None:
                 # Раньше это уходило во внешний обработчик: час паузы и ни
                 # одного алерта - бэкапы молча не делались.
                 log.exception("не удалось прочитать настройки автобэкапа")
+                if not unread:
+                    # Перезапуск базы - не повод для тревоги: повторяем через минуту.
+                    unread = True
+                    await _wait_for_config(_READ_RETRY)
+                    continue
                 await _report(
                     session_factory, settings, False,
                     f"❌ NodeRoost: автобэкап НЕ создан — не читаются настройки "
@@ -80,6 +87,7 @@ async def backup_loop(session_factory, settings: Settings) -> None:
                 )
                 await _wait_for_config(3600)
                 continue
+            unread = False
             interval = cfg["interval_hours"]
             keep = cfg["keep"]
             if interval <= 0:

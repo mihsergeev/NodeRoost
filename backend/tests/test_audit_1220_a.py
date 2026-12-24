@@ -444,7 +444,10 @@ async def test_unreadable_backup_config_raises_an_alert(session_factory, tmp_pat
     sent: list[str] = []
     alerted = asyncio.Event()
 
+    reads = []
+
     async def get_config(*_):
+        reads.append(len(sent))
         raise RuntimeError("fixture db down")
 
     async def maybe_alert(_factory, _settings, text):
@@ -454,6 +457,7 @@ async def test_unreadable_backup_config_raises_an_alert(session_factory, tmp_pat
 
     monkeypatch.setattr(settings_store, "get_backup_config", get_config)
     monkeypatch.setattr(alerts, "maybe_alert", maybe_alert)
+    monkeypatch.setattr(autobackup, "_READ_RETRY", 0.01)
     monkeypatch.setattr(autobackup, "_last_ok", True)
     monkeypatch.setattr(autobackup, "_config_changed", asyncio.Event())
     monkeypatch.setattr(autobackup, "_START_DELAY", 0)
@@ -464,6 +468,7 @@ async def test_unreadable_backup_config_raises_an_alert(session_factory, tmp_pat
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+    assert reads[:2] == [0, 0]  # первый сбой чтения - без тревоги
     assert len(sent) == 1 and "настройки" in sent[0] and "fixture db down" in sent[0]
 
 

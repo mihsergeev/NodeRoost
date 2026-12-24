@@ -503,16 +503,19 @@ async def reconcile_nodes(
         is_server = km.get(nid, "server") == "server"
         if online:
             # «снова онлайн» — только тем, о чьем падении сообщили. "back" -
-            # о возвращении уже сообщали, но ни один канал не принял.
+            # о возвращении уже сообщали, но ни один канал не принял. "sending" -
+            # панель остановили во время отправки: дошло ли, неизвестно.
+            # До приема каналом держим "back", чтобы остановка не потеряла и это.
             mark = handled.pop(nid, None)
-            if mark == "back" or (mark == "sent" and nid in down_minutes):
+            if mark in ("back", "sending") or (mark == "sent" and nid in down_minutes):
                 if is_server and nid not in mt and enabled:
+                    handled[nid] = "back"
                     up_ids.append(nid)
             continue
         st = statuses[nid]
         if handled.get(nid) == "back" and not st.online:
             handled[nid] = "sent"  # упала снова раньше, чем дошло «снова онлайн»
-        if nid in handled or not is_server:
+        if handled.get(nid, "sending") != "sending" or not is_server:
             continue
         if st.online:
             continue  # падение еще не подтверждено антидребезгом
@@ -524,7 +527,7 @@ async def reconcile_nodes(
         if nid in mt or not enabled:
             handled[nid] = "quiet"
         else:
-            handled[nid] = "sent"
+            handled[nid] = "sending"
             down_ids.append(nid)
     if seeded or handled != before:  # отметку пишем и в первый раз: без нее
         # следующий цикл снова счел бы все лежащие серверы старыми падениями
@@ -549,14 +552,16 @@ async def reconcile_nodes(
             ),
             _link(down_ids),
         )
-        if all_failed(cfg, errors):
-            # Ни один канал не принял: снимаем отметку, и следующий цикл
-            # повторит. Иначе «офлайн» терялся, а «снова онлайн» потом
-            # приходило без него.
-            for nid in down_ids:
+        # Ни один канал не принял: снимаем отметку, и следующий цикл повторит.
+        # Иначе «офлайн» терялся, а «снова онлайн» потом приходило без него.
+        failed = all_failed(cfg, errors)
+        for nid in down_ids:
+            if failed:
                 handled.pop(nid, None)
-            await settings_store.set_alerted_down(session, handled)
-            await session.commit()
+            else:
+                handled[nid] = "sent"
+        await settings_store.set_alerted_down(session, handled)
+        await session.commit()
     if up_ids:
         errors = await send_alert(
             cfg,
@@ -566,8 +571,9 @@ async def reconcile_nodes(
             ),
             _link(up_ids),
         )
-        if all_failed(cfg, errors):
-            handled.update({nid: "back" for nid in up_ids})
+        if not all_failed(cfg, errors):
+            for nid in up_ids:
+                handled.pop(nid, None)
             await settings_store.set_alerted_down(session, handled)
             await session.commit()
     return transitions

@@ -38,6 +38,9 @@ sudo /opt/noderoost/ops/update.sh
 - Deleting the last node while Headscale was not answering no longer ends in an endless alert about a lost Headscale database.
 - A rule that Headscale would refuse is refused at once, even if it affects nobody yet. Such a rule could be saved through the API and later stopped the whole policy, including the removal of expired access. Roles must start with a letter.
 - "Check access" follows the rules when another node serves the network and this one only offers it.
+- The list of DNS names can be edited while one of the nodes in it is reconnecting or has disappeared from Headscale.
+- An alert about an offline server is not lost if the panel is stopped while sending it.
+- A short restart of the database no longer raises "backup NOT created".
 - Broken request bodies get 422 instead of 500 with a traceback in the log, including the sign-in page.
 - Routes of a node can be saved when it has a route of a direction that it does not announce yet.
 - While the database is unreachable, requests fail in 10 seconds instead of a minute.

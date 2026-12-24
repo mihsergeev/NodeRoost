@@ -1262,6 +1262,15 @@ async def _delete_if_present(client, node_id: str) -> None:
             raise
 
 
+async def _is_gone(client, node_id: str) -> bool:
+    """Ноды точно нет: только настоящий 404, пустой ответ и отказ не в счет."""
+    try:
+        await client.get_node(node_id)
+    except HeadscaleError as exc:
+        return exc.status_code == status.HTTP_404_NOT_FOUND
+    return False
+
+
 @router.delete("/{node_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_node(
     node_id: NodeIdPath, request: Request, user: CurrentUser, session: SessionDep
@@ -1270,7 +1279,12 @@ async def delete_node(
     require_hs(settings)
     client = get_client(settings)
     async with write_lock():
-        await hs_call(_delete_if_present(client, node_id))
+        try:
+            await hs_call(_delete_if_present(client, node_id))
+        except HTTPException:
+            # Ответ мог потеряться уже после удаления: ноды нет - доводим до конца.
+            if not await _is_gone(client, node_id):
+                raise
         async with settings_store.atomic_update(session):
             # Метаданные, агенты, ACL, маршрутизация и DNS очищаются вместе.
             for nid in await settings_store.drop_gateway(session, node_id):

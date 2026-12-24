@@ -756,7 +756,10 @@ async def _update_dns_records(
                     status.HTTP_400_BAD_REQUEST,
                     f"{r.name}: сертификат выпускается для имени до {certs.MAX_NAME} символов",
                 )
-            if r.node_id and r.node_id not in known:
+            # Сохраненное имя ноды, которая переподключается или пропала из
+            # headscale, правке остальных не мешает.
+            if (r.node_id and r.node_id not in known
+                    and (r.name, r.node_id) not in kept_as_is):
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"Ноды {r.node_id} больше нет — обновите список",
@@ -813,6 +816,12 @@ async def _update_dns_records(
                 del want_routes[zone]
             kept = []
         _guard_control_routes(server_host, want_routes)
+        # Новые зоны запоминаем до записи конфига: если записи потом не сохранятся
+        # (база пропала), маршрут без имени иначе не снимался бы уже никогда.
+        fresh = set(want_routes) & set(desired) - set(have_routes)
+        if fresh:
+            await dnsrecords.set_kept_routes(
+                session, sorted(fresh | set(await dnsrecords.get_kept_routes(session))))
         # Файл — ПЕРВЫМ, конфиг — вторым: headscale не поднимется, если путь в конфиге
         # есть, а файла нет (os.Stat в конструкторе его следилки за файлом).
         try:
