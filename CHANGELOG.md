@@ -5,6 +5,65 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.38.0] - 2026-12-24
+
+### Security
+
+- The management API of Headscale stays hidden for encoded paths too. A path like `/api/v1/..%2fnode` got past the 404 on both proxies and reached Headscale. Without an API key it answered 401 anyway. The whole `/api` is closed now, not only `/api/v1`.
+- Scripts for `curl … | sh` run only when they have arrived in full. If the connection broke in the middle of a line, the shell ran what it had: a cut removal script could turn `rm -rf /lib65/noderoost-agent` into `rm -rf /lib`. This covers joining a node, installing and removing the agent, the CA certificate and `ops/install.sh`.
+- The one-time key no longer appears in the arguments of `tailscale up` on Linux and macOS, where any local user could see it with `ps`.
+- Agent and join tokens no longer reach the web server log on unusual paths such as `//agent/…`.
+- `.env` is closed to other users of the server during an update. After a manual installation it could be world-readable.
+- Settings that wait for a reconnected node no longer go to another machine when the Headscale database has been created anew and its key numbers have started over.
+
+- The lock files of the update and of the DNS helper are open to root only. Any local user could hold them and block both.
+
+### Fixed
+
+- `ops/restore.sh` started from a terminal stopped the panel and Headscale and hung, or gave up after two minutes: the check of the Headscale config waited for the terminal. This has been broken since 0.28.0. `ops/hs-apply.sh` started by hand had the same problem.
+- A lost connection during `ssh host 'sudo ops/restore.sh …'` without a terminal left the panel and Headscale stopped.
+- `ops/update.sh` without a terminal (`ssh host 'sudo ops/update.sh'`) no longer depends on the connection either. If it was lost and the new version was broken, the rollback stopped at its first step and the panel stayed down.
+- An update that stops before it touches `.env` puts the code and the database image back. Before, DNS changes from the panel were not applied until the next successful update, and on the way from 0.30 or older `docker compose up -d` could leave the panel without its database.
+- After `kill -9` or a reboot in the middle of an update, a repeated `ops/update.sh` returns the version it started from if the new one does not work. It used to offer the broken one.
+- The rollback works when a migration of the new version is still running in the database, when `.env` has quotes or Windows line endings around the version, and when Docker has already removed the previous database image. If there will be no automatic rollback, the update says so in advance.
+- The panel is protected from an installation, an update and a restore running at the same time, also when its directory is opened through a symlink.
+- When the disk is full, the update says so instead of ending in the middle of a word. Unfinished database dumps are removed.
+- DNS changes were not applied for hours after the server clock had been set back.
+- "Reconnect" can be repeated when the answer was lost. The node had already been removed from Headscale, there was no script, and the settings of the node never came back. A second reconnection right after the first keeps the settings as well.
+- When most of the network vanishes from Headscale at once, the panel holds the settings even if only a few nodes had any. It used to count only those nodes and erased the settings after five minutes.
+- An exit gateway whose tag was lost because Headscale failed in the middle of a change gets the tag back. Devices behind it had no internet while the panel showed the gateway as on.
+- An agent that had stopped was reported as working again when its node went offline and came back.
+- Keys that are about to expire are reported in one message. A channel that did not respond used to delay every check of the network by seconds per node.
+- With more than 2000 connections on a server, the log did not say that a connection could not be cut.
+- A route that a direction asked for and that was ticked by hand is withdrawn together with the direction.
+- Reconnecting the only node in the network no longer looks like a lost Headscale database.
+- The log says what was changed on the node's card.
+- Installer: running it again with other names changes the panel address in alerts, `server_url` in Headscale and, with `--public-ip`, the DERP address. The old name of the control server keeps working, so joined nodes do not lose it. An IPv6 address goes to the right field of the Headscale config.
+- `compose.tls.yml` ignored `NODEROOST_DOMAIN_ALIASES` and `NODEROOST_HS_DOMAIN_ALIASES`.
+- If the installation of the Tailscale client is interrupted, running the same command again repairs it.
+- With `compose.caddy.yml` nodes dropped off in a circle after about 250 connections per CPU core: nginx had a limit of 1024.
+- After Ctrl+C at the very end of a rollback `ops/update.sh` returned the wrong exit code.
+- Interface:
+  - The access and term windows close only after saving. A cancelled password or a refusal no longer loses the input.
+  - A cut or damaged answer no longer passes for success: lists do not empty and windows do not close.
+  - A port list such as `22,80` in the access windows is handled port by port, so the new term covers all of them.
+  - Terms are counted by the server clock, not by the clock of the device.
+  - Signing out in one tab signs out the others, and roles and directions changed in two tabs do not overwrite each other or double.
+  - Windows cannot be closed while they are saving, and "Saved" disappears after the next edit.
+  - The window with the join script says when the key has expired and offers a new one.
+  - The light theme and print are readable, the pages fit a 320 px screen, and controls have names for screen readers.
+
+### Changed
+
+- The interface files are sent compressed: the main one shrank from 600 to 210 KB.
+- The bundled Caddy no longer offers HTTP/3: its UDP port was never published.
+- vite 8.4.6, pygments 2.21.1.
+
+### Upgrade notes
+
+- The agent does not change, its release stays 19.
+- API: `POST /api/nodes/{id}/tags` accepts `base`, the roles the client has seen. With it only the difference is applied. Without it the list is replaced as before.
+
 ## [0.37.0] - 2026-12-24
 
 ### Security
