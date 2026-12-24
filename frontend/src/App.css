@@ -104,7 +104,7 @@
 .navlink-active,
 .navlink-active:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* --- карточки / текст --- */
@@ -198,7 +198,7 @@ button.danger-solid:hover {
 }
 
 .source-link:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* --- формы --- */
@@ -344,8 +344,7 @@ input:focus {
 
 /* имя оставлено в списке, но внутрь сети не ведёт */
 .dns-rec-row.off input,
-.dns-rec-row.off select,
-.dns-rec-row.off .dns-rec-addr {
+.dns-rec-row.off select {
   opacity: 0.5;
 }
 
@@ -520,7 +519,7 @@ input:focus {
 
 .cidr-chip:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-color: var(--accent);
 }
 
@@ -571,7 +570,7 @@ input:focus {
 }
 
 .ts-mirror-list li.ok .dot {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .ts-mirror-list li.miss .dot {
@@ -593,7 +592,7 @@ input:focus {
 }
 
 .form-ok {
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 0.85rem;
 }
 
@@ -664,7 +663,7 @@ input:focus {
 }
 
 .ts-mirror-list li.load .dot {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .agent-line {
@@ -740,6 +739,7 @@ input:focus {
 
 .page-head-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.6rem;
 }
 
@@ -836,7 +836,7 @@ input:focus {
 .badge-soon {
   display: inline-block;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-radius: 999px;
   padding: 0.15rem 0.7rem;
   font-size: 0.78rem;
@@ -1119,7 +1119,7 @@ body {
 
 .device-group-owner {
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .node-card {
@@ -1178,7 +1178,7 @@ body {
 .tag-chip {
   display: inline-block;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-radius: 6px;
   padding: 0.1rem 0.5rem;
   font-family: Consolas, 'Cascadia Mono', monospace;
@@ -1234,7 +1234,7 @@ body {
 .os-tab-active,
 .os-tab-active:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-color: var(--accent);
 }
 
@@ -1273,14 +1273,14 @@ body {
 
 .enroll-status-ok {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* --- маршруты / exit-node --- */
 .pill-ok {
   display: inline-block;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-radius: 999px;
   padding: 0.1rem 0.6rem;
   font-size: 0.72rem;
@@ -1290,7 +1290,7 @@ body {
 .pill-admin {
   display: inline-block;
   background: rgba(185, 140, 255, 0.16);
-  color: #b98cff;
+  color: var(--admin-text);
   border-radius: 999px;
   padding: 0.1rem 0.6rem;
   font-size: 0.72rem;
@@ -1434,14 +1434,14 @@ body {
 }
 
 .acl-arrow {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 700;
 }
 
 .acl-port {
   display: inline-block;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-radius: 6px;
   padding: 0.12rem 0.55rem;
   font-size: 0.8rem;
@@ -1564,7 +1564,7 @@ body {
 
 .grid-toggle button.seg-active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .grid-hint {
@@ -1674,7 +1674,7 @@ body {
 
 .svc-chip-active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-color: var(--accent);
 }
 
@@ -1789,7 +1789,7 @@ body {
 
 .role-chip-on {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   border-color: var(--accent);
 }
 
@@ -1817,7 +1817,7 @@ body {
   padding: 0.1rem 0.5rem;
   border-radius: 6px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   min-width: 5.5rem;
   text-align: center;
   flex: 0 0 auto;
@@ -1885,12 +1885,12 @@ body {
 }
 
 .chip-term {
-  color: var(--accent);
+  color: var(--accent-text);
   white-space: nowrap;
 }
 
 .chip-term-soon {
-  color: #e2a13c;
+  color: var(--warn);
 }
 
 .chip-note {
@@ -2461,7 +2461,7 @@ button.node-group-head {
    Действие должно быть там, где видна проблема, а не в меню «⋯». */
 .pill-action {
   border: none;
-  font: inherit;
+  font-family: inherit;
   cursor: pointer;
 }
 
@@ -2537,7 +2537,7 @@ button.node-group-head {
 .tag-warn {
   border-color: rgba(240, 173, 78, 0.45);
   background: rgba(240, 173, 78, 0.12);
-  color: #e2a13c;
+  color: var(--warn);
 }
 .dir-port {
   max-width: 110px;
@@ -2582,7 +2582,7 @@ button.node-group-head {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 /* левый список повыше — колонка длинная, пусть виден без лишней прокрутки */
 .dir-pick-list {
@@ -2612,7 +2612,7 @@ button.node-group-head {
 }
 .dir-seg-btn.dir-seg-on {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .dir-mode-body {
@@ -2633,7 +2633,7 @@ button.node-group-head {
 }
 /* предупреждение про полный туннель — янтарным, это не рядовая подсказка */
 .dir-warn-note {
-  color: #e2a13c;
+  color: var(--warn);
 }
 .dir-summary {
   margin: 4px 0 0;
@@ -2711,7 +2711,7 @@ button.node-group-head {
   margin: 8px 0 0;
 }
 .grant-warn {
-  color: #e2a13c;
+  color: var(--warn);
 }
 
 /* --- деталь ноды: карточка характеристик --- */
@@ -2782,7 +2782,7 @@ button.node-group-head {
   text-align: left;
 }
 .dir-group .node-group-head:hover .node-group-name {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .dir-group .dir-table {
   margin-bottom: 4px;
@@ -2792,7 +2792,7 @@ button.node-group-head {
   padding: 8px 12px;
   border: 1px dashed var(--border);
   border-radius: 8px;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 0.9rem;
 }
 .dir-full-toggle {
@@ -2914,7 +2914,7 @@ button.nodes-filter b {
 button.nodes-filter.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .nodes-side-list {
@@ -2970,7 +2970,7 @@ button.nodes-filter.active {
 }
 
 .nodes-sidebar .node-group-admin .node-group-name {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .nodes-sidebar .node-group-head > .muted.small,
@@ -3215,7 +3215,7 @@ button.node-row-select {
 }
 
 .node-empty-symbol {
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 2.6rem;
   line-height: 1;
 }
@@ -3294,4 +3294,20 @@ button.node-row-select {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* на бумаге остаются сами данные: без навигации, кнопок и внутренней прокрутки */
+@media print {
+  .topnav,
+  .header-right,
+  .page-head-actions,
+  .node-row .node-actions,
+  .nodes-side-tools {
+    display: none;
+  }
+
+  .nodes-side-list {
+    max-height: none;
+    overflow: visible;
+  }
 }

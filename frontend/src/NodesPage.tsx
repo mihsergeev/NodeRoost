@@ -3,8 +3,11 @@ import {
   ApiError,
   getOutdatedAgents,
   expireNode,
+  getToken,
+  isSessionChanged,
   listGoneNodes,
   listNodes,
+  serverNow,
   setNodeMeta,
   updateOutdatedAgents,
   type GoneNode,
@@ -28,7 +31,7 @@ type Filter = 'all' | 'online' | 'offline'
 type Tr = (s: string, p?: Record<string, string | number>) => string
 
 function fmtAgo(iso: string, t: Tr): string {
-  const s = (Date.now() - new Date(iso).getTime()) / 1000
+  const s = (serverNow() - new Date(iso).getTime()) / 1000
   if (s < 60) return t('только что')
   if (s < 3600) return t('{n} мин назад', { n: Math.floor(s / 60) })
   if (s < 86400) return t('{n} ч назад', { n: Math.floor(s / 3600) })
@@ -153,6 +156,10 @@ export function NodesPage({
       if (sequence !== loadSequence.current) return
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized()
+        return
+      }
+      if (isSessionChanged(err)) {
+        if (getToken()) void load()
         return
       }
       // Список не подменяем пустым: при первой загрузке это выглядело как

@@ -4,7 +4,7 @@ import { useI18n } from './i18n'
 
 export type NodeDeletionTarget = Pick<Node, 'id' | 'name' | 'kind' | 'created_at'>
 type PendingDeletion = NodeDeletionTarget & { busy?: boolean; error?: string }
-const STORAGE_KEY = 'noderoost_pending_deletions'
+export const DELETIONS_KEY = 'noderoost_pending_deletions'
 
 export function matchesDeletionTarget(target: NodeDeletionTarget, current: Node) {
   return target.created_at ? target.created_at === current.created_at : target.name === current.name
@@ -12,7 +12,7 @@ export function matchesDeletionTarget(target: NodeDeletionTarget, current: Node)
 
 function readPending(): PendingDeletion[] {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
+    const saved: unknown = JSON.parse(localStorage.getItem(DELETIONS_KEY) ?? '[]')
     if (!Array.isArray(saved)) return []
     return saved.filter((n): n is NodeDeletionTarget =>
       n !== null && typeof n === 'object' && typeof n.id === 'string' && /^\d+$/.test(n.id) &&
@@ -39,7 +39,7 @@ export function useNodeDeletion(onUnauthorized: () => void) {
         const { name, kind, created_at } = value
         saved.push({ id, name, kind, created_at })
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
+      localStorage.setItem(DELETIONS_KEY, JSON.stringify(saved))
     } catch {
       // Повтор остаётся доступен до закрытия вкладки.
     }
@@ -76,7 +76,7 @@ export function useNodeDeletion(onUnauthorized: () => void) {
     latest.current = []
     setPending([])
     try {
-      localStorage.removeItem(STORAGE_KEY)
+      localStorage.removeItem(DELETIONS_KEY)
     } catch {
       // хранилище недоступно - чистить нечего
     }

@@ -9,6 +9,16 @@ if (localStorage.getItem('noderoost_theme') === 'light') {
   document.documentElement.setAttribute('data-theme', 'light')
 }
 
+// печатаем всегда светлой палитрой: тёмная на белом листе блеклая
+let darkBeforePrint = false
+window.addEventListener('beforeprint', () => {
+  darkBeforePrint = document.documentElement.getAttribute('data-theme') !== 'light'
+  if (darkBeforePrint) document.documentElement.setAttribute('data-theme', 'light')
+})
+window.addEventListener('afterprint', () => {
+  if (darkBeforePrint) document.documentElement.removeAttribute('data-theme')
+})
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <I18nProvider>

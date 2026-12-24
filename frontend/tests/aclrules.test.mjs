@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  expandRules, hasRule, leftText, replacedTerms, sessionsOutlive, setRuleTerm, termExpiry, toggleRule, toLocalInput,
+  expandRules, hasRule, leftText, parsePorts, replacedTerms, sessionsOutlive, setRuleTerm, termExpiry, toggleRule, toLocalInput,
 } from '../src/aclrules.ts'
 
 const node = (value) => ({ kind: 'node', value })
@@ -102,4 +102,33 @@ test('a window with an access that has ended notices that it is gone', () => {
   assert.equal(hasRule(rules, rule('22,443')), true)
   assert.equal(hasRule(rules, rule('80')), false)
   assert.equal(hasRule([], rule('22')), false)
+})
+
+test('a list of ports is granted, replaced and removed port by port', () => {
+  const rules = [rule('22', { expires_at: SOON }), rule('443', { note: 'n' })]
+  const both = toggleRule(rules, node('1'), node('2'), '22,80', true, { expires_at: LATER, note: '' })
+  assert.deepEqual(both.map((r) => [r.ports, r.expires_at]), [['443', undefined], ['22', LATER], ['80', LATER]])
+  assert.deepEqual(toggleRule(both, node('1'), node('2'), '22,80', false), [rule('443', { note: 'n' })])
+
+  const pairs = [[node('1'), node('2')], [node('1'), node('3')]]
+  assert.equal(replacedTerms(rules, pairs, '22,80', LATER), 1)
+  assert.equal(replacedTerms(rules, pairs, '80,8080', LATER), 0)
+})
+
+test('custom ports are accepted exactly as the server accepts them', () => {
+  assert.equal(parsePorts(' 22, 80 '), '22,80')
+  assert.equal(parsePorts('8000 - 8080'), '8000-8080')
+  assert.equal(parsePorts('*'), '*')
+  for (const bad of ['', '0', '70000', '80,', '9000-8000', '22 80', 'ssh', '1-2-3', '*,22']) {
+    assert.equal(parsePorts(bad), null, bad)
+  }
+})
+
+test('terms are counted from the server time when the local clock is off', () => {
+  const server = Date.parse('2030-01-01T12:00:00Z')
+  assert.equal(termExpiry('1', '', server), '2030-01-01T13:00:00.000Z')
+  // дата из формы - момент: поправка сдвигает только границу «уже прошло»
+  const date = toLocalInput('2030-01-01T12:01:00Z')
+  assert.equal(termExpiry('custom', date, server), '2030-01-01T12:01:00.000Z')
+  assert.equal(termExpiry('custom', date, server + 120_000), null)
 })

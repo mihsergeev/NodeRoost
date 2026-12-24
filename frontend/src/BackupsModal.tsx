@@ -31,7 +31,6 @@ const INTERVAL_OPTIONS = [0, 6, 12, 24, 72]
 export function BackupsModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
-  const dismiss = useModalDismiss(onClose)
   const [files, setFiles] = useState<BackupFile[] | 'error' | null>(null)
   const [cfg, setCfg] = useState<BackupConfig | null>(null)
   // «Хранить копий» правим строкой: числом поле нельзя было очистить, чтобы
@@ -39,6 +38,7 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
   const [keepInput, setKeepInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
+  const dismiss = useModalDismiss(onClose, busy || saving)
   const [error, setError] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const listSequence = useRef(0)
@@ -138,7 +138,7 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Бэкапы')}</h3>
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={onClose} disabled={busy || saving}>
             {t('Закрыть')}
           </button>
         </div>

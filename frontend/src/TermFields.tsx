@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { AclSelector, Node } from './api'
+import { serverNow, type AclSelector, type Node } from './api'
 import { TERM_OPTS, sessionsOutlive, termExpiry, toLocalInput, type RuleTerm } from './aclrules'
 import { useI18n } from './i18n'
 
@@ -16,7 +16,7 @@ export function useTerm(initial?: RuleTerm) {
     !!initial?.expires_at && choice === 'custom' && custom === toLocalInput(initial.expires_at)
   // null - срок задан неверно; для пресета считается от текущего момента
   const value = (): RuleTerm | null => {
-    const expires = untouched ? initial!.expires_at : termExpiry(choice, custom)
+    const expires = untouched ? initial!.expires_at : termExpiry(choice, custom, serverNow())
     return expires === null ? null : { expires_at: expires, note: note.trim() }
   }
   return { choice, setChoice, custom, setCustom, note, setNote, value }

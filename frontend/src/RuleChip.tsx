@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AclRule, AclSelector, Node } from './api'
+import { serverNow, type AclRule, type AclSelector, type Node } from './api'
 import { leftText } from './aclrules'
 import { selLabel } from './aclui'
 import { useI18n } from './i18n'
@@ -22,11 +22,11 @@ export function RuleChip({
   onRemove: () => void
 }) {
   const { t, lang } = useI18n()
-  const [now, setNow] = useState(() => Date.now())
+  const [now, setNow] = useState(serverNow)
   const expires = rule.expires_at ?? ''
   useEffect(() => {
     if (!expires) return
-    const id = setInterval(() => setNow(Date.now()), 30_000)
+    const id = setInterval(() => setNow(serverNow()), 30_000)
     return () => clearInterval(id)
   }, [expires])
 

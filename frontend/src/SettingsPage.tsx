@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
 import {
   ApiError,
   api,
@@ -133,7 +133,6 @@ export function SettingsPage({
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setError(err instanceof Error ? err.message : t('Ошибка'))
-      setKeys([])
     }
   }, [onUnauthorized, t])
 
@@ -156,7 +155,9 @@ export function SettingsPage({
         setInfo(i)
         seedForms(i)
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (active) handleInfoError(err)
+      })
     getTsVersion()
       .then((v) => {
         if (!active) return
@@ -168,6 +169,11 @@ export function SettingsPage({
       active = false
     }
   }, [])
+
+  const handleInfoError = useEffectEvent((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+    else setNetErr(err instanceof Error ? err.message : t('Ошибка'))
+  })
 
   async function saveCompanyName(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -552,7 +558,7 @@ export function SettingsPage({
         {error && <p className="form-error">{error}</p>}
 
         {keys === null ? (
-          <p className="muted">{t('загрузка…')}</p>
+          !error && <p className="muted">{t('загрузка…')}</p>
         ) : keys.length === 0 ? (
           <p className="muted small">{t('Ключей нет.')}</p>
         ) : (
@@ -612,6 +618,7 @@ export function SettingsPage({
           )}
           <input
             className="ts-ver-input"
+            aria-label={t('Версия клиента Tailscale')}
             value={tsInput}
             onChange={(e) => setTsInput(e.target.value)}
             placeholder="1.98.8"
@@ -682,6 +689,12 @@ export function SettingsPage({
       </div>
 
       {/* --- DNS + DERP + сеть меша --- */}
+      {!info && netErr && (
+        <div className="card">
+          <h3>{t('Сеть меша (IP-диапазон)')}</h3>
+          <p className="form-error" role="alert">{netErr}</p>
+        </div>
+      )}
       {info && (
         <>
         <div className="settings-grid">
@@ -791,7 +804,7 @@ export function SettingsPage({
             </select>
           </label>
           {netErr && <p className="form-error">{netErr}</p>}
-          {(netSaved || info?.restart_pending) && (
+          {((netSaved && !netDirty) || info?.restart_pending) && (
             <p className={info?.restart_pending ? 'muted small' : 'form-ok'} aria-live="polite">
               {info?.restart_pending ? t('записано, ждёт перезапуска headscale') : t('Сохранено')}
             </p>

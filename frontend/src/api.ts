@@ -1,6 +1,6 @@
 import { serverEn } from './serverErrors.ts'
 
-const TOKEN_KEY = 'noderoost_token'
+export const TOKEN_KEY = 'noderoost_token'
 // Запрос, который завершает остальные сессии и выдает этой новый токен: смена
 // пароля, включение и отключение 2FA.
 let tokenRotation: { token: string | null; done: Promise<void> } | null = null
@@ -45,12 +45,27 @@ export function reusedIds(err: unknown): string[] | null {
   return err instanceof ApiError && err.status === 409 && err.code === 'node_id_reused' ? err.ids : null
 }
 
+// То же для соседних вкладок: метка, что одна из них сейчас меняет токен. Без нее
+// 401 в эти доли секунды стирал общий токен и выкидывал на вход обе вкладки.
+const ROTATION_KEY = 'noderoost_token_rotation'
+const ROTATION_MAX_MS = 30_000
+
+async function otherTabRotation(token: string | null) {
+  const running = () => {
+    const age = Date.now() - Number(localStorage.getItem(ROTATION_KEY) ?? NaN)
+    return age >= 0 && age < ROTATION_MAX_MS
+  }
+  while (running() && getToken() === token) await new Promise((resolve) => setTimeout(resolve, 100))
+}
+
 async function checkUnauthorized(token: string | null, waitForRotation = true) {
   const change = tokenRotation
   if (waitForRotation && change && change.token === token) {
     // Между сменой пароля (или 2FA) на сервере и получением нового токена
     // старые GET могут вернуть 401. Дожидаемся результата смены.
     await change.done.catch(() => {})
+  } else if (waitForRotation) {
+    await otherTabRotation(token)
   }
   checkSession(token)
 }
@@ -61,6 +76,11 @@ async function checkUnauthorized(token: string | null, waitForRotation = true) {
 const API_EN: Record<string, string> = {
   'Ошибка HTTP {status}': 'HTTP error {status}',
   'Не удалось скачать бэкап': 'Could not download the backup',
+  'Сессия изменилась': 'The session has changed',
+  'Не удалось получить ответ панели. Проверьте связь и повторите.':
+    'No complete response from the panel. Check the connection and try again.',
+  'Панель не ответила. Действие могло выполниться: проверьте результат, прежде чем повторять.':
+    'The panel did not respond. The action may have been completed: check the result before trying again.',
 }
 function tr(s: string, params?: Record<string, string | number>): string {
   let lang: string | null = null
@@ -74,7 +94,53 @@ function tr(s: string, params?: Record<string, string | number>): string {
 }
 
 function checkSession(token: string | null) {
-  if (getToken() !== token) throw new DOMException('Сессия изменилась', 'AbortError')
+  if (getToken() !== token) throw new DOMException(tr('Сессия изменилась'), 'AbortError')
+}
+
+// Токен сменили, пока шел запрос (пароль или 2FA в соседней вкладке): это не
+// ошибка, фоновой загрузке достаточно повторить с новым.
+export function isSessionChanged(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError'
+}
+
+// Запрос без ответа: сеть оборвалась или тело пришло не целиком. status 0 -
+// неизвестно, выполнилось ли действие. Прерывание (AbortError, TimeoutError)
+// проходит как есть.
+async function received<T>(part: Promise<T>, changes: boolean): Promise<T> {
+  try {
+    return await part
+  } catch (err) {
+    if (err instanceof DOMException) throw err
+    throw new ApiError(
+      changes
+        ? tr('Панель не ответила. Действие могло выполниться: проверьте результат, прежде чем повторять.')
+        : tr('Не удалось получить ответ панели. Проверьте связь и повторите.'),
+      0,
+    )
+  }
+}
+
+// Панель не ответила сама: обрыв связи либо отказ прокси. Действие при этом могло
+// и выполниться.
+export function isNoAnswer(err: unknown): boolean {
+  return err instanceof ApiError && [0, 502, 504].includes(err.status)
+}
+
+// POST, которые ничего не меняют: повторять их можно не проверяя.
+const READ_ONLY_POSTS = new Set(['/api/auth/login', '/api/auth/step-up', '/api/policy/check'])
+
+// Насколько часы сервера впереди часов этого устройства, мс - по заголовку Date.
+// Расхождение до 30 секунд не поправляем: Date округлен до секунды, а ответ шел.
+let clockSkew = 0
+
+function noteServerTime(res: Response) {
+  const skew = Date.parse(res.headers.get('Date') ?? '') - Date.now()
+  if (!Number.isNaN(skew)) clockSkew = Math.abs(skew) < 30_000 ? 0 : skew
+}
+
+// Время сервера: по нему он снимает доступ, на него же опираются сроки в формах.
+export function serverNow(): number {
+  return Date.now() + clockSkew
 }
 
 // Разбор тела ошибки. FastAPI отдаёт `detail` строкой, а валидация pydantic -
@@ -114,10 +180,14 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const token = getToken()
   if (token) headers['Authorization'] = `Bearer ${token}`
 
-  const res = await fetch(path, { ...options, headers })
+  const changes = !!options.method && options.method !== 'GET' && !READ_ONLY_POSTS.has(path)
+  const res = await received(fetch(path, { ...options, headers }), changes)
+  noteServerTime(res)
   if (res.status === 204) return undefined as T
 
-  const body = await res.json().catch(() => null)
+  // У отказа тело может быть и не JSON (HTML прокси), а успех без разобранного
+  // тела - не успех: раньше он уходил дальше как null и очищал списки и окна.
+  const body = await (res.ok ? received(res.json(), changes) : res.json().catch(() => null))
   if (res.status === 401 && token) {
     await checkUnauthorized(token, !ROTATING_PATHS.has(path) && path !== '/api/auth/logout')
   }
@@ -184,10 +254,12 @@ async function rotateToken<T extends { access_token: string }>(path: string, bod
     () => {},
   )
   tokenRotation = { token, done }
+  localStorage.setItem(ROTATION_KEY, String(Date.now()))
   try {
     return await request
   } finally {
     if (tokenRotation?.done === done) tokenRotation = null
+    localStorage.removeItem(ROTATION_KEY)
   }
 }
 
@@ -346,10 +418,12 @@ export function renameNode(id: string, name: string): Promise<Node> {
   })
 }
 
-export function setNodeTags(id: string, tags: string[]): Promise<Node> {
+// base - роли, какими их видело окно: сервер переносит на нынешние только правку,
+// и роль, измененная тем временем в другой вкладке, не затирается.
+export function setNodeTags(id: string, tags: string[], base: string[]): Promise<Node> {
   return elevated<Node>(`/api/nodes/${id}/tags`, {
     method: 'POST',
-    body: JSON.stringify({ tags }),
+    body: JSON.stringify({ tags, base }),
   })
 }
 
@@ -748,14 +822,15 @@ export function setDnsRecords(
 // авторизации и вернула 401.
 export async function downloadCa(): Promise<void> {
   const token = getToken()
-  const res = await fetch('/api/ca', {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  })
+  const res = await received(
+    fetch('/api/ca', { headers: token ? { Authorization: `Bearer ${token}` } : {} }),
+    false,
+  )
   if (res.status === 401) await checkUnauthorized(token)
   // не текст ответа: при 500/502 от прокси в интерфейс вылезала целая
   // HTML-страница ошибки вместо сообщения
   if (!res.ok) throw new ApiError(tr('Ошибка HTTP {status}', { status: res.status }), res.status)
-  const blob = await res.blob()
+  const blob = await received(res.blob(), false)
   checkSession(token)
   saveBlob(blob, 'noderoost-ca.crt')
 }
@@ -907,18 +982,21 @@ export async function downloadBackup(
   const token = getToken()
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (token) headers['Authorization'] = `Bearer ${token}`
-  const res = await fetch(`/api/backup/file/${encodeURIComponent(name)}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(otp ? { password, otp } : { password }),
-    signal,
-  })
+  const res = await received(
+    fetch(`/api/backup/file/${encodeURIComponent(name)}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(otp ? { password, otp } : { password }),
+      signal,
+    }),
+    false,
+  )
   if (res.status === 401) await checkUnauthorized(token)
   if (!res.ok) {
     const body = await res.json().catch(() => null)
     throw new ApiError(body ? errorText(body, res.status) : tr('Не удалось скачать бэкап'), res.status)
   }
-  const blob = await res.blob()
+  const blob = await received(res.blob(), false)
   checkSession(token)
   if (signal?.aborted) return
   saveBlob(blob, name)
@@ -945,6 +1023,12 @@ export type EnrollResult = {
   // одна команда вместо простыни: скрипт лежит по ссылке и живёт как ключ в нём
   join_cmd: string
   join_url: string
+}
+
+// Ключ подключения больше не примут. Минута запаса: нода могла успеть под конец
+// срока, а панель узнаёт о ней не сразу.
+export function keyExpired(key: Pick<EnrollResult, 'expires_at'>): boolean {
+  return serverNow() > Date.parse(key.expires_at) + 60_000
 }
 
 export type EnrollStatus = {

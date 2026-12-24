@@ -23,7 +23,7 @@ function entityLabel(sel: AclSelector, nodes: Node[], t: Tr) {
 // Обзор всех выдач + массовая выдача. Точечно правится доступ внутри ноды.
 export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const { t } = useI18n()
-  const { rules, loading, saving, error, reload, save, stepUpModal } = useAclRules(onUnauthorized)
+  const { rules, loading, saving, error, reload, save, store, stepUpModal } = useAclRules(onUnauthorized)
   const [nodes, setNodes] = useState<Node[]>([])
   // без списка нод выдачи показываются голыми id - об этом надо сказать, а 401
   // должен выкидывать на вход, как на остальных страницах
@@ -73,10 +73,10 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       </div>
 
       <div className="grid-toggle access-lens">
-        <button className={lens === 'who' ? 'seg-active' : ''} onClick={() => setLens('who')}>
+        <button className={lens === 'who' ? 'seg-active' : ''} aria-pressed={lens === 'who'} onClick={() => setLens('who')}>
           {t('По кому')}
         </button>
-        <button className={lens === 'server' ? 'seg-active' : ''} onClick={() => setLens('server')}>
+        <button className={lens === 'server' ? 'seg-active' : ''} aria-pressed={lens === 'server'} onClick={() => setLens('server')}>
           {t('По серверам')}
         </button>
       </div>
@@ -140,10 +140,7 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           rules={rules}
           onUnauthorized={onUnauthorized}
           onClose={() => setAddOpen(false)}
-          onApply={(next) => {
-            setAddOpen(false)
-            save(next)
-          }}
+          onApply={store}
         />
       )}
       {editRule && rules && (
@@ -152,10 +149,7 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           rules={rules}
           nodes={nodes}
           onClose={() => setEditRule(null)}
-          onApply={(next) => {
-            setEditRule(null)
-            save(next)
-          }}
+          onApply={store}
         />
       )}
       {checkOpen && (

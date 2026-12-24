@@ -86,10 +86,11 @@ function push(close: () => void, opener: HTMLElement | null): () => void {
 
 /** Закрытие модалки по Escape (верхнюю в стеке), перевод фокуса внутрь при
  * открытии и возврат при закрытии. Клик по фону НЕ закрывает окно.
+ * busy - идет сохранение: Escape не закрывает, иначе результат никто не увидит.
  * Возвращает no-op onClick для фона (сигнатура сохранена для совместимости). */
-export function useModalDismiss(onClose: () => void) {
+export function useModalDismiss(onClose: () => void, busy = false) {
   const ref = useRef(onClose)
-  ref.current = onClose
+  ref.current = busy ? () => {} : onClose
   // Запоминаем при первой отрисовке: к моменту эффекта поле с autoFocus уже
   // забрало фокус, и возвращать его было бы некуда.
   const [opener] = useState(() =>

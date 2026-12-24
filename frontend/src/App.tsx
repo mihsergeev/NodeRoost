@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import {
   ApiError,
   getBranding,
@@ -6,6 +6,7 @@ import {
   getToken,
   logoutServer,
   setToken,
+  TOKEN_KEY,
   type Node,
   type PanelConfig,
 } from './api'
@@ -23,7 +24,7 @@ import { AlertsModal } from './AlertsModal'
 import { BackupsModal } from './BackupsModal'
 import { LogsModal } from './LogsModal'
 import { useI18n } from './i18n'
-import { useNodeDeletion } from './useNodeDeletion'
+import { DELETIONS_KEY, useNodeDeletion } from './useNodeDeletion'
 import './App.css'
 
 type View = 'servers' | 'devices' | 'access' | 'routing' | 'dns' | 'settings'
@@ -100,10 +101,10 @@ function App() {
   useEffect(() => {
     const poll = () =>
       fetch('/api/health')
-        .then((res) => (res.ok ? res.json() : null))
+        .then((res) => res.json())
         .then((body) => {
-          setVersion(body?.version ?? null)
-          setHs(body?.headscale ?? null)
+          if (body?.version) setVersion(body.version)
+          setHs(body?.headscale ?? 'down')
         })
         .catch(() => setHs('down'))
     poll()
@@ -151,6 +152,25 @@ function App() {
   }
 
   const deletions = useNodeDeletion(clearSession)
+
+  // Вышли в соседней вкладке - выходим и здесь: иначе ноды и показанные ключи
+  // остаются на экране. Смена пароля и 2FA там же только меняет токен, новый
+  // запросы подхватят сами; вошли - открываем панель и тут.
+  const onStorage = useEffectEvent((e: StorageEvent) => {
+    // key === null - хранилище очистили целиком
+    if (e.key === TOKEN_KEY || e.key === null) {
+      if (getToken() !== null) setAuthed(true)
+      else clearSession()
+    }
+    // список удалений стирает только явный выход, истекшая сессия его оставляет
+    if ((e.key === DELETIONS_KEY || e.key === null) && e.newValue === null) deletions.clear()
+  })
+  useEffect(() => {
+    const listener = (e: StorageEvent) => onStorage(e)
+    window.addEventListener('storage', listener)
+    return () => window.removeEventListener('storage', listener)
+  }, [])
+
   const nodePageProps = {
     onUnauthorized: clearSession,
     openNodeId: deepNodeId,
@@ -196,24 +216,28 @@ function App() {
           <nav className="topnav">
             <button
               className={view === 'servers' ? 'navlink navlink-active' : 'navlink'}
+              aria-current={view === 'servers' ? 'page' : undefined}
               onClick={() => go('servers')}
             >
               {t('Серверы')}
             </button>
             <button
               className={view === 'devices' ? 'navlink navlink-active' : 'navlink'}
+              aria-current={view === 'devices' ? 'page' : undefined}
               onClick={() => go('devices')}
             >
               {t('Устройства')}
             </button>
             <button
               className={view === 'access' ? 'navlink navlink-active' : 'navlink'}
+              aria-current={view === 'access' ? 'page' : undefined}
               onClick={() => go('access')}
             >
               {t('Доступы')}
             </button>
             <button
               className={view === 'routing' ? 'navlink navlink-active' : 'navlink'}
+              aria-current={view === 'routing' ? 'page' : undefined}
               onClick={() => go('routing')}
             >
               {t('Маршрутизация')}
@@ -222,6 +246,7 @@ function App() {
                 машины сети находят друг друга, а не техническая настройка */}
             <button
               className={view === 'dns' ? 'navlink navlink-active' : 'navlink'}
+              aria-current={view === 'dns' ? 'page' : undefined}
               onClick={() => go('dns')}
             >
               DNS

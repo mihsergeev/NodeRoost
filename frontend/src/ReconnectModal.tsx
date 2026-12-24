@@ -3,6 +3,8 @@ import {
   ApiError,
   enrollStatus,
   getToken,
+  isNoAnswer,
+  keyExpired,
   OS_TABS,
   reconnectNode,
   type EnrollResult,
@@ -35,11 +37,13 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<EnrollResult | null>(null)
   const [newIp, setNewIp] = useState<string | null>(null)
+  // одноразовый ключ просрочен, а нода так и не вернулась
+  const [expired, setExpired] = useState(false)
   const [copied, setCopied] = useState<'cmd' | 'script' | null>(null)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   useEffect(() => {
-    if (!result || newIp) return
+    if (!result || newIp || expired) return
     let alive = true
     let pending = false
     const token = getToken()
@@ -54,7 +58,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
           alive = false
           setNewIp(s.node.ip_addresses.find((ip) => !ip.includes(':')) ?? '—')
           onDone()
-        }
+        } else if (alive && keyExpired(result)) setExpired(true)
       } catch (err) {
         if (alive && getToken() === token && err instanceof ApiError && err.status === 401) {
           alive = false
@@ -70,7 +74,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
       alive = false
       if (pollRef.current) clearInterval(pollRef.current)
     }
-  }, [result, newIp, onDone, onUnauthorized])
+  }, [result, newIp, expired, onDone, onUnauthorized])
 
   async function start() {
     if (
@@ -103,7 +107,12 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
         onUnauthorized()
         return
       }
-      setError(err instanceof Error ? err.message : t('Ошибка'))
+      // Ноды в списке может уже не быть, но повтор вернет скрипт для нее же.
+      setError(
+        isNoAnswer(err)
+          ? t('Панель не прислала скрипт, а прежняя запись ноды могла быть уже удалена. Нажмите «Переподключить» еще раз.')
+          : err instanceof Error ? err.message : t('Ошибка'),
+      )
     } finally {
       setBusy(false)
     }
@@ -149,6 +158,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
                   <button
                     key={o}
                     className={`os-tab${os === o ? ' os-tab-active' : ''}`}
+                    aria-pressed={os === o}
                     onClick={() => setOs(o)}
                   >
                     {label}
@@ -215,8 +225,21 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
               <span>
                 {newIp
                   ? t('Переподключена ✓ — новый IP: {ip}', { ip: newIp })
-                  : t('Ждём переподключения ноды — статус обновится сам…')}
+                  : expired
+                    ? t('Срок ключа вышел, нода не подключилась. Получите новый скрипт.')
+                    : t('Ждём переподключения ноды — статус обновится сам…')}
               </span>
+              {expired && (
+                <button
+                  className="ghost small"
+                  onClick={() => {
+                    setResult(null)
+                    setExpired(false)
+                  }}
+                >
+                  {t('Новый скрипт')}
+                </button>
+              )}
             </div>
             <div className="modal-actions">
               <button onClick={onClose}>{newIp ? t('Готово') : t('Закрыть')}</button>

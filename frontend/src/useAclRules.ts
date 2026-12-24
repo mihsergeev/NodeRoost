@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { expiresMs } from './aclrules'
-import { ApiError, getPolicyRules, getToken, putPolicyRules, reusedIds, type AclRule, type AclRules } from './api'
+import { ApiError, getPolicyRules, getToken, isNoAnswer, isSessionChanged, putPolicyRules, reusedIds, serverNow, type AclRule, type AclRules } from './api'
 import { useI18n } from './i18n'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
 
@@ -19,7 +19,8 @@ export function useAclRules(onUnauthorized: () => void) {
   // которая пользуется хуком, - поле stepUpModal.
   const stepUp = useStepUp(onUnauthorized)
 
-  const read = useCallback(async (previousError?: string) => {
+  // null - прочитано, иначе текст ошибки
+  const read = useCallback(async (): Promise<string | null> => {
     const token = getToken()
     try {
       const current = await getPolicyRules()
@@ -27,14 +28,14 @@ export function useAclRules(onUnauthorized: () => void) {
         throw new Error(t('Не удалось загрузить правила доступа'))
       }
       setSnapshot(current)
+      return null
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401 && getToken() !== token) return
-      setSnapshot(null)
-      if (err instanceof ApiError && err.status === 401) onUnauthorized()
-      else {
-        const loadError = err instanceof Error ? err.message : t('Не удалось загрузить правила доступа')
-        setError(previousError ? previousError + ' ' + loadError : loadError)
+      if (err instanceof ApiError && err.status === 401) {
+        if (getToken() === token) onUnauthorized()
+        return ''
       }
+      if (isSessionChanged(err)) return getToken() ? read() : ''
+      return err instanceof Error ? err.message : t('Не удалось загрузить правила доступа')
     }
   }, [onUnauthorized, t])
 
@@ -44,7 +45,11 @@ export function useAclRules(onUnauthorized: () => void) {
     setLoading(true)
     setError(null)
     try {
-      await read()
+      const failed = await read()
+      if (failed !== null) {
+        setSnapshot(null)
+        setError(failed)
+      }
     } finally {
       requestInFlight.current = false
       setLoading(false)
@@ -63,7 +68,7 @@ export function useAclRules(onUnauthorized: () => void) {
     const next = Math.min(...snapshot.rules.map(expiresMs))
     if (!Number.isFinite(next)) return
     // 5 с сверх срока - на снятие; не чаще раза в 15 с и не дольше предела setTimeout
-    const wait = Math.min(Math.max(next - Date.now() + 5_000, 15_000), 2_000_000_000)
+    const wait = Math.min(Math.max(next - serverNow() + 5_000, 15_000), 2_000_000_000)
     let stale = false
     const id = setTimeout(async () => {
       // requestInFlight не занимаем: пока идет этот запрос, человек может
@@ -79,8 +84,10 @@ export function useAclRules(onUnauthorized: () => void) {
     }
   }, [snapshot])
 
-  async function save(next: AclRule[]) {
-    if (!snapshot || requestInFlight.current) return
+  // Сохранить набор для окна: null - сохранено, иначе текст, почему нет. Показывает
+  // его само окно и остается открытым: ввод не теряется.
+  async function store(next: AclRule[]): Promise<string | null> {
+    if (!snapshot || requestInFlight.current) return ''
     const token = getToken()
     requestInFlight.current = true
     setSaving(true)
@@ -102,21 +109,39 @@ export function useAclRules(onUnauthorized: () => void) {
         setSnapshot(null)
         setError(t('Не удалось загрузить правила доступа'))
       }
+      return null
     } catch (err) {
-      if (err instanceof StepUpCancelled) return
+      if (err instanceof StepUpCancelled) return t('Не сохранено: пароль не подтвержден.')
       if (err instanceof ApiError && err.status === 401) {
         if (getToken() === token) onUnauthorized()
-      } else if (err instanceof ApiError && err.status === 409 && !reusedIds(err)) {
-        const conflict = t('Правила доступа изменились. Проверьте актуальные правила и повторите правку.')
-        setSnapshot(null)
-        setError(conflict)
-        await read(conflict)
-      } else setError(err instanceof Error ? err.message : t('Ошибка'))
+        return ''
+      }
+      const text = err instanceof Error ? err.message : t('Ошибка')
+      // Правила могли смениться и без ответа на запрос: повтор со старой версией
+      // набора вернулся бы отказом. Прежний набор на экране до ответа не убираем,
+      // иначе вместе с ним закрылось бы окно правки.
+      if (isNoAnswer(err)) {
+        await read()
+        return text
+      }
+      if (err instanceof ApiError && err.status === 409 && !reusedIds(err)) {
+        const failed = await read()
+        return [t('Правила доступа изменились. Проверьте актуальные правила и повторите правку.'), failed]
+          .filter(Boolean)
+          .join(' ')
+      }
+      return text
     } finally {
       requestInFlight.current = false
       setSaving(false)
     }
   }
 
-  return { rules: snapshot?.rules ?? null, loading, saving, error, reload, save, stepUpModal: stepUp.modal }
+  // Правка прямо на странице: ошибку показывает она же.
+  async function save(next: AclRule[]) {
+    const failed = await store(next)
+    if (failed) setError(failed)
+  }
+
+  return { rules: snapshot?.rules ?? null, loading, saving, error, reload, save, store, stepUpModal: stepUp.modal }
 }

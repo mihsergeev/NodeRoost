@@ -35,7 +35,6 @@ const ROLE_RE = /^[a-z0-9][a-z0-9._-]*$/
 export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
-  const dismiss = useModalDismiss(onClose)
   const stepUp = useStepUp(onUnauthorized)
   const [name, setName] = useState(node.name)
   const [kind, setKind] = useState<'server' | 'device'>(node.kind)
@@ -60,6 +59,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
   const [newRole, setNewRole] = useState('')
   const [roleErr, setRoleErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const dismiss = useModalDismiss(onClose, busy)
   const [error, setError] = useState<string | null>(null)
   const [partial, setPartial] = useState(false)
   // Снимок формы и результаты её собственных сохранений. Фоновый опрос может
@@ -160,6 +160,10 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
 
   async function save() {
     if (busy) return
+    if (!name.trim() && node.name) {
+      setError(t('Введите имя ноды'))
+      return
+    }
     setBusy(true)
     setError(null)
     let changed = false
@@ -254,7 +258,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       }
       const oldTags = [...applied.current.forced_tags].sort().join(',')
       if (newTags.slice().sort().join(',') !== oldTags) {
-        await stepUp.run(texts, () => setNodeTags(node.id, newTags))
+        await stepUp.run(texts, () => setNodeTags(node.id, newTags, applied.current.forced_tags))
       }
       onSaved()
     } catch (err) {
@@ -282,7 +286,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Изменить ноду')}</h3>
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={onClose} disabled={busy}>
             {t('Закрыть')}
           </button>
         </div>
@@ -402,6 +406,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
                           key={d.id}
                           type="button"
                           className={`role-chip${exitClients.has(d.id) ? ' role-chip-on' : ''}`}
+                          aria-pressed={exitClients.has(d.id)}
                           onClick={() => toggleClient(d.id)}
                         >
                           {d.name}
@@ -430,6 +435,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
                       key={g.id}
                       type="button"
                       className={`role-chip${exitVia.has(g.id) ? ' role-chip-on' : ''}`}
+                      aria-pressed={exitVia.has(g.id)}
                       disabled={g.id === forceExit}
                       onClick={() => toggleVia(g.id)}
                     >
@@ -540,6 +546,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
                   key={r}
                   type="button"
                   className={`role-chip${roles.has(r) ? ' role-chip-on' : ''}`}
+                  aria-pressed={roles.has(r)}
                   onClick={() => toggleRole(r)}
                 >
                   #{r}

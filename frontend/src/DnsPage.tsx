@@ -111,6 +111,11 @@ export function DnsPage({ onUnauthorized }: Props) {
     else setNodesErr(err instanceof Error ? err.message : t('Ошибка'))
   })
 
+  const handleInfoError = useEffectEvent((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+    else setSrvErr(err instanceof Error ? err.message : t('Ошибка'))
+  })
+
   function seed(i: HsInfo) {
     setMagic(i.dns.magic_dns)
     setOverride(i.dns.override_local_dns)
@@ -144,7 +149,9 @@ export function DnsPage({ onUnauthorized }: Props) {
         setInfo(i)
         seed(i)
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (active) handleInfoError(err)
+      })
     return () => {
       active = false
     }
@@ -221,15 +228,11 @@ export function DnsPage({ onUnauthorized }: Props) {
     return !!rec && !!acl.rules && !!dnsGrantTarget(rec, nodes)
   }
 
-  async function applyGrant(next: Parameters<typeof acl.save>[0]) {
-    setGrant(null)
-    await acl.save(next)
+  async function applyGrant(next: Parameters<typeof acl.store>[0]) {
+    const failed = await acl.store(next)
     // предупреждение считает сервер: после новых правил спрашиваем его заново
-    try {
-      showRecs(await getDnsRecords())
-    } catch (err) {
-      handle(err)
-    }
+    if (failed === null) getDnsRecords().then(showRecs, handle)
+    return failed
   }
 
   // Свежий список с сервера. Незаконченную правку не трогаем: ее при сохранении
@@ -747,7 +750,7 @@ export function DnsPage({ onUnauthorized }: Props) {
           <p className="form-error">{t('Не удалось загрузить список нод: {error}', { error: nodesErr })}</p>
         )}
         {acl.error && <p className="form-error" role="alert">{acl.error}</p>}
-        {saved && !pending && <p className="form-ok">{t('Сохранено')}</p>}
+        {saved && !pending && !dirty && <p className="form-ok">{t('Сохранено')}</p>}
 
         <div className="dns-actions">
           <button
@@ -782,6 +785,12 @@ export function DnsPage({ onUnauthorized }: Props) {
         </p>
       </section>
 
+      {!info && srvErr && (
+        <section className="card settings-section">
+          <h3>{t('Резолверы и MagicDNS')}</h3>
+          <p className="form-error" role="alert">{srvErr}</p>
+        </section>
+      )}
       {info && (
         <section className="card settings-section">
           <div className="clients-head">
@@ -870,7 +879,7 @@ export function DnsPage({ onUnauthorized }: Props) {
             </p>
           )}
           {srvErr && <p className="form-error">{srvErr}</p>}
-          {srvSaved && (
+          {srvSaved && !srvDirty && (
             <p className={pending ? 'muted small' : 'form-ok'} aria-live="polite">
               {pending ? t('записано, ждёт перезапуска headscale') : t('Сохранено')}
             </p>
@@ -897,7 +906,7 @@ export function DnsPage({ onUnauthorized }: Props) {
           initialPort="443"
           onUnauthorized={onUnauthorized}
           onClose={() => setGrant(null)}
-          onApply={(next) => void applyGrant(next)}
+          onApply={applyGrant}
         />
       )}
       {acl.stepUpModal}

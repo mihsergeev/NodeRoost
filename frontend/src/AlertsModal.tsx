@@ -15,7 +15,6 @@ type Props = {
 export function AlertsModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
-  const dismiss = useModalDismiss(onClose)
   const stepUp = useStepUp(onUnauthorized)
   // Любая правка алертов - с паролем; неизмененную форму сервер примет без него.
   const store = (cfg: Parameters<typeof putAlerts>[0]) =>
@@ -35,6 +34,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const dismiss = useModalDismiss(onClose, saving || testing)
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -135,7 +135,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Алерты')}</h3>
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={onClose} disabled={busy}>
             {t('Закрыть')}
           </button>
         </div>

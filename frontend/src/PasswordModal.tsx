@@ -11,11 +11,11 @@ type Props = {
 export function PasswordModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
-  const dismiss = useModalDismiss(onClose)
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [confirm, setConfirm] = useState('')
   const [busy, setBusy] = useState(false)
+  const dismiss = useModalDismiss(onClose, busy)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
   // Код 2FA: при включенной 2FA сервер без него пароль не меняет. Статус узнаем
@@ -73,7 +73,7 @@ export function PasswordModal({ onClose, onUnauthorized }: Props) {
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Сменить пароль')}</h3>
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={onClose} disabled={busy}>
             {t('Закрыть')}
           </button>
         </div>
@@ -138,7 +138,7 @@ export function PasswordModal({ onClose, onUnauthorized }: Props) {
             {mismatch && <p className="form-error">{t('Пароли не совпадают')}</p>}
             {error && <p className="form-error">{error}</p>}
             <div className="modal-actions">
-              <button className="ghost" onClick={onClose}>
+              <button className="ghost" onClick={onClose} disabled={busy}>
                 {t('Отмена')}
               </button>
               <button onClick={submit} disabled={!canSubmit}>

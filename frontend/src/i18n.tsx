@@ -594,6 +594,15 @@ const EN: Record<string, string> = {
   'На ноде «{name}» нет агента — без него она не применит маршрут. Выполните на НЕЙ САМОЙ под root, один раз:':
     'Node “{name}” has no agent — without it the route will not be applied. Run this ON THAT NODE as root, once:',
   'свой порт…': 'custom port…',
+  'Свой порт': 'Custom port',
+  'Не сохранено: пароль не подтвержден.': 'Not saved: the password was not confirmed.',
+  'Через какую ноду': 'Through which node',
+  'Введите имя ноды': 'Enter a node name',
+  'Новый скрипт': 'New script',
+  'Срок ключа вышел, нода не подключилась. Получите новый скрипт.':
+    'The key has expired and the node has not connected. Get a new script.',
+  'Панель не прислала скрипт, а прежняя запись ноды могла быть уже удалена. Нажмите «Переподключить» еще раз.':
+    'The panel did not return the script, and the old node record may already be deleted. Press “Reconnect” again.',
   '«Любой порт» — все порты; протокол правило не ограничивает, пройдут и TCP, и UDP.':
     '“Any port” means all ports; the rule does not restrict the protocol, so both TCP and UDP pass.',
   'фильтр по имени или адресу': 'filter by name or address',

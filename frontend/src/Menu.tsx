@@ -28,6 +28,7 @@ export function Menu({
 }: Props) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
   const popId = useId()
 
   useEffect(() => {
@@ -36,7 +37,9 @@ export function Menu({
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key !== 'Escape') return
+      setOpen(false)
+      button.current?.focus()
     }
     document.addEventListener('mousedown', onDoc)
     document.addEventListener('keydown', onKey)
@@ -49,6 +52,7 @@ export function Menu({
   return (
     <div className="menu-wrap" ref={ref}>
       <button
+        ref={button}
         className={className}
         title={title}
         aria-label={title}
@@ -71,6 +75,8 @@ export function Menu({
                 className={`menu-item${it.danger ? ' menu-item-danger' : ''}`}
                 disabled={it.disabled}
                 onClick={() => {
+                  // пункт сейчас исчезнет: без этого окну некуда вернуть фокус
+                  button.current?.focus()
                   setOpen(false)
                   it.onClick?.()
                 }}

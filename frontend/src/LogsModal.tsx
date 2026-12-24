@@ -182,13 +182,13 @@ export function LogsModal({
         </div>
 
         <div className="grid-toggle logs-tabs">
-          <button className={tab === 'summary' ? 'seg-active' : ''} onClick={() => setTab('summary')}>
+          <button className={tab === 'summary' ? 'seg-active' : ''} aria-pressed={tab === 'summary'} onClick={() => setTab('summary')}>
             {t('Сводка')}
           </button>
-          <button className={tab === 'audit' ? 'seg-active' : ''} onClick={() => setTab('audit')}>
+          <button className={tab === 'audit' ? 'seg-active' : ''} aria-pressed={tab === 'audit'} onClick={() => setTab('audit')}>
             {t('Журнал действий')}
           </button>
-          <button className={tab === 'hs' ? 'seg-active' : ''} onClick={() => setTab('hs')}>
+          <button className={tab === 'hs' ? 'seg-active' : ''} aria-pressed={tab === 'hs'} onClick={() => setTab('hs')}>
             {t('Логи headscale')}
           </button>
         </div>
@@ -214,7 +214,7 @@ export function LogsModal({
           <div className="logs-scroll">
             {busy && !audit ? (
               <p className="muted small">{t('загрузка…')}</p>
-            ) : !audit || audit.length === 0 ? (
+            ) : !audit ? null : audit.length === 0 ? (
               <p className="muted small">{t('Записей пока нет.')}</p>
             ) : (
               <table className="audit-table">
@@ -257,7 +257,7 @@ export function LogsModal({
             ) : hs && !hs.available ? (
               <p className="muted small">{t(hs.note)}</p>
             ) : (
-              <pre className="enroll-script logs-hs">{hs?.text || ''}</pre>
+              hs && <pre className="enroll-script logs-hs">{hs.text}</pre>
             )}
           </div>
         )}

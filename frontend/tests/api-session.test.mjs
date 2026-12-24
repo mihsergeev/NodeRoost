@@ -13,9 +13,14 @@ import {
   enrollNode,
   getToken,
   isElevated,
+  isNoAnswer,
+  isSessionChanged,
+  keyExpired,
   putPolicyRules,
   refreshDirections,
   reusedIds,
+  serverNow,
+  setNodeTags,
   setToken,
 } from '../src/api.ts'
 
@@ -293,4 +298,76 @@ test('a refusal for a reused node id carries its code and ids', async (t) => {
   } finally {
     localStorage.removeItem('noderoost_lang')
   }
+})
+
+test('a successful status with a broken body is a failure, an empty answer is not', async (t) => {
+  const reply = t.mock.method(globalThis, 'fetch', async () => new Response('{"nodes": [', { status: 200 }))
+  await assert.rejects(api('/api/nodes'), (err) => {
+    assert.ok(err instanceof ApiError && isNoAnswer(err))
+    assert.equal(err.message, 'Не удалось получить ответ панели. Проверьте связь и повторите.')
+    return true
+  })
+  await assert.rejects(api('/api/nodes/1', { method: 'POST' }), /Действие могло выполниться/)
+  reply.mock.mockImplementation(async () => new Response(null, { status: 204 }))
+  assert.equal(await api('/api/nodes/1', { method: 'DELETE' }), undefined)
+  reply.mock.mockImplementation(async () => new Response('<html>502</html>', { status: 502 }))
+  await assert.rejects(api('/api/nodes'), { status: 502, message: 'Ошибка HTTP 502' })
+})
+
+test('a lost connection is explained in the interface language, an abort stays an abort', async (t) => {
+  const reply = t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  await assert.rejects(api('/api/nodes'), { status: 0, message: /Проверьте связь/ })
+  storage.set('noderoost_lang', 'en')
+  t.after(() => storage.delete('noderoost_lang'))
+  await assert.rejects(api('/api/nodes'), { message: /Check the connection/ })
+  await assert.rejects(downloadCa(), { message: /Check the connection/ })
+  for (const name of ['AbortError', 'TimeoutError']) {
+    reply.mock.mockImplementation(async () => {
+      throw new DOMException('stopped', name)
+    })
+    await assert.rejects(api('/api/nodes'), { name })
+  }
+})
+
+test('the server clock is taken from its answers, small differences are ignored', async (t) => {
+  const answer = (offset) => async () =>
+    Response.json([], { headers: { Date: new Date(Date.now() + offset).toUTCString() } })
+  const reply = t.mock.method(globalThis, 'fetch', answer(3 * 3_600_000))
+  const near = (offset) => assert.ok(Math.abs(serverNow() - Date.now() - offset) < 2_000)
+  await api('/api/nodes')
+  near(3 * 3_600_000)
+  assert.equal(keyExpired({ expires_at: new Date(Date.now() + 3_600_000).toISOString() }), true)
+  reply.mock.mockImplementation(async () => Response.json([]))
+  await api('/api/nodes')
+  near(3 * 3_600_000)
+  reply.mock.mockImplementation(answer(-5_000))
+  await api('/api/nodes')
+  near(0)
+  assert.equal(keyExpired({ expires_at: new Date(Date.now() + 3_600_000).toISOString() }), false)
+})
+
+test('a 401 waits for the token another tab is changing', async (t) => {
+  t.after(() => storage.delete('noderoost_token_rotation'))
+  t.mock.method(globalThis, 'fetch', async () => unauthorized())
+  storage.set('noderoost_token_rotation', String(Date.now()))
+  setTimeout(() => {
+    storage.set('noderoost_token', 'new-session')
+    storage.delete('noderoost_token_rotation')
+  }, 150)
+  await assert.rejects(api('/api/nodes'), (err) => isSessionChanged(err))
+  assert.equal(getToken(), 'new-session')
+  // соседняя вкладка закрылась посреди смены - вечно не ждем
+  storage.set('noderoost_token_rotation', String(Date.now() - 60_000))
+  await assert.rejects(api('/api/nodes'), { status: 401 })
+})
+
+test('node roles are sent with the roles the window was opened with', async (t) => {
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({}))
+  await setNodeTags('1', ['tag:web', 'tag:db'], ['tag:web'])
+  assert.deepEqual(JSON.parse(request.mock.calls[0].arguments[1].body), {
+    tags: ['tag:web', 'tag:db'],
+    base: ['tag:web'],
+  })
 })

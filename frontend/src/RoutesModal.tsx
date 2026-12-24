@@ -33,7 +33,6 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
   const { t } = useI18n()
   const titleId = useId()
   const { close, resolve } = useHostResolution(onClose)
-  const dismiss = useModalDismiss(close)
   // Новый маршрут или Exit-node открывают доступ через ноду: сервер принимает
   // их только после пароля (и кода 2FA). Снятие проходит сразу.
   const stepUp = useStepUp(onUnauthorized)
@@ -58,6 +57,10 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
   const [updErr, setUpdErr] = useState<string | null>(null)
   // перевыпуск токена: старый умирает сразу, поэтому только с подтверждением
   const [reBusy, setReBusy] = useState(false)
+  // только сохранение: пока идет поиск адреса, окно закрыть можно
+  const [saving, setSaving] = useState(false)
+  const locked = saving || reBusy
+  const dismiss = useModalDismiss(close, locked)
 
   // маршруты, которые нода анонсирует САМА (не через агента) — их по-прежнему
   // одобряем галками, чтобы ручной сценарий не сломался
@@ -106,6 +109,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
   // true - сохранено; ошибку показывает сама, чтобы addRoute не стирал ввод
   async function saveAgent(routes: string[], exitNode: boolean): Promise<boolean> {
     setBusy(true)
+    setSaving(true)
     setError(null)
     try {
       const saved = await stepUp.run(stepUpTexts, () => setAgent(node.id, routes, exitNode))
@@ -120,6 +124,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
       return false
     } finally {
       setBusy(false)
+      setSaving(false)
     }
   }
 
@@ -182,6 +187,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
 
   async function saveApprovals() {
     setBusy(true)
+    setSaving(true)
     setError(null)
     try {
       // Галки окно помнит с открытия, а маршруты агента могли смениться прямо в
@@ -195,6 +201,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
       handle(err)
     } finally {
       setBusy(false)
+      setSaving(false)
     }
   }
 
@@ -287,7 +294,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Маршруты · {name}', { name: node.name })}</h3>
-          <button className="ghost" onClick={close}>
+          <button className="ghost" onClick={close} disabled={locked}>
             {t('Закрыть')}
           </button>
         </div>
@@ -440,7 +447,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
 
         {error && <p className="form-error">{error}</p>}
         <div className="modal-actions">
-          <button className="ghost" onClick={close}>
+          <button className="ghost" onClick={close} disabled={locked}>
             {t('Закрыть')}
           </button>
         </div>

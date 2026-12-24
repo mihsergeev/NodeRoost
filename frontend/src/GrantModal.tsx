@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { ApiError, type AclRule, type AclSelector, type Node } from './api'
-import { replacedTerms, toggleRule } from './aclrules'
+import { parsePorts, replacedTerms, toggleRule } from './aclrules'
 import { PORT_OPTS, parseSel, portHint, roleList } from './aclui'
 import { useI18n } from './i18n'
 import { TermFields, useTerm } from './TermFields'
@@ -25,7 +25,8 @@ export function GrantModal({
   nodes: Node[]
   rules: AclRule[]
   onClose: () => void
-  onApply: (next: AclRule[]) => void
+  // null - сохранено, окно закрываем; иначе текст ошибки, ввод остается
+  onApply: (next: AclRule[]) => Promise<string | null>
   onUnauthorized: () => void
   // Заранее отмеченные стороны («node:<id>») и порт: так окно открывается из
   // предупреждения DNS уже с теми, кто до цели не дойдет. Человек всё равно
@@ -36,7 +37,9 @@ export function GrantModal({
   const { t } = useI18n()
   const titleId = useId()
   const { close, resolve } = useHostResolution(onClose)
-  useModalDismiss(close)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useModalDismiss(close, saving)
 
   const [picked, setPicked] = useState<Set<string>>(() => new Set(initialPicked ?? []))
   const [port, setPort] = useState(initialPort ?? '22')
@@ -93,7 +96,7 @@ export function GrantModal({
     })
   }
 
-  const portVal = port === 'custom' ? customPort.trim() : port
+  const portVal = port === 'custom' ? (parsePorts(customPort) ?? '') : port
   const hasDest = role === 'source' && !!dest.trim()
   const termVal = term.value()
   const canApply = (picked.size > 0 || hasDest) && !!portVal && !!termVal && !busy
@@ -110,6 +113,7 @@ export function GrantModal({
     if (!canApply || !chosen) return
     setBusy(true)
     setDestErr(null)
+    setError(null)
     try {
       let next = rules
       for (const [src, dst] of pairs) {
@@ -129,11 +133,15 @@ export function GrantModal({
           next = toggleRule(next, self, { kind: 'cidr', value: ip }, portVal, true, chosen)
         }
       }
-      onApply(next)
+      setSaving(true)
+      const failed = await onApply(next)
+      if (failed === null) onClose()
+      else setError(failed)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setDestErr(err instanceof Error ? err.message : t('Не удалось разрешить адрес'))
     } finally {
+      setSaving(false)
       setBusy(false)
     }
   }
@@ -153,7 +161,7 @@ export function GrantModal({
               ? t('Разрешить доступ к «{name}»', { name: node.name })
               : t('Куда может ходить «{name}»', { name: node.name })}
           </h3>
-          <button className="ghost" onClick={close}>
+          <button className="ghost" onClick={close} disabled={saving}>
             {t('Закрыть')}
           </button>
         </div>
@@ -165,6 +173,7 @@ export function GrantModal({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={role === 'target' ? t('поиск…') : t('поиск сервера…')}
+            aria-label={role === 'target' ? t('поиск…') : t('поиск сервера…')}
           />
           <div className="pick-list">
             {options.map((o) => (
@@ -182,6 +191,7 @@ export function GrantModal({
           <span className="muted small">{t('По порту')}</span>
           <select
             className="select"
+            aria-label={t('По порту')}
             value={port}
             onChange={(e) => {
               setPort(e.target.value)
@@ -199,6 +209,7 @@ export function GrantModal({
           {port === 'custom' && (
             <input
               className="port-custom"
+              aria-label={t('Свой порт')}
               value={customPort}
               onChange={(e) => setCustomPort(e.target.value)}
               placeholder="5430"
@@ -231,8 +242,9 @@ export function GrantModal({
           </p>
         )}
 
+        {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-actions">
-          <button className="ghost" onClick={close}>
+          <button className="ghost" onClick={close} disabled={saving}>
             {t('Отмена')}
           </button>
           <button onClick={apply} disabled={!canApply}>

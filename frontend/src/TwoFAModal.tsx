@@ -24,7 +24,6 @@ type Props = {
 export function TwoFAModal({ onClose, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
-  const dismiss = useModalDismiss(onClose)
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [setup, setSetup] = useState<TwoFASetup | null>(null)
   const [qr, setQr] = useState<string | null>(null)
@@ -38,6 +37,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
   const [trusted, setTrusted] = useState<TrustedDevices | null>(null)
   const [daysInput, setDaysInput] = useState('')
   const [devBusy, setDevBusy] = useState(false)
+  const dismiss = useModalDismiss(onClose, busy || devBusy)
 
   // Истекшая сессия - выход на вход, а не ошибка в окне. Неверный пароль или
   // код бэкенд отдает 400, так что 401 здесь значит только сессию. Отказы
@@ -208,7 +208,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Двухфакторная аутентификация')}</h3>
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={onClose} disabled={busy || devBusy}>
             {t('Закрыть')}
           </button>
         </div>
@@ -349,7 +349,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
             </label>
             {error && <p className="form-error">{error}</p>}
             <div className="modal-actions">
-              <button className="ghost" onClick={() => setSetup(null)}>
+              <button className="ghost" onClick={() => setSetup(null)} disabled={busy}>
                 {t('Отмена')}
               </button>
               <button onClick={confirmEnable} disabled={busy || !otp.trim()}>

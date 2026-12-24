@@ -20,15 +20,29 @@ export function expiresMs(rule: { expires_at?: string }): number {
   return rule.expires_at ? Date.parse(rule.expires_at) : Infinity
 }
 
+export function splitPorts(ports: string): string[] {
+  return ports.split(',').map((s) => s.trim()).filter(Boolean)
+}
+
+// Порты из поля ввода в том виде, в каком их примет сервер (validate_ports):
+// «*», номера и диапазоны через запятую. null - так нельзя.
+export function parsePorts(input: string): string | null {
+  const v = input.trim().replace(/\s*([,-])\s*/g, '$1')
+  if (v === '*') return v
+  if (!/^\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*$/.test(v)) return null
+  const ok = v.split(',').every((part) => {
+    const [from, to = from] = part.split('-').map(Number)
+    return from >= 1 && to <= 65535 && from <= to
+  })
+  return ok ? v : null
+}
+
 // Разворачиваем правила в «одно правило = один порт» (сплит по запятой). Из двух
 // правил на одно и то же остается более долгое: именно оно и действует в сети.
 export function expandRules(rules: AclRule[]): AclRule[] {
   const out = new Map<string, AclRule>()
   for (const r of rules) {
-    for (const p of String(r.ports)
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)) {
+    for (const p of splitPorts(String(r.ports))) {
       const k = pairKey(r.src, r.dst, p)
       const seen = out.get(k)
       if (!seen || expiresMs(r) > expiresMs(seen)) out.set(k, { ...r, ports: p })
@@ -38,6 +52,7 @@ export function expandRules(rules: AclRule[]): AclRule[] {
 }
 
 // Включить/выключить связь src→dst:port, вернуть новый (развёрнутый) набор.
+// port бывает списком («22,80»): каждый порт - отдельный доступ со своим сроком.
 // Повторная выдача заменяет срок, а прежнюю заметку без новой не стирает.
 export function toggleRule(
   rules: AclRule[],
@@ -47,19 +62,21 @@ export function toggleRule(
   on: boolean,
   term: RuleTerm = { expires_at: '', note: '' },
 ): AclRule[] {
-  const key = pairKey(src, dst, port)
-  const all = expandRules(rules)
-  const prev = all.find((r) => pairKey(r.src, r.dst, r.ports) === key)
-  const next = all.filter((r) => r !== prev)
-  if (on) {
-    next.push({
-      src,
-      dst,
-      ports: port,
-      expires_at: term.expires_at,
-      note: term.note || prev?.note || '',
-      ...(prev?.created_at ? { created_at: prev.created_at } : {}),
-    })
+  let next = expandRules(rules)
+  for (const p of splitPorts(port)) {
+    const key = pairKey(src, dst, p)
+    const prev = next.find((r) => pairKey(r.src, r.dst, r.ports) === key)
+    next = next.filter((r) => r !== prev)
+    if (on) {
+      next.push({
+        src,
+        dst,
+        ports: p,
+        expires_at: term.expires_at,
+        note: term.note || prev?.note || '',
+        ...(prev?.created_at ? { created_at: prev.created_at } : {}),
+      })
+    }
   }
   return next
 }
@@ -118,10 +135,13 @@ export function replacedTerms(
   const known = new Map(
     expandRules(rules).map((r) => [pairKey(r.src, r.dst, r.ports), r.expires_at ?? '']),
   )
-  return pairs.filter(([src, dst]) => {
-    const was = known.get(pairKey(src, dst, port))
-    return was !== undefined && was !== expiresAt
-  }).length
+  const ports = splitPorts(port)
+  return pairs.filter(([src, dst]) =>
+    ports.some((p) => {
+      const was = known.get(pairKey(src, dst, p))
+      return was !== undefined && was !== expiresAt
+    }),
+  ).length
 }
 
 export const TERM_OPTS: [string, string][] = [
@@ -134,7 +154,8 @@ export const TERM_OPTS: [string, string][] = [
   ['custom', 'До даты…'],
 ]
 
-// Выбор в форме → ISO. null - дата не введена или уже прошла.
+// Выбор в форме → ISO. null - дата не введена или уже прошла. now - время сервера
+// (serverNow): срок он отсчитывает по своим часам, а не по часам этого устройства.
 export function termExpiry(choice: string, custom: string, now = Date.now()): string | null {
   if (!choice) return ''
   const at = choice === 'custom' ? new Date(custom).getTime() : now + Number(choice) * 3_600_000

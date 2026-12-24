@@ -1,5 +1,5 @@
 import type { AclRule, AclSelector, DnsRecord, Node } from './api'
-import { expandRules, selKey } from './aclrules'
+import { expandRules, parsePorts, selKey } from './aclrules'
 
 type Tr = (s: string, p?: Record<string, string | number>) => string
 
@@ -58,10 +58,12 @@ const WELL_KNOWN: Record<string, string> = {
 }
 
 // Подсказка под полем своего порта: что это за порт (или что он нестандартный).
+// К списку и диапазону пояснять нечего.
 export function portHint(port: string, t: Tr): string {
-  const p = port.trim()
-  if (!p) return ''
-  if (!/^\d{1,5}$/.test(p) || Number(p) < 1 || Number(p) > 65535) return t('неверный порт')
+  if (!port.trim()) return ''
+  const p = parsePorts(port)
+  if (p === null) return t('неверный порт')
+  if (!/^\d+$/.test(p)) return ''
   return WELL_KNOWN[p]
     ? t('порт {p} — обычно {name}', { p, name: WELL_KNOWN[p] })
     : t('порт {p} — нестандартный', { p })

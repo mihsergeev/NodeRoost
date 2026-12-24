@@ -65,6 +65,7 @@ export function NodeDetail({
     error: rulesError,
     reload: reloadRules,
     save: saveRules,
+    store: storeRules,
     stepUpModal,
   } = useAclRules(onUnauthorized)
   const [editOpen, setEditOpen] = useState(false)
@@ -657,10 +658,7 @@ tailscale set --exit-node=`}</pre>
           initialPort="443"
           onUnauthorized={onUnauthorized}
           onClose={() => setDnsGrant(null)}
-          onApply={(next) => {
-            setDnsGrant(null)
-            saveRules(next)
-          }}
+          onApply={storeRules}
         />
       )}
       {addRole && rules && (
@@ -671,10 +669,7 @@ tailscale set --exit-node=`}</pre>
           rules={rules}
           onUnauthorized={onUnauthorized}
           onClose={() => setAddRole(null)}
-          onApply={(next) => {
-            setAddRole(null)
-            saveRules(next)
-          }}
+          onApply={storeRules}
         />
       )}
       {editRule && rules && (
@@ -683,10 +678,7 @@ tailscale set --exit-node=`}</pre>
           rules={rules}
           nodes={nodes}
           onClose={() => setEditRule(null)}
-          onApply={(next) => {
-            setEditRule(null)
-            saveRules(next)
-          }}
+          onApply={storeRules}
         />
       )}
       {checkOpen && (

@@ -8,11 +8,15 @@ import {
   listNodes,
   refreshDirections,
   isElevated,
+  isNoAnswer,
+  isSessionChanged,
+  getToken,
   type Direction,
   type Node,
 } from './api'
 import { useI18n } from './i18n'
-import { portLabel } from './aclui'
+import { parsePorts } from './aclrules'
+import { portHint, portLabel } from './aclui'
 import { StepUpCancelled, agentSetupTexts, useStepUp } from './StepUpModal'
 
 type Props = { onUnauthorized: () => void }
@@ -88,6 +92,10 @@ export function RoutingPage({ onUnauthorized }: Props) {
       if (stale !== null) setError((prev) => (prev === stale ? null : prev))
     } catch (err) {
       if (seq !== loadSeq.current) return
+      if (isSessionChanged(err)) {
+        if (getToken()) void load()
+        return
+      }
       if (!(err instanceof ApiError && err.status === 401)) {
         loadError.current = err instanceof Error ? err.message : t('Ошибка')
       }
@@ -162,6 +170,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
   // готовность к отправке + живая итоговая строка «кто → куда через кого»
   const hasWho = srcKind !== 'node' || src.length > 0
   const canBuild = hasWho && !!dst.trim() && !!via
+  const portValue = ports === 'custom' ? parsePorts(customPort) : ports
   const whoSummary =
     srcKind === 'devices'
       ? t('все устройства')
@@ -177,7 +186,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
   async function add() {
     // Enter в поле повторял отправку, пока первая еще шла, - выходил дубликат
     if (busy) return
-    if ((srcKind === 'node' && !src.length) || !dst.trim() || !via) return
+    if (!canBuild || !portValue) return
     setBusy(true)
     setError(null)
     try {
@@ -187,13 +196,16 @@ export function RoutingPage({ onUnauthorized }: Props) {
           hint: t('Направление открывает источникам доступ к этому адресу. Подтвердите паролем.'),
           action: t('Направить'),
         },
-        () => addDirection(srcKind, src, dst.trim(), via, ports === 'custom' ? customPort.trim() : ports),
+        () => addDirection(srcKind, src, dst.trim(), via, portValue),
       )
       setDst('')
       await load()
     } catch (err) {
       // отмена окна пароля - ввод остается на месте
-      if (!(err instanceof StepUpCancelled)) handle(err)
+      if (err instanceof StepUpCancelled) return
+      // Ответ потерялся, а направление могло создаться: показываем список как есть.
+      if (isNoAnswer(err)) await load()
+      handle(err)
     } finally {
       setBusy(false)
     }
@@ -313,6 +325,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
             value={srcSearch}
             onChange={(e) => setSrcSearch(e.target.value)}
             placeholder={t('поиск ноды…')}
+            aria-label={t('поиск ноды…')}
           />
           <div className="pick-list dir-pick-list">
             {pickable.length === 0 ? (
@@ -375,11 +388,12 @@ export function RoutingPage({ onUnauthorized }: Props) {
               disabled={busy}
               onChange={(e) => setDst(e.target.value)}
               placeholder={t('домен, IP или подсеть')}
+              aria-label={t('домен, IP или подсеть')}
               onKeyDown={(e) => e.key === 'Enter' && add()}
             />
             <div className="dir-port-row">
               <span className="muted small">{t('порт')}</span>
-              <select value={ports} onChange={(e) => setPorts(e.target.value)}>
+              <select aria-label={t('порт')} value={ports} onChange={(e) => setPorts(e.target.value)}>
                 {PORT_PRESETS.map((p) => (
                   <option key={p} value={p}>
                     {portText(p)}
@@ -394,9 +408,11 @@ export function RoutingPage({ onUnauthorized }: Props) {
                   disabled={busy}
                   onChange={(e) => setCustomPort(e.target.value)}
                   placeholder="5432"
+                  aria-label={t('Свой порт')}
                   onKeyDown={(e) => e.key === 'Enter' && add()}
                 />
               )}
+              {ports === 'custom' && <span className="muted small">{portHint(customPort, t)}</span>}
             </div>
             <span className="muted small">
               {t('«Любой порт» — все порты; протокол правило не ограничивает, пройдут и TCP, и UDP.')}
@@ -407,7 +423,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
           </div>
 
           <span className="dir-step-label">{t('3 · Через какую ноду')}</span>
-          <select className="dir-via" value={via} onChange={(e) => setVia(e.target.value)}>
+          <select className="dir-via" aria-label={t('Через какую ноду')} value={via} onChange={(e) => setVia(e.target.value)}>
             <option value="">{t('выберите сервер…')}</option>
             {exits.map((n) => (
               <option key={n.id} value={n.id}>
@@ -424,7 +440,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
           <button
             className="dir-go"
             onClick={add}
-            disabled={busy || !canBuild || (ports === 'custom' && !customPort.trim())}
+            disabled={busy || !canBuild || !portValue}
           >
             {busy ? t('…') : t('Направить')}
           </button>
@@ -439,6 +455,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder={t('фильтр по имени или адресу')}
+          aria-label={t('фильтр по имени или адресу')}
         />
       )}
 

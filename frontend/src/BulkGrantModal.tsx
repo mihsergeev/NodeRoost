@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { ApiError, type AclRule, type AclSelector, type Node } from './api'
-import { replacedTerms, toggleRule } from './aclrules'
+import { parsePorts, replacedTerms, toggleRule } from './aclrules'
 import { PORT_OPTS, parseSel, portHint, roleList } from './aclui'
 import { useI18n } from './i18n'
 import { TermFields, useTerm } from './TermFields'
@@ -21,13 +21,16 @@ export function BulkGrantModal({
   nodes: Node[]
   rules: AclRule[]
   onClose: () => void
-  onApply: (next: AclRule[]) => void
+  // null - сохранено, окно закрываем; иначе текст ошибки, ввод остается
+  onApply: (next: AclRule[]) => Promise<string | null>
   onUnauthorized: () => void
 }) {
   const { t } = useI18n()
   const titleId = useId()
   const { close, resolve } = useHostResolution(onClose)
-  useModalDismiss(close)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useModalDismiss(close, saving)
 
   const [who, setWho] = useState<Set<string>>(new Set())
   const [targets, setTargets] = useState<Set<string>>(new Set())
@@ -180,7 +183,7 @@ export function BulkGrantModal({
     upd(next)
   }
 
-  const portVal = port === 'custom' ? customPort.trim() : port
+  const portVal = port === 'custom' ? (parsePorts(customPort) ?? '') : port
   const hasTarget =
     destKind === 'all' ||
     (destKind === 'servers' && targets.size > 0) ||
@@ -212,6 +215,7 @@ export function BulkGrantModal({
     if (!canApply || !chosen) return
     setBusy(true)
     setDestErr(null)
+    setError(null)
     try {
       const dsts: AclSelector[] = []
       if (destKind === 'all') {
@@ -236,11 +240,15 @@ export function BulkGrantModal({
           next = toggleRule(next, src, dst, portVal, true, chosen)
         }
       }
-      onApply(next)
+      setSaving(true)
+      const failed = await onApply(next)
+      if (failed === null) onClose()
+      else setError(failed)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setDestErr(err instanceof Error ? err.message : t('Не удалось разрешить адрес'))
     } finally {
+      setSaving(false)
       setBusy(false)
     }
   }
@@ -256,7 +264,7 @@ export function BulkGrantModal({
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Выдать доступ')}</h3>
-          <button className="ghost" onClick={close}>
+          <button className="ghost" onClick={close} disabled={saving}>
             {t('Закрыть')}
           </button>
         </div>
@@ -272,6 +280,7 @@ export function BulkGrantModal({
               value={whoSearch}
               onChange={(e) => setWhoSearch(e.target.value)}
               placeholder={t('поиск…')}
+              aria-label={t('поиск…')}
             />
             <div className="pick-list">
               {whoOptions.map((o) => (
@@ -322,6 +331,7 @@ export function BulkGrantModal({
                   value={tgtSearch}
                   onChange={(e) => setTgtSearch(e.target.value)}
                   placeholder={t('поиск сервера…')}
+                  aria-label={t('поиск сервера…')}
                 />
                 <div className="pick-list">
                   {tgtShown.map((o) => (
@@ -359,6 +369,7 @@ export function BulkGrantModal({
                 <input
                   value={dest}
                   autoFocus
+                  aria-label={t('Внешний адрес')}
                   onChange={(e) => setDest(e.target.value)}
                   placeholder="8.8.8.8, 10.0.0.0/8, service.example.com"
                 />
@@ -380,6 +391,7 @@ export function BulkGrantModal({
           <span className="dir-step-label">{t('3 · По порту')}</span>
           <select
             className="select"
+            aria-label={t('По порту')}
             value={port}
             onChange={(e) => {
               setPort(e.target.value)
@@ -397,6 +409,7 @@ export function BulkGrantModal({
           {port === 'custom' && (
             <input
               className="port-custom"
+              aria-label={t('Свой порт')}
               autoFocus
               value={customPort}
               onChange={(e) => setCustomPort(e.target.value)}
@@ -438,8 +451,9 @@ export function BulkGrantModal({
           </p>
         )}
 
+        {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-actions">
-          <button className="ghost" onClick={close}>
+          <button className="ghost" onClick={close} disabled={saving}>
             {t('Отмена')}
           </button>
           <button onClick={apply} disabled={!canApply}>

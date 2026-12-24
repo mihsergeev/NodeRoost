@@ -5,6 +5,8 @@ import {
   getToken,
   enrollNode,
   enrollStatus,
+  isNoAnswer,
+  keyExpired,
   OS_TABS,
   reusedIds,
   setNodeMeta,
@@ -28,7 +30,6 @@ type Props = {
 export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
-  const dismiss = useModalDismiss(onClose)
   const stepUp = useStepUp(onUnauthorized)
   const [name, setName] = useState('')
   // Имя ноды становится её именем в сети, поэтому латиница, цифры и дефис.
@@ -38,9 +39,12 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
   const nameOk = name.trim() === '' || NODE_NAME_RE.test(name.trim().toLowerCase())
   const [os, setOs] = useState<NodeOs>('linux')
   const [busy, setBusy] = useState(false)
+  const dismiss = useModalDismiss(onClose, busy)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<EnrollResult | null>(null)
   const [connected, setConnected] = useState(false)
+  // одноразовый ключ просрочен, а нода так и не подключилась
+  const [expired, setExpired] = useState(false)
   // имя старой записи, если машина уже была в сети
   const [reused, setReused] = useState<string | null>(null)
   // запрошенное имя занято: под каким нода осталась на самом деле
@@ -84,6 +88,11 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
     let request: AbortController | undefined
     const token = getToken()
     const active = () => alive && getToken() === token
+    const stopIfExpired = () => {
+      if (!active() || !keyExpired(result)) return
+      clearInterval(poll)
+      setExpired(true)
+    }
     const tick = async () => {
       if (!active() || request) return
       const controller = new AbortController()
@@ -91,6 +100,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
       const deadline = setTimeout(() => controller.abort(), 10000)
       try {
         const s = await enrollStatus(result.key_id, controller.signal)
+        if (!s.connected) stopIfExpired()
         if (!active() || !s.connected) return
         clearInterval(poll)
         setError(null)
@@ -130,6 +140,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         if (!active() || !(err instanceof ApiError)) return
         if (err.status === 401) unauthorized()
         else if (err.status === 409) setError(err.message)
+        else if (!isNoAnswer(err)) stopIfExpired()
       } finally {
         clearTimeout(deadline)
         request = undefined
@@ -242,7 +253,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
                 ? t('Добавить сервер')
                 : t('Добавить устройство')}
           </h3>
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={onClose} disabled={busy}>
             {t('Закрыть')}
           </button>
         </div>
@@ -282,6 +293,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
                   <button
                     key={o}
                     className={`os-tab${os === o ? ' os-tab-active' : ''}`}
+                    aria-pressed={os === o}
                     onClick={() => setOs(o)}
                   >
                     {label}
@@ -291,7 +303,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
             </div>
             {error && <p className="form-error">{error}</p>}
             <div className="modal-actions">
-              <button className="ghost" onClick={onClose}>
+              <button className="ghost" onClick={onClose} disabled={busy}>
                 {t('Отмена')}
               </button>
               <button onClick={create} disabled={busy || !name.trim()}>
@@ -369,8 +381,22 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
               <span>
                 {connected
                   ? t('Нода подключена ✓')
-                  : t('Ждём подключения ноды — статус обновится сам…')}
+                  : expired
+                    ? t('Срок ключа вышел, нода не подключилась. Получите новый скрипт.')
+                    : t('Ждём подключения ноды — статус обновится сам…')}
               </span>
+              {expired && (
+                <button
+                  className="ghost small"
+                  onClick={() => {
+                    setResult(null)
+                    setExpired(false)
+                    setError(null)
+                  }}
+                >
+                  {t('Новый скрипт')}
+                </button>
+              )}
             </div>
 
             {connected && taken && (

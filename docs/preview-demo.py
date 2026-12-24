@@ -87,7 +87,7 @@ class DemoState:
         return {
             "os": body.get("os", "linux"), "hostname": hostname,
             "login_server": "https://control.example.test", "key_id": "demo-enroll",
-            "expires_at": "2026-11-01T09:30:00Z",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
             "script": "# Local demo only. No network connection or installation is performed.\n"
                       "echo 'Preview enrollment for " + hostname + "'\n",
             "join_cmd": "echo 'Local demo: enrollment preview only'",
