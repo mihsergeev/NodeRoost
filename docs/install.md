@@ -61,8 +61,12 @@ prints your credentials:
 Let's Encrypt issues the certificate on the first request — if the page does not
 open straight away, wait half a minute and reload.
 
-The script is **idempotent**: running it again updates the code and the domains
-but leaves passwords, the database and issued certificates alone.
+The script is **idempotent**: running it again changes the domains, the address list
+and, with `--public-ip`, the DERP address, but leaves the version, passwords, the
+database and issued certificates alone. After a change of the control server name the
+old one keeps working (`NODEROOST_HS_DOMAIN_ALIASES` in `.env`): nodes that already
+joined use it, so leave its DNS record in place until they have moved. The version is
+changed by `sudo ops/update.sh`.
 
 ### Options
 
@@ -329,7 +333,7 @@ Nothing magic happens in it — the same steps by hand:
 ```bash
 git clone https://github.com/mihsergeev/NodeRoost.git /opt/noderoost
 cd /opt/noderoost
-cp .env.example .env
+install -m 600 .env.example .env
 # fill in: domains, NODEROOST_ALLOW_IPS, secrets (openssl rand -hex 32),
 # NODEROOST_VERSION, COMPOSE_FILE=compose.yml:compose.tls.yml:compose.ipv6.yml
 # (without :compose.ipv6.yml on Docker older than 27, see "IPv6 clients")
@@ -356,7 +360,7 @@ sudo ops/update.sh
 **Your own reverse proxy instead of Caddy.** Drop `compose.tls.yml` from
 `COMPOSE_FILE` — the frontend publishes `NODEROOST_BIND` again
 (`127.0.0.1:8080` by default), proxy to that. For the control server's domain
-reproduce the rules from `deploy/Caddyfile`: `/api/v1*` and `/swagger*` → 404,
+reproduce the rules from `deploy/Caddyfile`: `/api*` and `/swagger*` → 404,
 `/pkgs/*`, `/agent/*`, `/join/*` and `/ca/*` → the frontend, everything else →
 `headscale:8080`. `/join/*` and `/ca/*` are easy to miss, and without them nodes
 cannot join (the command from the panel returns 404) and the root certificate for
@@ -497,7 +501,7 @@ switch the automatic install off and place the root only where you want it.
 
 **The panel does not open and there is no certificate.** Check that both domains
 resolve to this server and that 80/443 are reachable from outside — Let's
-Encrypt validates over port 80. Logs: `docker compose logs caddy --tail 30`.
+Encrypt validates over port 80. Logs: `sudo docker compose logs caddy --tail 30`.
 
 **Locked out: the password, the second factor, or both are gone.** The panel has no
 "forgot password" link on purpose — it would be a way in. Recovery goes through the
@@ -505,10 +509,10 @@ server, because whoever holds the server holds the panel anyway:
 
 ```bash
 cd /opt/noderoost
-sed -i 's/^NODEROOST_ADMIN_PASSWORD_RESET=.*/NODEROOST_ADMIN_PASSWORD_RESET=1/' .env
+sudo sed -i 's/^NODEROOST_ADMIN_PASSWORD_RESET=.*/NODEROOST_ADMIN_PASSWORD_RESET=1/' .env
 sudo docker compose up -d backend      # sets the password back to NODEROOST_ADMIN_PASSWORD
                                        # and switches the second factor off
-sed -i 's/^NODEROOST_ADMIN_PASSWORD_RESET=.*/NODEROOST_ADMIN_PASSWORD_RESET=0/' .env
+sudo sed -i 's/^NODEROOST_ADMIN_PASSWORD_RESET=.*/NODEROOST_ADMIN_PASSWORD_RESET=0/' .env
 sudo docker compose up -d backend      # put the switch back, or the next restart resets again
 ```
 
@@ -529,7 +533,7 @@ The address list did that; see `NODEROOST_ALLOW_IPS` in `.env`.
 from anywhere. A 404 means you are hitting the panel's domain, not the control
 server's.
 
-**headscale is in a restart loop.** `docker compose logs headscale --tail 5`
+**headscale is in a restart loop.** `sudo docker compose logs headscale --tail 5`
 gives the reason, usually a hand-edited `config.yaml`. A `.bak` sits next to it.
 
 **A node is listed but its routes are not applied.** Check the agent on the
@@ -538,7 +542,7 @@ with the command shown there.
 
 **The panel cannot see headscale (`headscale: unconfigured`).**
 `NODEROOST_HEADSCALE_API_KEY` is empty in `.env`. Create one with
-`docker compose exec headscale headscale apikeys create --expiration 3650d`.
+`sudo docker compose exec headscale headscale apikeys create --expiration 3650d`.
 
 **A name inside the network resolves, but the site will not open:
 `ERR_HTTP2_PROTOCOL_ERROR` (`Empty reply from server` in curl).** That is what a
@@ -613,7 +617,7 @@ Remove everything including the data:
 ```bash
 cd /opt/noderoost && sudo docker compose down -v
 sudo systemctl disable --now noderoost-hs-apply.path noderoost-hs-logs.path
-sudo rm -rf /opt/noderoost /lib65/noderoost
+sudo rm -rf /opt/noderoost /lib65/noderoost /lib65/scripts/noderoost
 sudo rm -f /etc/systemd/system/noderoost-hs-* && sudo systemctl daemon-reload
 sudo rm -f /etc/cron.d/noderoost-watchdog /etc/cron.d/noderoost-offsite
 ```

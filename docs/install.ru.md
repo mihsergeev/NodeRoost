@@ -60,8 +60,11 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/NodeRoost/main/ops/insta
 Сертификат Let's Encrypt выдаётся при первом обращении — если страница не
 открылась сразу, подождите полминуты и обновите.
 
-Скрипт **идемпотентный**: повторный запуск обновит код и домены, но не тронет
-пароли, базу и выданные сертификаты.
+Скрипт **идемпотентный**: повторный запуск сменит домены, список адресов и, с
+`--public-ip`, адрес DERP, но не тронет версию, пароли, базу и выданные сертификаты.
+После смены имени control-сервера старое продолжает работать
+(`NODEROOST_HS_DOMAIN_ALIASES` в `.env`): им пользуются уже подключенные ноды, поэтому
+не убирайте его из DNS, пока они не переехали. Версию меняет `sudo ops/update.sh`.
 
 ### Параметры
 
@@ -324,7 +327,7 @@ cd /opt/noderoost && sudo ops/update.sh
 ```bash
 git clone https://github.com/mihsergeev/NodeRoost.git /opt/noderoost
 cd /opt/noderoost
-cp .env.example .env
+install -m 600 .env.example .env
 # заполнить: домены, NODEROOST_ALLOW_IPS, пароли (openssl rand -hex 32),
 # NODEROOST_VERSION, COMPOSE_FILE=compose.yml:compose.tls.yml:compose.ipv6.yml
 # (без :compose.ipv6.yml на Docker старше 27, см. «Клиенты по IPv6»)
@@ -351,7 +354,7 @@ sudo ops/update.sh
 **Свой обратный прокси вместо Caddy.** Уберите `compose.tls.yml` из
 `COMPOSE_FILE` — фронтенд снова опубликует порт из `NODEROOST_BIND`
 (по умолчанию `127.0.0.1:8080`), проксируйте на него. Для домена
-control-сервера повторите правила из `deploy/Caddyfile`: `/api/v1*` и
+control-сервера повторите правила из `deploy/Caddyfile`: `/api*` и
 `/swagger*` → 404, `/pkgs/*`, `/agent/*`, `/join/*` и `/ca/*` → фронтенд,
 остальное → `headscale:8080`. Пропустить `/join/*` или `/ca/*` легко, а без них
 ноды не подключаются (команда из панели отдаёт 404) и не ставится корневой
@@ -488,7 +491,7 @@ openssl verify -CAfile noderoost-ca.crt leaf.pem
 **Панель не открывается, сертификата нет.** Проверьте, что оба домена
 резолвятся в этот сервер и что 80/443 доступны снаружи: сертификат для самой
 панели и control-сервера получает Caddy, а проверка приходит по 80-му порту.
-Логи: `docker compose logs caddy --tail 30`.
+Логи: `sudo docker compose logs caddy --tail 30`.
 
 **Заперты: потерян пароль, второй фактор или и то и другое.** Ссылки «забыли
 пароль» в панели нет намеренно — она была бы входом. Восстановление идёт через
@@ -496,10 +499,10 @@ openssl verify -CAfile noderoost-ca.crt leaf.pem
 
 ```bash
 cd /opt/noderoost
-sed -i 's/^NODEROOST_ADMIN_PASSWORD_RESET=.*/NODEROOST_ADMIN_PASSWORD_RESET=1/' .env
+sudo sed -i 's/^NODEROOST_ADMIN_PASSWORD_RESET=.*/NODEROOST_ADMIN_PASSWORD_RESET=1/' .env
 sudo docker compose up -d backend      # вернёт пароль из NODEROOST_ADMIN_PASSWORD
                                        # и выключит второй фактор
-sed -i 's/^NODEROOST_ADMIN_PASSWORD_RESET=.*/NODEROOST_ADMIN_PASSWORD_RESET=0/' .env
+sudo sed -i 's/^NODEROOST_ADMIN_PASSWORD_RESET=.*/NODEROOST_ADMIN_PASSWORD_RESET=0/' .env
 sudo docker compose up -d backend      # верните выключатель, иначе сброс повторится
 ```
 
@@ -520,7 +523,7 @@ Let's Encrypt разрешает пять сертификатов на одно
 200 откуда угодно. Если 404 — вы обращаетесь к домену панели, а не
 control-сервера.
 
-**headscale в рестарт-лупе.** `docker compose logs headscale --tail 5` покажет
+**headscale в рестарт-лупе.** `sudo docker compose logs headscale --tail 5` покажет
 причину: чаще всего это правка `config.yaml` руками. Рядом лежит `.bak`.
 
 **Нода в списке есть, но маршруты не применяются.** Проверьте агента в карточке
@@ -529,7 +532,7 @@ control-сервера.
 
 **Панель не видит headscale (`headscale: unconfigured`).** Не заполнен
 `NODEROOST_HEADSCALE_API_KEY` в `.env`. Создать:
-`docker compose exec headscale headscale apikeys create --expiration 3650d`.
+`sudo docker compose exec headscale headscale apikeys create --expiration 3650d`.
 
 **Имя внутри сети резолвится, но сайт не открывается: `ERR_HTTP2_PROTOCOL_ERROR`
 (в curl — `Empty reply from server`).** Так выглядит сервис, который сам решает,
@@ -603,7 +606,7 @@ cd /opt/noderoost && sudo ops/update.sh
 ```bash
 cd /opt/noderoost && sudo docker compose down -v
 sudo systemctl disable --now noderoost-hs-apply.path noderoost-hs-logs.path
-sudo rm -rf /opt/noderoost /lib65/noderoost
+sudo rm -rf /opt/noderoost /lib65/noderoost /lib65/scripts/noderoost
 sudo rm -f /etc/systemd/system/noderoost-hs-* && sudo systemctl daemon-reload
 sudo rm -f /etc/cron.d/noderoost-watchdog /etc/cron.d/noderoost-offsite
 ```

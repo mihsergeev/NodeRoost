@@ -168,10 +168,10 @@ Telegram или на вебхук при падении сервера и ист
 
 ## Требования
 
-- Docker с Compose
-- обратный прокси с TLS (в оверлее compose есть метки для
-  [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy);
-  выделите панели отдельную сеть — см. SECURITY.md)
+- сервер x86-64 (образы публикуются только для amd64), Docker с Compose
+- TLS: встроенный Caddy (`compose.tls.yml`, его ставит установщик) или свой обратный
+  прокси. Для [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy)
+  есть `compose.caddy.yml`; выделите панели отдельную сеть — см. SECURITY.md
 - два DNS-имени: одно для панели, одно публичное для control-сервера
 
 ## Быстрый старт
@@ -182,7 +182,7 @@ Telegram или на вебхук при падении сервера и ист
 ```bash
 git clone https://github.com/mihsergeev/NodeRoost.git
 cd NodeRoost
-cp .env.example .env
+install -m 600 .env.example .env
 ```
 
 Заполните `.env` — как минимум случайный `NODEROOST_JWT_SECRET`
@@ -192,8 +192,10 @@ cp .env.example .env
 
 ```bash
 mkdir -p data/headscale/config
-cp deploy/headscale/config.example.yaml data/headscale/config/config.yaml
-$EDITOR data/headscale/config/config.yaml   # server_url, base_domain, prefixes
+# имя control-сервера и публичный IP этого сервера (по нему ноды ходят в DERP)
+sed -e "s|^server_url:.*|server_url: https://hs.example.com|" \
+    -e "s|^\( *ipv4: *\)[0-9.]*|\1203.0.113.10|" \
+    deploy/headscale/config.example.yaml > data/headscale/config/config.yaml
 sudo ops/data-owner.sh   # бэкенд работает от uid 10001 и пишет в ./data
 docker compose up -d
 ```
@@ -223,20 +225,20 @@ WireGuard. Если прямое соединение не установило�
             ┌───────── публично ────────┐      ┌─── за вайтлистом ────┐
  ноды ────► │ hs.example.com            │      │ panel.example.com    │
             │ headscale, только узловые │      │ SPA + API панели     │
-            │ эндпоинты (/api/v1 → 404) │      └──────────┬───────────┘
+            │ эндпоинты (/api → 404)    │      └──────────┬───────────┘
             └──────────┬────────────────┘                 │
                        │   внутренняя сеть docker         │
                        └─────────► API headscale ◄────────┘
 ```
 
 К управляющему API headscale панель ходит только по внутренней сети; на публичном
-vhost `/api/v1` и `/swagger` отдают 404, наружу остаётся узловой контур. Состояние
+vhost `/api` и `/swagger` отдают 404, наружу остаётся узловой контур. Состояние
 панели — в Postgres, у headscale своя SQLite.
 
 ## Разработка
 
 ```bash
-cd backend  && python -m venv .venv && .venv/bin/pip install -e . && pytest
+cd backend  && python -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/pytest
 cd frontend && npm install && npm run dev
 ```
 

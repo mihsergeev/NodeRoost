@@ -155,7 +155,7 @@ the subnets you approved are used.
             ┌───────── public ──────────┐      ┌──── allow-listed ────┐
  nodes ───► │ hs.example.com            │      │ panel.example.com    │
             │ headscale, node endpoints │      │ SPA + panel API      │
-            │ only (/api/v1 → 404)      │      └──────────┬───────────┘
+            │ only (/api → 404)         │      └──────────┬───────────┘
             └──────────┬────────────────┘                 │
                        │    internal docker network       │
                        └─────────► headscale API ◄────────┘

@@ -170,10 +170,11 @@ Deployment notes that matter — network isolation, what is exposed publicly —
 
 ## Requirements
 
-- Docker with Compose
-- a reverse proxy terminating TLS (the compose overlay ships
-  [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) labels;
-  give NodeRoost a network of its own — see SECURITY.md)
+- an x86-64 server (images are published for amd64 only), Docker with Compose
+- TLS: the bundled Caddy (`compose.tls.yml`, what the installer uses) or a reverse
+  proxy of your own. For
+  [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) there is
+  `compose.caddy.yml`; give NodeRoost a network of its own — see SECURITY.md
 - two DNS names: one for the panel, one public one for the control server
 
 ## Quick start
@@ -184,7 +185,7 @@ domain, the address allowlist, the firewall and what to do when something is wro
 ```bash
 git clone https://github.com/mihsergeev/NodeRoost.git
 cd NodeRoost
-cp .env.example .env
+install -m 600 .env.example .env
 ```
 
 Fill in `.env` — at minimum a random `NODEROOST_JWT_SECRET` (`openssl rand -hex 32`),
@@ -193,8 +194,10 @@ the addresses allowed to reach the panel. Then put the headscale config in place
 
 ```bash
 mkdir -p data/headscale/config
-cp deploy/headscale/config.example.yaml data/headscale/config/config.yaml
-$EDITOR data/headscale/config/config.yaml   # server_url, base_domain, prefixes
+# your control server name and the public IP of this server (nodes reach DERP on it)
+sed -e "s|^server_url:.*|server_url: https://hs.example.com|" \
+    -e "s|^\( *ipv4: *\)[0-9.]*|\1203.0.113.10|" \
+    deploy/headscale/config.example.yaml > data/headscale/config/config.yaml
 sudo ops/data-owner.sh   # the backend runs as uid 10001 and writes to ./data
 docker compose up -d
 ```
@@ -225,14 +228,14 @@ DERP relays it when a direct connection cannot be established.
             ┌───────── public ──────────┐      ┌──── allow-listed ────┐
  nodes ───► │ hs.example.com            │      │ panel.example.com    │
             │ headscale, node endpoints │      │ SPA + panel API      │
-            │ only (/api/v1 → 404)      │      └──────────┬───────────┘
+            │ only (/api → 404)         │      └──────────┬───────────┘
             └──────────┬────────────────┘                 │
                        │    internal docker network       │
                        └─────────► headscale API ◄────────┘
 ```
 
 The panel reaches headscale's management API only over the internal network; on the
-public vhost `/api/v1` and `/swagger` return 404, leaving the node-facing endpoints.
+public vhost `/api` and `/swagger` return 404, leaving the node-facing endpoints.
 Panel state lives in Postgres, headscale keeps its own SQLite.
 
 ## Development

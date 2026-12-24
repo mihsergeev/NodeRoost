@@ -87,7 +87,7 @@ access to the network the panel governs.
 - Login is protected by JWT + optional TOTP 2FA, brute-force rate limiting, and
   an audit log.
 - The panel is meant to sit behind an IP allow-list (Caddy) and HTTPS.
-- headscale's management API (`/api/v1`, `/swagger`) is blocked on the public
+- headscale's management API (`/api`, `/swagger`) is blocked on the public
   headscale vhost; only the node-facing endpoints are exposed publicly. It still
   requires its Bearer API key, which is what actually guards it — the edge block
   is defence in depth.
