@@ -15,6 +15,9 @@
 # поэтому оборванное скачивание не выполнится наполовину.
 {
 set -euo pipefail
+# С umask 027/077 у администратора каталоги данных создавались закрытыми для
+# пользователей контейнеров, и база не поднималась. Секреты ниже пишем со своим.
+umask 022
 
 REPO_URL="https://github.com/mihsergeev/NodeRoost.git"
 RAW_URL="https://raw.githubusercontent.com/mihsergeev/NodeRoost/main"
@@ -207,13 +210,17 @@ if [ -d "$DIR/.git" ]; then
     [ "$GIT_RC" != 1 ] \
         || die "uncommitted changes in $DIR - check 'git status', keep or drop them, then run again"
     [ "$GIT_RC" = 0 ] || die "git could not check $DIR: $GIT_ERR"
-    git -C "$DIR" fetch --tags --force -q origin main </dev/null \
+    # История могла быть обрезана прежним установщиком - ops/update.sh на ней падает.
+    SHALLOW=""
+    [ "$(git -C "$DIR" rev-parse --is-shallow-repository </dev/null)" != true ] || SHALLOW=--unshallow
+    git -C "$DIR" fetch $SHALLOW --tags --force -q origin main </dev/null \
         || die "could not fetch from $REPO_URL"
 else
     say "Fetching NodeRoost into $DIR"
     command -v git >/dev/null 2>&1 || { apt-get update -qq </dev/null; apt-get install -y -qq git </dev/null; }
-    git clone --depth 1 "$REPO_URL" "$DIR" -q </dev/null
-    git -C "$DIR" fetch --tags --force -q --depth 1 origin </dev/null || true
+    # Без --depth: в обрезанной истории новый тег не связан со старым, и
+    # обновление отказывало («refusing to merge unrelated histories»).
+    git clone "$REPO_URL" "$DIR" -q </dev/null
 fi
 cd "$DIR"
 

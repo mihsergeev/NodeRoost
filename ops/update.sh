@@ -15,6 +15,8 @@
 # вернуться руками.
 #
 set -euo pipefail
+# С umask 027/077 у администратора новые файлы не читались бы из контейнеров.
+umask 022
 
 cd "$(dirname "$0")/.."
 APP="$(pwd)"
@@ -87,6 +89,11 @@ if [ -z "$PREV_REF" ] && [ -e .git ]; then
 fi
 [ -n "${NODEROOST_UPDATE_WORKER:-}" ] || echo ">> забираю свежий код…"
 if [ -e .git ] && [ -z "${NODEROOST_UPDATE_WORKER:-}" ]; then
+    # Установщик до 0.39 клонировал с обрезанной историей: новый тег в ней не
+    # связан со старым, и слияние отказывало.
+    if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+        git fetch --unshallow --tags origin
+    fi
     if git symbolic-ref -q HEAD >/dev/null; then
         git pull --ff-only
     else

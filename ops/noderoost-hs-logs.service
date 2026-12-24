@@ -4,6 +4,10 @@
 Description=NodeRoost: collect headscale container logs
 After=docker.service
 Requires=docker.service
+# Пять запросов из панели за 10 секунд упирались в предел systemd, и path-юнит
+# отключался насовсем. Совсем без предела нельзя: сбойный скрипт крутился бы в цикле.
+StartLimitIntervalSec=60
+StartLimitBurst=60
 
 [Service]
 Type=oneshot

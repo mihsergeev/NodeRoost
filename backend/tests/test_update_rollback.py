@@ -172,6 +172,31 @@ class TestUpdateRollback(unittest.TestCase):
         self.assertEqual(self.version(), "NODEROOST_VERSION=0.2.0")
         self.assertFalse([c for c in calls if "stop" in c], calls)
 
+    def test_shallow_clone_of_the_old_installer_is_updated(self):
+        """Установщик до 0.39: main впереди тега, теги - обрезанные корни."""
+        import shutil
+
+        self.git(self.origin, "checkout", "-q", "-B", "main", "v0.1.0")
+        self.git(self.origin, "commit", "-q", "--allow-empty", "-m", "after 0.1.0")
+        self.git(self.origin, "tag", "-d", "v0.2.0")
+        kept = self.app.with_name("kept")
+        kept.mkdir()
+        for name in (".env", "data"):
+            shutil.move(self.app / name, kept / name)
+        shutil.rmtree(self.app)
+        url = self.origin.as_uri()
+        self.git(self.origin.parent, "clone", "-q", "--depth", "1", url, str(self.app))
+        self.git(self.app, "fetch", "-q", "--tags", "--force", "--depth", "1", "origin")
+        self.git(self.app, "checkout", "-q", "v0.1.0")
+        for name in (".env", "data"):
+            shutil.move(kept / name, self.app / name)
+        (self.origin / ".env.example").write_text("NODEROOST_VERSION=0.2.0\n")
+        self.git(self.origin, "commit", "-qam", "0.2.0")
+        self.git(self.origin, "tag", "v0.2.0")
+        result, _ = self.update()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.2.0")
+
     def test_crashing_release_without_migration_keeps_the_data(self):
         for bad in ("crash", "silent", "frontend"):
             with self.subTest(bad=bad):
