@@ -112,11 +112,12 @@ if [ -z "${NODEROOST_UPDATE_WORKER:-}" ] && { [ -t 1 ] || [ -t 2 ]; } \
    && command -v setsid >/dev/null 2>&1 && own_dump_dir; then
     LOG="$DUMP_DIR/update.log"
     MARK="$LOG.rollback"  # есть - уже идет откат, прерывать его нельзя
-    rm -f -- "$LOG" "$MARK"
+    rm -f -- "$LOG" "$MARK" "$LOG.code"
     ( umask 077; : > "$LOG" )
     echo ">> обновление не зависит от терминала: обрыв SSH его не прервет, ход - в $LOG"
     NODEROOST_UPDATE_WORKER="$MARK" NODEROOST_UPDATE_PREV="$PREV_REF" \
-        setsid bash ops/update.sh "$@" </dev/null >>"$LOG" 2>&1 &
+        setsid bash -c 'trap : TERM; bash ops/update.sh "$@"; RC=$?; echo "$RC" > "$0"; exit "$RC"' \
+        "$LOG.code" "$@" </dev/null >>"$LOG" 2>&1 &
     WORKER=$!
     ASKED=0
     stop_worker() {
@@ -136,13 +137,20 @@ if [ -z "${NODEROOST_UPDATE_WORKER:-}" ] && { [ -t 1 ] || [ -t 2 ]; } \
         wait "$WORKER" || RC=$?
         [ "$RC" -gt 128 ] && kill -0 "$WORKER" 2>/dev/null || break
     done
+    trap '' INT TERM
+    # Ctrl+C мог прийти, когда процесс уже закончил: тогда это код сигнала.
+    [ "$RC" -le 128 ] || RC="$(cat "$LOG.code" 2>/dev/null || echo "$RC")"
     wait "$TAIL" || true
-    rm -f -- "$MARK"
+    rm -f -- "$MARK" "$LOG.code"
     exit "$RC"
 fi
 # До правки .env прерывание - просто выход, но после того, как закончит текущая
 # команда: перенос базы Postgres возвращает остановленные сервисы сам.
 trap 'exit 143' INT TERM HUP
+
+# В .env пароль базы, секрет сессий и ключ headscale. При установке без скрипта
+# (cp .env.example .env) файл мог читать любой пользователь сервера.
+chmod o-rwx .env
 
 # Пропуск между caddy-docker-proxy и nginx фронта (compose.caddy.yml): без него
 # compose в этом режиме не стартует. Создаем один раз до первого вызова compose,
