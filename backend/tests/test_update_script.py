@@ -125,7 +125,7 @@ class TestUpdateScript(unittest.TestCase):
             timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return result.stdout, self.log.read_text(encoding="utf-8").splitlines()
+        return result.stdout + result.stderr, self.log.read_text(encoding="utf-8").splitlines()
 
     def test_local_headscale_image_keeps_release_images(self):
         app = self.plain_install()
@@ -178,7 +178,7 @@ class TestUpdateScript(unittest.TestCase):
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("i/o timeout", result.stderr)
+        self.assertIn("i/o timeout", result.stdout)
         calls = self.log.read_text(encoding="utf-8").splitlines()
         self.assertFalse([c for c in calls if c.startswith("compose build")], calls)
         self.assertNotIn("compose up -d", calls)
@@ -217,7 +217,9 @@ class TestUpdateScript(unittest.TestCase):
 
         out, calls = self.run_update(app)
         self.assertIn("скрипт обновления изменился", out)
-        self.assertEqual(out.count(">> NEW SCRIPT"), 1, out)  # новая версия, ровно один раз
+        # новая версия, перезапуск один; вторая строка - от ее рабочего процесса
+        self.assertEqual(out.count("скрипт обновления изменился"), 1, out)
+        self.assertEqual(out.count(">> NEW SCRIPT"), 2 if shutil.which("setsid") else 1, out)
         self.assertIn("compose up -d", calls)
         self.assertIn(
             "NODEROOST_VERSION=0.2.0",

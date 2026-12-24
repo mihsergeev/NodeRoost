@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -228,6 +229,8 @@ class TestUpdateBeforeEnvChange(unittest.TestCase):
         result = subprocess.run(["bash", str(self.app / "ops" / "update.sh")],
                                 env={**self.env, **env}, capture_output=True, text=True,
                                 timeout=60)
+        # рабочий процесс пишет все в один журнал, он показан в stdout
+        result.stderr += result.stdout
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         return result, calls
 
@@ -341,7 +344,7 @@ class TestUpdateBeforeEnvChange(unittest.TestCase):
         self.assertFalse(self.find(calls, "compose up"), calls)
         self.assertIn("NODEROOST_VERSION=0.1.0", self.env_text())
         self.assertEqual(self.dumps(), [])
-        self.assertEqual(list((self.app / "data" / "pre-update").iterdir()), [])  # без .part
+        self.assertEqual(list((self.app / "data" / "pre-update").glob("*dump*")), [])  # без .part
 
     def test_db_dumps_keep_last_three(self):
         d = self.app / "data" / "pre-update"
@@ -655,6 +658,58 @@ def test_every_configtest_run_has_timeout():
         assert runs, script
         for line in runs:
             assert re.search(r"timeout -k \d+ \d+ docker compose run .*--name ", line), line
+            # timeout уводит команду в фон: чтение терминала останавливало ее навсегда
+            assert "configtest </dev/null" in line, line
+
+
+@unittest.skipUnless(LINUX_BASH and shutil.which("flock"), "requires Linux bash and flock")
+class TestHsApply(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        _write_exe(bin_dir / "docker", '#!/bin/sh\n[ "$2" != run ] || cat\nexit 0\n')
+        _write_exe(bin_dir / "sleep", '#!/bin/sh\necho "$1" >> "$SLEPT"\n')
+        data = self.root / "app" / "data" / "headscale"
+        (data / "config").mkdir(parents=True)
+        (data / "config" / "config.yaml").write_text("server_url: x\n")
+        self.flag = data / ".restart-request"
+        self.flag.touch()
+        (self.root / "app" / "compose.yml").write_text("services: {}\n")
+        text = (OPS / "hs-apply.sh").read_text(encoding="utf-8")
+        script = self.root / "hs-apply.sh"
+        script.write_text(text.replace("/run/noderoost-hs-apply", str(self.root / "hs")), encoding="utf-8")
+        self.command = ["sh", str(script)]
+        self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                        NODEROOST_APP=str(self.root / "app"), SLEPT=str(self.root / "slept"))
+
+    def test_clock_that_went_back_does_not_block_the_next_change(self):
+        (self.root / "hs.stamp").write_text(str(int(time.time()) + 21600))
+        subprocess.run(self.command, env=self.env, check=True, timeout=30, stdin=subprocess.DEVNULL)
+        self.assertEqual((self.root / "slept").read_text().split(), ["20"])
+        self.assertFalse(self.flag.exists())
+        self.assertEqual((self.root / "hs.lock").stat().st_mode & 0o777, 0o600)
+
+    def test_configtest_does_not_wait_for_the_terminal(self):
+        import pty
+
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execvpe(self.command[0], self.command, self.env)
+        try:
+            for _ in range(200):
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    break
+                time.sleep(0.1)
+            else:
+                os.killpg(pid, 9)
+                self.fail("hs-apply.sh waits for the terminal")
+        finally:
+            os.close(fd)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
 
 # ── п.8: restore.sh достает из архива только нужные пути ────────────────────

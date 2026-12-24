@@ -42,8 +42,11 @@ own_dump_dir() {
 # снова) видел «версия та же» и печатал «ГОТОВО», а откат тем временем возвращал
 # прежнюю. Тот же замок берет ops/restore.sh. Дескриптор наследуют перезапуск
 # скрипта новой версией и рабочий процесс ниже.
+# Имя - по настоящему пути: через симлинк на каталог замок был бы другим. Открыть
+# его может только root, иначе любой пользователь держал бы замок и не давал обновиться.
+LOCK="/run/noderoost-update-$(printf '%s' "$(pwd -P)" | cksum | cut -d' ' -f1).lock"
 if [ -z "${NODEROOST_UPDATE_LOCKED:-}" ] && command -v flock >/dev/null 2>&1 \
-   && { exec 8>>"/run/noderoost-update-$(printf '%s' "$APP" | cksum | cut -d' ' -f1).lock"; } 2>/dev/null; then
+   && ( umask 077; : >> "$LOCK" ) 2>/dev/null && chmod 600 "$LOCK" && exec 8>>"$LOCK"; then
     if ! flock -n 8; then
         echo "Обновление, откат или восстановление этой панели уже идет - дождитесь конца." >&2
         echo "Ход обновления: $DUMP_DIR/update.log" >&2
@@ -105,11 +108,11 @@ fi
 
 # Дальше обновление меняет установку, и от терминала оно зависеть не должно. SSH
 # обрывался, docker compose вставал на записи в терминал, который никто не читает
-# (sudo-rs в Ubuntu 26.04), и ни обновление, ни откат не доходили до конца. Поэтому
-# работает отдельный процесс в своей сессии с выводом в файл, а здесь этот файл
-# только показываем. Без терминала (cron, ansible) все идет как обычно.
-if [ -z "${NODEROOST_UPDATE_WORKER:-}" ] && { [ -t 1 ] || [ -t 2 ]; } \
-   && command -v setsid >/dev/null 2>&1 && own_dump_dir; then
+# (sudo-rs в Ubuntu 26.04), и ни обновление, ни откат не доходили до конца. Без
+# терминала (ssh host 'sudo ops/update.sh') то же: docker compose не может писать в
+# закрытый канал, и откат вставал на первом шаге. Поэтому работает отдельный процесс
+# в своей сессии с выводом в файл, а здесь этот файл только показываем.
+if [ -z "${NODEROOST_UPDATE_WORKER:-}" ] && command -v setsid >/dev/null 2>&1 && own_dump_dir; then
     LOG="$DUMP_DIR/update.log"
     MARK="$LOG.rollback"  # есть - уже идет откат, прерывать его нельзя
     rm -f -- "$LOG" "$MARK" "$LOG.code"
@@ -142,11 +145,40 @@ if [ -z "${NODEROOST_UPDATE_WORKER:-}" ] && { [ -t 1 ] || [ -t 2 ]; } \
     [ "$RC" -le 128 ] || RC="$(cat "$LOG.code" 2>/dev/null || echo "$RC")"
     wait "$TAIL" || true
     rm -f -- "$MARK" "$LOG.code"
+    # Журнал лежит на том же диске: когда место кончилось, причины в нем нет.
+    if [ "$RC" != 0 ] && [ "$(df -Pk "$DUMP_DIR" 2>/dev/null | awk 'NR==2 {print $4 + 0}')" -lt 10240 ] 2>/dev/null; then
+        echo "На диске с $APP почти не осталось места - освободите его и запустите обновление снова." >&2
+    fi
     exit "$RC"
 fi
 # До правки .env прерывание - просто выход, но после того, как закончит текущая
 # команда: перенос базы Postgres возвращает остановленные сервисы сам.
 trap 'exit 143' INT TERM HUP
+
+# Остановка до правки .env возвращает и код, и образ базы. С новым кодом и прежним
+# .env панель работала, но docker compose up -d поднимал Postgres нового мажора на
+# старом кластере, а DNS из панели не применялся: образа нового headscale нет.
+PULL_ERR=""
+BACKUP_ERR=""
+PG_RESULT=""
+DUMP_FILE=""
+DB_IMAGE=""
+DB_KEPT=0      # прежний образ базы сохранен под меткой $DB_IMAGE-rollback
+UNTOUCHED=1    # .env еще не менялся
+on_exit() {
+    local rc=$?
+    trap '' INT TERM HUP PIPE
+    if [ "$UNTOUCHED" = 1 ] && [ "$rc" != 0 ] && { [ -z "$PG_RESULT" ] || [ ! -s "$PG_RESULT" ]; }; then
+        [ -z "$DUMP_FILE" ] || rm -f -- "$DUMP_DIR/.$DUMP_FILE.part"
+        [ "$DB_KEPT" = 0 ] || docker tag "$DB_IMAGE-rollback" "$DB_IMAGE" </dev/null >/dev/null 2>&1 || true
+        if [ -n "$PREV_REF" ] && [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" != "$PREV_REF" ]; then
+            git reset -q --keep "$PREV_REF" >/dev/null 2>&1 \
+                && echo "Код панели возвращен к прежнему, следующий запуск заберет новый снова." >&2 || true
+        fi
+    fi
+    rm -f -- "$PULL_ERR" "$BACKUP_ERR" "$PG_RESULT"
+}
+trap on_exit EXIT
 
 # В .env пароль базы, секрет сессий и ключ headscale. При установке без скрипта
 # (cp .env.example .env) файл мог читать любой пользователь сервера.
@@ -190,8 +222,48 @@ if [ -n "$DB_PASS_CHECK" ] && ! [[ "$DB_PASS_CHECK" =~ ^[A-Za-z0-9._~-]+$ ]]; th
 fi
 unset DB_PASS_CHECK
 
-NEW="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env.example | head -1)"
-CUR="$(sed -n 's/^NODEROOST_VERSION=\(.*\)/\1/p' .env | head -1)"
+# ── что было до обновления ──────────────────────────────────────────────────
+compose_running() { docker compose ps --status running --services </dev/null 2>/dev/null || true; }
+backend_ok() {
+    docker compose exec -T backend python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)" >/dev/null 2>&1 </dev/null
+}
+service_image() {  # образ, на котором стоит контейнер сервиса; второй аргумент - поле
+    local id
+    id="$(docker compose ps -aq "$1" </dev/null 2>/dev/null | head -1 || true)"
+    [ -z "$id" ] || docker inspect -f "{{${2:-.Image}}}" "$id" </dev/null 2>/dev/null || true
+}
+service_restarts() {  # "сервис число_рестартов" по контейнерам панели
+    local ids
+    ids="$(docker compose ps -aq </dev/null 2>/dev/null || true)"
+    # shellcheck disable=SC2086  # список id
+    [ -z "$ids" ] || docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.RestartCount}}' $ids </dev/null 2>/dev/null || true
+}
+
+NEW="$(sed -n 's/^NODEROOST_VERSION=//p' .env.example | tail -1 | tr -d "\r\"' ")"
+# compose принимает и кавычки, и перевод строки Windows, а с ними версия казалась
+# неизвестной, и автоматического отката не было.
+CUR="$(sed -n 's/^NODEROOST_VERSION=//p' .env | tail -1 | tr -d "\r\"' ")"
+
+# Прошлый запуск убили (kill -9, перезагрузка) после правки .env: версия в нем уже
+# новая, и без этой записи возвращаться было некуда. Старую запись не берем: за
+# сутки панель могли починить руками, и дамп в ней уже не тот.
+STATE="$DUMP_DIR/update.state"
+state_get() { sed -n "s/^$1=//p" "$STATE" | tail -1 | tr -cd 'A-Za-z0-9 ._:/-'; }
+RESUME=0
+if [ -f "$STATE" ] && [ ! -L "$STATE" ] && own_dump_dir; then
+    WAS_FROM="$(state_get from)"
+    WAS_TO="$(state_get to)"
+    if [ -n "$WAS_FROM" ] && [ "$WAS_FROM" != "$NEW" ] && [ -n "$(find "$STATE" -mmin -1440 2>/dev/null)" ] \
+       && { [ "$CUR" = "$WAS_TO" ] || [ "$CUR" = "$WAS_FROM" ]; } \
+       && ! { [[ "$(service_image backend .Config.Image)" == *":$CUR" ]] && backend_ok; }; then
+        RESUME=1
+        CUR="$WAS_FROM"
+        echo ">> прошлое обновление с $WAS_FROM на $WAS_TO оборвалось — довожу до конца, при неудаче верну $WAS_FROM"
+    else
+        rm -f -- "$STATE"
+    fi
+    unset WAS_FROM WAS_TO
+fi
 if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
     # Prepare the target images before changing the saved release in .env.
     export NODEROOST_VERSION="$NEW"
@@ -240,11 +312,19 @@ export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 # проверен и подписан в релизе. NODEROOST_UPDATE_BUILD=1 - собрать на месте
 # явно, без реестра.
 echo ">> тяну образы…"
-PULL_ERR=""
-BACKUP_ERR=""
-trap 'rm -f "$PULL_ERR" "$BACKUP_ERR"' EXIT
 PULL_ERR="$(mktemp)"
 BACKUP_ERR="$(mktemp)"
+# Сборка забирает метку образа базы себе, и прежний образ Docker может удалить, даже
+# если на нем работает контейнер. Оставляем ему свою метку - для отката.
+DB_IMAGE="$(docker compose config --images db </dev/null 2>/dev/null | tail -1 || true)"
+DB_OLD_ID="$(service_image db)"
+if [ -n "$DB_IMAGE" ]; then
+    if [ "$RESUME" = 1 ] && docker image inspect "$DB_IMAGE-rollback" </dev/null >/dev/null 2>&1; then
+        DB_KEPT=1
+    elif [ -n "$DB_OLD_ID" ] && docker tag "$DB_OLD_ID" "$DB_IMAGE-rollback" </dev/null 2>/dev/null; then
+        DB_KEPT=1
+    fi
+fi
 if [ "${NODEROOST_UPDATE_BUILD:-0}" = 1 ]; then
     echo "   NODEROOST_UPDATE_BUILD=1 — собираю на месте"
     docker compose build </dev/null
@@ -287,36 +367,23 @@ fi
 published() {  # коммит есть в тегах или на origin, то есть не локальный
     [ -n "$(git for-each-ref --contains "$1" --count=1 refs/tags refs/remotes 2>/dev/null)" ]
 }
-# ── что было до обновления ──────────────────────────────────────────────────
-compose_running() { docker compose ps --status running --services </dev/null 2>/dev/null || true; }
-backend_ok() {
-    docker compose exec -T backend python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)" >/dev/null 2>&1 </dev/null
-}
-service_image() {  # образ, на котором стоит контейнер сервиса
-    local id
-    id="$(docker compose ps -aq "$1" </dev/null 2>/dev/null | head -1 || true)"
-    [ -z "$id" ] || docker inspect -f '{{.Image}}' "$id" </dev/null 2>/dev/null || true
-}
-service_restarts() {  # "сервис число_рестартов" по контейнерам панели
-    local ids
-    ids="$(docker compose ps -aq </dev/null 2>/dev/null || true)"
-    # shellcheck disable=SC2086  # список id
-    [ -z "$ids" ] || docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.RestartCount}}' $ids </dev/null 2>/dev/null || true
-}
 WAS_RUNNING="$(compose_running)"
 RESTARTS_BEFORE="$(service_restarts)"
 # Почему автоматический откат невозможен; пусто - возможен.
 NO_ROLLBACK=""
 ROLLBACK_REF=""
 CF_BEFORE="$(sed -n 's/^COMPOSE_FILE=//p' .env | tail -1)"
-DB_IMAGE="$(docker compose config --images db </dev/null 2>/dev/null | tail -1 || true)"
-DB_OLD_ID="$(service_image db)"
 if [ -z "$NEW" ] || [ "$NEW" = "$CUR" ]; then
     NO_ROLLBACK="версия не менялась"
 elif [ "${NODEROOST_UPDATE_NO_ROLLBACK:-0}" = 1 ]; then
     NO_ROLLBACK="отключен (NODEROOST_UPDATE_NO_ROLLBACK=1)"
 elif ! [[ "$CUR" =~ ^[A-Za-z0-9._-]+$ ]]; then
     NO_ROLLBACK="прежняя версия неизвестна"
+elif [ "$RESUME" = 1 ]; then
+    ROLLBACK_REF="$(git rev-parse -q --verify "$(state_get ref)^{commit}" 2>/dev/null || true)"
+    [ -n "$ROLLBACK_REF" ] || NO_ROLLBACK="в git нет кода версии $CUR"
+    CF_BEFORE="$(state_get compose_file)"
+    WAS_RUNNING="$(state_get running | tr ' ' '\n')"
 else
     # Коммит, на котором панель работала. Если код обновили раньше руками (git
     # pull или merge, а потом update.sh), исходный коммит уже новый: ищем прежний
@@ -340,6 +407,9 @@ else
         NO_ROLLBACK="панель не отвечала и до обновления"
     fi
 fi
+if [ -n "$NO_ROLLBACK" ] && [ "$NEW" != "$CUR" ]; then
+    echo "   ! если новая версия не поднимется, автоматического отката не будет: $NO_ROLLBACK" >&2
+fi
 
 # Headscale другой версии при старте переделывает свою базу, и прежняя версия на
 # ней уже не поднимется: перед таким обновлением нужна копия базы. Место под нее
@@ -349,6 +419,11 @@ HS_CHANGED=0       # headscale новой версии уже мог трону�
 HS_NEW_IMAGE=0
 HS_STOPPED=0
 HS_DIR=""
+HS_SNAP=""
+if [ "$RESUME" = 1 ]; then
+    HS_SNAP="$(state_get headscale)"
+    if [ -n "$HS_SNAP" ] && [ -d "$HS_SNAP" ]; then HS_CHANGED=1; HS_NEW_IMAGE=1; else HS_SNAP=""; fi
+fi
 hs_files() {  # база и ее журналы: только обычные файлы, симлинк не копируем
     local f
     for f in "$1"/db.sqlite "$1"/db.sqlite-wal "$1"/db.sqlite-shm; do
@@ -359,7 +434,7 @@ HS_OLD_ID="$(service_image headscale)"
 HS_REF="$(docker compose config --images headscale </dev/null 2>/dev/null | tail -1 || true)"
 HS_NEW_ID=""
 [ -z "$HS_REF" ] || HS_NEW_ID="$(docker image inspect -f '{{.Id}}' "$HS_REF" </dev/null 2>/dev/null || true)"
-if [ -n "$HS_OLD_ID" ] && [ "$HS_OLD_ID" != "$HS_NEW_ID" ]; then
+if [ -z "$HS_SNAP" ] && [ -n "$HS_OLD_ID" ] && [ "$HS_OLD_ID" != "$HS_NEW_ID" ]; then
     HS_NEW_IMAGE=1
     HS_NEED="$(hs_files "$HS_LIB" | tr '\n' '\0' | du -ck --files0-from=- 2>/dev/null | tail -1 | cut -f1 || true)"
     HS_FREE="$(df -Pk "$APP/data" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
@@ -386,7 +461,9 @@ ops/data-owner.sh
 # NODEROOST_BACKUP= - тогда только предупреждаем. Упавший бэкап останавливает
 # обновление до правки .env. NODEROOST_UPDATE_SKIP_BACKUP=1 - пропустить явно.
 BACKUP_FILE=""
-if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
+if [ "$RESUME" = 1 ]; then
+    BACKUP_FILE="$(state_get backup)"
+elif [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
     RUNNING=$'\n'"$WAS_RUNNING"$'\n'
     if [ "${NODEROOST_UPDATE_SKIP_BACKUP:-0}" = 1 ]; then
         echo ">> бэкап перед обновлением пропущен (NODEROOST_UPDATE_SKIP_BACKUP=1)"
@@ -427,7 +504,6 @@ fi
 # не попадает. Каталог data/pre-update - только для root: внутри хэши паролей
 # и секреты 2FA. Храним три последних дампа. Сбой дампа останавливает
 # обновление до правки .env; NODEROOST_UPDATE_SKIP_BACKUP=1 пропускает и его.
-DUMP_FILE=""
 ALEMBIC_REV=""
 db_sh() {  # команда внутри контейнера db с кредами из его окружения
     docker compose exec -T db sh -c \
@@ -441,8 +517,15 @@ db_revision() {
     [[ "$rev" =~ ^[A-Za-z0-9_]{1,64}$ ]] && printf '%s' "$rev" || true
 }
 # Ревизия нужна и без дампа: по ней откат видит, менялась ли схема.
-if [[ $'\n'"$WAS_RUNNING"$'\n' == *$'\n'db$'\n'* ]] && [ "$NEW" != "$CUR" ]; then ALEMBIC_REV="$(db_revision)"; fi
-if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ] && [ "${NODEROOST_UPDATE_SKIP_BACKUP:-0}" != 1 ]; then
+if [ "$RESUME" = 1 ]; then
+    # В базе уже могла пройти миграция новой версии: нужен тот дамп, а не новый.
+    ALEMBIC_REV="$(state_get revision)"
+    DUMP_FILE="$(state_get dump)"
+    [ -n "$DUMP_FILE" ] && [ -s "$DUMP_DIR/$DUMP_FILE" ] || DUMP_FILE=""
+elif [[ $'\n'"$WAS_RUNNING"$'\n' == *$'\n'db$'\n'* ]] && [ "$NEW" != "$CUR" ]; then
+    ALEMBIC_REV="$(db_revision)"
+fi
+if [ "$RESUME" = 0 ] && [ -n "$NEW" ] && [ "$NEW" != "$CUR" ] && [ "${NODEROOST_UPDATE_SKIP_BACKUP:-0}" != 1 ]; then
     RUNNING=$'\n'"$WAS_RUNNING"$'\n'
     if [[ "$RUNNING" != *$'\n'db$'\n'* ]]; then
         echo "   ! база (сервис db) не запущена — дамп Postgres перед обновлением не сделан" >&2
@@ -453,6 +536,8 @@ if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ] && [ "${NODEROOST_UPDATE_SKIP_BACKUP:-0
             echo "работающие контейнеры и .env не тронуты. Удалите его и запустите обновление снова." >&2
             exit 1
         fi
+        # недописанные дампы от убитых запусков
+        find "$DUMP_DIR" -maxdepth 1 -type f -name '*noderoost-db-*.part' -delete
         DUMP_FILE="noderoost-db-$(printf '%s' "${CUR:-unknown}" | tr -c 'A-Za-z0-9._-' '_')-$(date -u +%Y%m%d-%H%M%S).dump"
         DUMP_RC=0
         ( umask 077; db_sh 'exec pg_dump -U "$U" -d "$D" -Fc' > "$DUMP_DIR/.$DUMP_FILE.part" 2>"$BACKUP_ERR" ) \
@@ -479,12 +564,14 @@ fi
 
 # Сервис, который и до обновления падал и перезапускался, мог попасть в список
 # случайно: оставляем те, что работают и сейчас и за это время не рестартовали.
-# Дальше перенос базы остановит backend.
+# Дальше перенос базы остановит backend. После оборванного запуска список - из записи.
+if [ "$RESUME" = 0 ]; then
 WAS_RUNNING="$(grep -Fxf <(compose_running) <<< "$WAS_RUNNING" || true)"
 FLAPPING=""
 RESTARTS_NOW="$(service_restarts)"
 [ -z "$RESTARTS_NOW" ] || FLAPPING="$(grep -vFxf <(printf '%s\n' "$RESTARTS_NOW") <<< "$RESTARTS_BEFORE" | cut -d' ' -f1 || true)"
 [ -z "$FLAPPING" ] || WAS_RUNNING="$(grep -vFxf <(printf '%s\n' "$FLAPPING") <<< "$WAS_RUNNING" || true)"
+fi
 
 # Новый мажор Postgres в образе базы: контейнер нового мажора на старом
 # кластере не стартует. Помощник переносит данные дампом в новый кластер рядом и
@@ -493,19 +580,21 @@ RESTARTS_NOW="$(service_restarts)"
 echo ">> проверяю версию Postgres…"
 PG_FROM=""
 PG_RESULT="$(mktemp)"
-trap 'rm -f "$PULL_ERR" "$BACKUP_ERR" "$PG_RESULT"' EXIT
 if ! NODEROOST_PG_UPGRADE_RESULT="$PG_RESULT" bash ops/pg-major-upgrade.sh; then
     echo "Перенос базы на новую версию Postgres не удался — обновление остановлено," >&2
     echo ".env не тронут, база осталась на прежней версии Postgres (см. выше)." >&2
-    echo "Код панели уже новый, запущена прежняя версия: повторите sudo ops/update.sh." >&2
+    echo "Запущена прежняя версия панели. Устраните причину и повторите: sudo ops/update.sh" >&2
     exit 1
 fi
 PG_FROM="$(sed -n 1p "$PG_RESULT" | tr -cd '0-9')"
 PG_TO="$(sed -n 2p "$PG_RESULT" | tr -cd '0-9')"
+if [ "$RESUME" = 1 ] && [ -z "$PG_FROM" ]; then
+    PG_FROM="$(state_get pg_from)"
+    PG_TO="$(state_get pg_to)"
+fi
 
 # Подсказка ручного отката: при сбое после правки .env (ловушка ERR ниже) и
 # если новая версия не ответила на /api/health.
-HS_SNAP=""
 rollback_hint() {
     local prev_desc ref="${ROLLBACK_REF:-$PREV_REF}"
     prev_desc="$(git describe --tags --exact-match "$ref" 2>/dev/null || printf '%s' "$ref")"
@@ -530,7 +619,9 @@ rollback_hint() {
         # Старый backend не стартует на схеме новой версии: базу возвращаем из
         # дампа до запуска прежней версии.
         echo "  база - из дампа, снятого перед обновлением (прежняя схема):" >&2
-        echo "    cd $APP && docker compose stop backend" >&2
+        # Перезапуск базы обрывает миграцию новой версии: она держит блокировки и
+        # после остановки backend.
+        echo "    cd $APP && docker compose stop backend db && docker compose up -d --no-deps --wait db" >&2
         # Схему пересоздаем целиком: pg_restore --clean убирает только то, что
         # есть в дампе, а таблицы новой миграции оставались, и следующее
         # обновление падало на «already exists».
@@ -692,7 +783,7 @@ rollback() {
         docker compose stop db </dev/null || return 1
         rm -rf -- "data/postgres/$PG_TO" || return 1
     fi
-    if [ -z "$DB_OLD_ID" ] || [ -z "$DB_IMAGE" ] || ! docker tag "$DB_OLD_ID" "$DB_IMAGE" </dev/null 2>/dev/null; then
+    if [ "$DB_KEPT" = 0 ] || ! docker tag "$DB_IMAGE-rollback" "$DB_IMAGE" </dev/null 2>/dev/null; then
         docker compose build db </dev/null || return 1
     fi
     docker compose up -d --no-deps db </dev/null || return 1
@@ -701,6 +792,10 @@ rollback() {
         [ "$i" -lt 60 ] || return 1
         sleep 2
     done
+    # Долгая миграция новой версии живет в базе и после остановки backend: держит
+    # блокировки, и прежняя версия вставала на первом же запросе.
+    db_sh 'exec psql -X -q -U "$U" -d "$D" -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()"' \
+        >/dev/null 2>&1 || true
     if [ -n "$ALEMBIC_REV" ] && [ "$(db_revision)" = "$ALEMBIC_REV" ]; then
         echo "   схема базы не менялась, данные остаются как есть"
     else
@@ -733,6 +828,16 @@ lost_terminal() {
         exec > /dev/null 2>&1
     fi
 }
+drop_kept_image() { [ "$DB_KEPT" = 0 ] || docker image rm "$DB_IMAGE-rollback" </dev/null >/dev/null 2>&1 || true; }
+# Откуда обновляемся - для запуска после kill -9 или перезагрузки (RESUME выше).
+save_state() {
+    [ "$NEW" != "$CUR" ] && own_dump_dir || return 0
+    ( umask 077
+      printf '%s\n' "from=$CUR" "to=$NEW" "ref=$ROLLBACK_REF" "compose_file=$CF_BEFORE" \
+          "running=$(printf '%s' "$WAS_RUNNING" | tr '\n' ' ')" "revision=$ALEMBIC_REV" "dump=$DUMP_FILE" \
+          "backup=$BACKUP_FILE" "pg_from=$PG_FROM" "pg_to=$PG_TO" "headscale=$HS_SNAP" > "$STATE.tmp" ) \
+        && mv -f -- "$STATE.tmp" "$STATE"
+}
 fail_update() {  # причина
     trap - ERR
     # прерванный на середине откат хуже любого из двух состояний
@@ -761,6 +866,8 @@ fail_update() {  # причина
     fi
     echo ">> возвращаю версию $CUR…"
     if rollback; then
+        rm -f -- "$STATE"
+        drop_kept_image
         echo "Обновление до $NEW отменено: панель снова работает на версии $CUR." >&2
         echo "Причина: $1." >&2
         exit 1
@@ -773,6 +880,8 @@ fail_update() {  # причина
 
 # Прерванное обновление возвращаем так же, как неудачное: иначе headscale остался
 # бы остановленным, а повторный запуск счел бы версию уже новой.
+save_state
+UNTOUCHED=0
 trap 'fail_update "Обновление прервано"' INT TERM
 trap 'lost_terminal; fail_update "Соединение с терминалом потеряно"' HUP PIPE
 if [ -n "$NEW" ] && [ "$NEW" != "$CUR" ]; then
@@ -788,13 +897,14 @@ trap 'fail_update "Обновление прервано (строка $LINENO, 
 # Копия базы headscale - с остановленного headscale. Уже подключенные ноды держат
 # связь между собой и без него. Нужна и без автоматического отката: вернуться
 # руками на прежнюю версию без нее нельзя.
-if [ "$HS_NEW_IMAGE" = 1 ] && [ -n "$(hs_files "$HS_LIB")" ]; then
+if [ "$HS_NEW_IMAGE" = 1 ] && [ -z "$HS_SNAP" ] && [ -n "$(hs_files "$HS_LIB")" ]; then
     if own_dump_dir; then
         echo ">> headscale меняет версию — копия его базы…"
         # hs-apply.sh (правка DNS в панели) не должен запустить headscale посреди
         # копирования
         HS_LOCKED=0
-        if command -v flock >/dev/null 2>&1 && { exec 9>>/run/noderoost-hs-apply.lock; } 2>/dev/null; then
+        if command -v flock >/dev/null 2>&1 && ( umask 077; : >> /run/noderoost-hs-apply.lock ) 2>/dev/null \
+           && exec 9>>/run/noderoost-hs-apply.lock; then
             flock -w 180 9
             HS_LOCKED=1
         fi
@@ -808,6 +918,7 @@ if [ "$HS_NEW_IMAGE" = 1 ] && [ -n "$(hs_files "$HS_LIB")" ]; then
         mkdir -m 700 "$HS_DIR"
         hs_files "$HS_LIB" | while IFS= read -r f; do cp -a -- "$f" "$HS_DIR/" || exit 1; done
         HS_SNAP="$HS_DIR"
+        save_state
         [ "$HS_LOCKED" = 0 ] || exec 9>&-
         echo "   копия: $HS_SNAP"
     else
@@ -828,6 +939,8 @@ echo ">> поднимаю стек…"
 HS_CHANGED=$HS_NEW_IMAGE
 bring_up || fail_update "$WHY"
 trap - INT TERM HUP PIPE
+rm -f -- "$STATE"
+drop_kept_image
 
 # Панель новой версии работает. Помощники - после проверки: откату тогда нечего
 # возвращать за пределами каталога панели, а их сбой не повод гасить рабочую панель.

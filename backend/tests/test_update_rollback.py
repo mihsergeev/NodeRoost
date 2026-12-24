@@ -38,6 +38,9 @@ case "$*" in
         printf 'db 0\nfrontend %s\n' "$n"; exit 0 ;;
     "compose ps -aq "*) echo "ct-${!#}"; exit 0 ;;
     "inspect -f {{.Image}} ct-headscale") echo sha256:hs-old; exit 0 ;;
+    "inspect -f {{.Config.Image}} ct-backend") echo "app-backend:$up"; exit 0 ;;
+    "compose pull --quiet backend frontend")
+        [ -z "${TEST_NOPULL:-}" ] || { echo "dial tcp: i/o timeout" >&2; exit 1; }; exit 0 ;;
     "inspect -f {{.Image}} ct-db") echo sha256:db-old; exit 0 ;;
     "image inspect -f {{.Id}} app-headscale") echo "sha256:${TEST_HS_NEW:-hs-old}"; exit 0 ;;
     "inspect -f {{.State.Status}} {{.RestartCount}} ct-backend")
@@ -48,6 +51,7 @@ case "$*" in
             [ -z "${TEST_MIGRATE:-}" ] || echo "$TEST_MIGRATE" > "$S/rev"
             [ "${TEST_HS_NEW:-}" = "" ] || echo migrated > data/headscale/lib/db.sqlite
             [ "${TEST_BAD:-}" != notstarted ] || exit 1
+            [ -z "${TEST_KILL:-}" ] || kill -9 "$PPID"
             [ -z "${TEST_SIGNAL:-}" ] || kill "-$TEST_SIGNAL" "$PPID"
             [ -z "${TEST_SLOW:-}" ] || { echo "stack is starting"; /bin/sleep 3; }
         elif [ "${TEST_OLD_BAD:-0}" = 1 ]; then echo 0.2.0 > "$S/up"; fi
@@ -103,6 +107,8 @@ class TestUpdateRollback(unittest.TestCase):
         text = text.replace("/run/noderoost-hs-apply.lock", str(root / "hs.lock"))
         text = text.replace("/run/noderoost-update-", str(root / "update-"))
         text = text.replace("deadline=$((SECONDS + 300))", "deadline=$((SECONDS + 1))")
+        # запасной путь без отдельного процесса (нет setsid)
+        text = text.replace("command -v setsid", '[ -z "${TEST_INLINE:-}" ] && command -v setsid')
         for name, body in (("update.sh", text), ("data-owner.sh", "#!/bin/sh\n"),
                            ("ipv6-net.sh", "#!/bin/sh\n"),
                            ("pg-major-upgrade.sh", self.pg_helper())):
@@ -143,6 +149,7 @@ class TestUpdateRollback(unittest.TestCase):
         result = subprocess.run(["bash", str(self.app / "ops" / "update.sh")],
                                 env={**self.env, **env}, capture_output=True, text=True, timeout=60,
                                 preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
+        result.stderr += result.stdout  # рабочий процесс пишет все в один журнал
         return result, (self.state / "log").read_text(encoding="utf-8").splitlines()
 
     def version(self) -> str:
@@ -172,7 +179,7 @@ class TestUpdateRollback(unittest.TestCase):
                 self.assert_rolled_back(result)
                 self.assertFalse((self.state / "sql").exists())
                 # прежний образ базы - по метке, без пересборки
-                self.assertTrue([c for c in calls if c.startswith("tag sha256:db-old app-db")], calls)
+                self.assertTrue([c for c in calls if c.startswith("tag app-db-rollback app-db ")], calls)
                 log = self.app / "data" / "pre-update" / "failed-update.log"
                 self.assertEqual(log.stat().st_mode & 0o777, 0o600)
 
@@ -231,7 +238,7 @@ class TestUpdateRollback(unittest.TestCase):
     # По тесту на сигнал: имя копии базы headscale - время с точностью до секунды,
     # и второй прогон в ту же секунду откатывался из-за mkdir, а не из-за сигнала.
     def interrupted(self, name: str, reason: str):
-        result, _ = self.update(TEST_SIGNAL=name, TEST_HS_NEW="hs-new", TEST_MIGRATE="rev2")
+        result, _ = self.update(TEST_INLINE="1", TEST_SIGNAL=name, TEST_HS_NEW="hs-new", TEST_MIGRATE="rev2")
         if name == "HUP":  # терминала больше нет, ход отката - в файле
             log = self.app / "data" / "pre-update" / "update-interrupted.log"
             self.assertEqual(log.stat().st_mode & 0o777, 0o600)
@@ -329,6 +336,76 @@ class TestUpdateRollback(unittest.TestCase):
     def test_rollback_after_a_lost_terminal_keeps_the_code_readable(self):
         self.interrupted("HUP", "Соединение с терминалом потеряно")
         self.assertEqual((self.app / ".env.example").stat().st_mode & 0o044, 0o044)
+
+    def test_lost_connection_without_a_terminal_does_not_stop_the_rollback(self):
+        # ssh host 'sudo ops/update.sh': обрыв виден только при записи в закрытый канал
+        proc = subprocess.Popen(["bash", str(self.app / "ops" / "update.sh")], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True,
+                                env={**self.env, "TEST_SLOW": "1", "TEST_BAD": "crash", "TEST_MIGRATE": "rev2"})
+        for line in proc.stdout:
+            if "stack is starting" in line:
+                break
+        proc.stdout.close()
+        self.log_with("панель снова работает на версии 0.1.0")
+        proc.wait(timeout=30)
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.1.0")
+        self.assertEqual((self.state / "rev").read_text().strip(), "rev1")
+
+    def test_stop_before_env_change_puts_the_code_and_the_db_image_back(self):
+        part = self.app / "data" / "pre-update" / ".noderoost-db-0.1.0-1.dump.part"
+        part.parent.mkdir(mode=0o700)
+        part.touch()
+        result, calls = self.update(TEST_NOPULL="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(".env не тронуты", result.stderr)
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.1.0")
+        self.assertEqual(self.git(self.app, "describe", "--tags", "--exact-match"), "v0.1.0")
+        self.assertTrue([c for c in calls if c.startswith("tag app-db-rollback app-db ")], calls)
+        result, _ = self.update()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.2.0")
+        self.assertFalse(part.exists())
+        self.assertFalse((part.parent / "update.state").exists())
+
+    def test_quotes_and_windows_newlines_in_env_do_not_turn_the_rollback_off(self):
+        for value in ('"0.1.0"\n', "0.1.0\r\n"):
+            with self.subTest(value=value):
+                (self.app / ".env").write_bytes(f"NODEROOST_VERSION={value}COMPOSE_FILE=compose.yml\n".encode())
+                result, _ = self.update(TEST_BAD="crash")
+                self.assert_rolled_back(result)
+
+    def killed(self, **env):
+        result, _ = self.update(TEST_KILL="1", TEST_MIGRATE="rev2", TEST_HS_NEW="hs-new", **env)
+        self.assertEqual(result.returncode, 137, result.stdout)
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.2.0")
+        self.assertEqual((self.lib / "db.sqlite").read_text(), "migrated\n")
+
+    def test_killed_update_remembers_where_it_started(self):
+        self.killed()
+        result, _ = self.update(TEST_BAD="crash", TEST_MIGRATE="rev2", TEST_HS_NEW="hs-new")
+        self.assertIn("прошлое обновление с 0.1.0 на 0.2.0 оборвалось", result.stdout)
+        self.assert_rolled_back(result)
+        self.assertEqual((self.lib / "db.sqlite").read_text(), "nodes before")
+        saved = self.app / "data" / "pre-update"
+        self.assertEqual(len(list(saved.glob("*.dump"))), 1)  # дамп новой схемы не снимался
+        self.assertFalse((saved / "update.state").exists())
+
+    def test_killed_update_that_works_anyway_is_kept(self):
+        self.killed()
+        result, _ = self.update(TEST_MIGRATE="rev2", TEST_HS_NEW="hs-new")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("оборвалось", result.stdout)
+        self.assertEqual(self.version(), "NODEROOST_VERSION=0.2.0")
+        self.assertFalse((self.app / "data" / "pre-update" / "update.state").exists())
+
+    def test_old_record_of_a_killed_update_is_ignored(self):
+        self.killed()
+        state = self.app / "data" / "pre-update" / "update.state"
+        os.utime(state, (time.time() - 90000,) * 2)
+        result, _ = self.update(TEST_BAD="crash")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("оборвалось", result.stdout)
+        self.assertNotIn("снова работает", result.stdout)
 
     def test_a_git_failure_is_not_called_local_changes(self):
         (self.app / ".git" / "index").write_bytes(b"broken")

@@ -188,6 +188,15 @@ else
     ok "Docker ready"
 fi
 
+# Рядом с идущим обновлением или восстановлением установка меняла бы те же файлы и
+# контейнеры (замок из ops/update.sh).
+if [ -d "$DIR" ] && command -v flock >/dev/null 2>&1; then
+    LOCK="/run/noderoost-update-$(printf '%s' "$(cd "$DIR" && pwd -P)" | cksum | cut -d' ' -f1).lock"
+    if ( umask 077; : >> "$LOCK" ) 2>/dev/null && exec 8>>"$LOCK"; then
+        flock -n 8 || die "an update or a restore of this panel is still running - wait for it to finish"
+    fi
+fi
+
 # ── 2. Исходники ──────────────────────────────────────────────────────────
 if [ -d "$DIR/.git" ]; then
     say "Updating $DIR"

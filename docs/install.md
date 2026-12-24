@@ -605,10 +605,13 @@ script then prints the manual steps. Whatever was written after the dump and the
 copy is lost with the rollback: changes in the panel, nodes that joined in those
 minutes. An update cut off by Ctrl+C is rolled back too. A lost SSH connection does
 not disturb it: the update runs apart from the terminal and finishes on its own, see
-`data/pre-update/update.log`. When the output is redirected and there is no terminal,
-a lost connection leads to a rollback, logged in
-`data/pre-update/update-interrupted.log`. A second run next to an update or a restore
-that is still going does not start. Your own
+`data/pre-update/update.log`. The same goes for a run without a terminal
+(`ssh host 'sudo ops/update.sh'`, cron, Ansible). If the server restarts or the
+script is killed in the middle, run it again within a day: it goes on and, if the new
+version does not work, returns the one it started from. An update that stops before it
+touches `.env` (no images, no space) puts the code and the database image back. A
+second run next to an update, an installation or a restore that is still going does
+not start. Your own
 commits on top of the new version stay in a `before-rollback-…` branch. To keep the new version for
 troubleshooting: `sudo env NODEROOST_UPDATE_NO_ROLLBACK=1 ops/update.sh`.
 

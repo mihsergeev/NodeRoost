@@ -45,8 +45,9 @@ cd "$APP"
 APP=$(pwd)
 
 # Обновление и его откат меняют те же файлы и контейнеры (замок из ops/update.sh).
-LOCK="/run/noderoost-update-$(printf '%s' "$APP" | cksum | cut -d' ' -f1).lock"
-if command -v flock >/dev/null 2>&1 && ( : >> "$LOCK" ) 2>/dev/null; then
+LOCK="/run/noderoost-update-$(printf '%s' "$(pwd -P)" | cksum | cut -d' ' -f1).lock"
+if command -v flock >/dev/null 2>&1 && ( umask 077; : >> "$LOCK" ) 2>/dev/null; then
+    chmod 600 "$LOCK"
     exec 8>>"$LOCK"
     if ! flock -n 8; then
         echo "обновление или восстановление этой панели уже идет, дождитесь конца" >&2
@@ -100,8 +101,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# Терминала больше нет: без этой ловушки sh умирал, не запустив cleanup, и панель с
-# headscale оставались остановленными.
+# Терминала больше нет (или закрыт канал, если ssh без -t): без этой ловушки sh
+# умирал, не запустив cleanup, и панель с headscale оставались остановленными.
 hangup() {
     if ( umask 077; : >> /var/log/noderoost-restore.log ) 2>/dev/null; then
         exec >> /var/log/noderoost-restore.log 2>&1
@@ -111,7 +112,7 @@ hangup() {
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) соединение с терминалом потеряно, возвращаю как было"
     exit 129
 }
-trap hangup HUP
+trap hangup HUP PIPE
 # Распаковываем ДО остановки контейнеров: битый файл не должен ронять живую
 # панель. Своё сообщение — вместо «gzip: stdin: not in gzip format».
 # Достаем только то, что скрипт использует дальше (и что кладет в архив
@@ -272,7 +273,8 @@ done
 # Не даем хостовому помощнику перезапустить Headscale посреди восстановления.
 # Ждем не вечно: помощник сам ограничен по времени (hs-apply.sh, юнит
 # TimeoutStartSec), и замок, занятый дольше 5 минут, - уже сбой.
-exec 9>/run/noderoost-hs-apply.lock
+( umask 077; : >> /run/noderoost-hs-apply.lock )
+exec 9>>/run/noderoost-hs-apply.lock
 if ! flock -w 300 9; then
     echo "замок /run/noderoost-hs-apply.lock занят дольше 5 минут (применение конфига headscale?)." >&2
     echo "Посмотрите: systemctl status noderoost-hs-apply.service ; затем запустите восстановление снова" >&2
@@ -343,15 +345,16 @@ done
 "$APP/ops/data-owner.sh" >/dev/null
 
 echo ">> прогоняю миграции (на случай пустой БД) + импортирую panel.json в Postgres…"
-# С таймаутом и явным именем: см. hs-apply.sh (FIFO в каталоге бэкенда).
+# С таймаутом и явным именем: см. hs-apply.sh (FIFO в каталоге бэкенда). stdin
+# закрыт: timeout уводит команду в фон, и compose, читая терминал, вставал намертво.
 CT_NAME="noderoost-restore-configtest-$$"
 if ! timeout -k 10 120 docker compose run -T --rm --no-deps --pull never --name "$CT_NAME" \
-        headscale configtest; then
+        headscale configtest </dev/null; then
     docker rm -f "$CT_NAME" >/dev/null 2>&1 || true
     echo "проверка восстановленного конфига headscale не прошла (или не уложилась в 120 с)" >&2
     exit 1
 fi
-docker compose run --rm --no-deps backend alembic upgrade head
+docker compose run -T --rm --no-deps backend alembic upgrade head </dev/null
 docker compose run -T --rm --no-deps backend python -m app.restore_panel - < "$TMP/panel.json"
 # После коммита panel.json оставляем восстановленную пару баз. При ошибке
 # запуска cleanup повторит start, не возвращая только половину состояния.

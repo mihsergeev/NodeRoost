@@ -25,7 +25,10 @@ STAMP="/run/noderoost-hs-apply.stamp"
 MIN_GAP="${NODEROOST_HS_APPLY_GAP:-20}"
 CONFIG="$APP_DIR/data/headscale/config/config.yaml"
 
-exec 9>/run/noderoost-hs-apply.lock
+LOCK=/run/noderoost-hs-apply.lock
+( umask 077; : >> "$LOCK" )
+chmod 600 "$LOCK"  # иначе замок мог занять любой пользователь
+exec 9>>"$LOCK"
 # Если restore держит замок, ждём: выход с оставшимся флагом немедленно
 # вызвал бы сервис снова, пока systemd не отключит path-юнит по лимиту.
 flock 9
@@ -37,6 +40,7 @@ NOW=$(date +%s)
 LAST=$(cat "$STAMP" 2>/dev/null || echo 0)
 case "$LAST" in ''|*[!0-9]*) LAST=0 ;; esac
 WAIT=$((MIN_GAP - NOW + LAST))
+[ "$WAIT" -le "$MIN_GAP" ] || WAIT=$MIN_GAP  # часы перевели назад
 [ "$WAIT" -le 0 ] || sleep "$WAIT"
 date +%s > "$STAMP"
 
@@ -73,8 +77,9 @@ REVISION=$(timeout 10 sha256sum "$CONFIG")
 # поэтому имя задаем явно и удаляем контейнер сами.
 CT_NAME="noderoost-hs-configtest-$$"
 CT_RC=0
-timeout -k 10 120 docker compose run --rm --no-deps --pull never --name "$CT_NAME" \
-    headscale configtest || CT_RC=$?
+# stdin закрыт: timeout уводит команду в фон, и compose, читая терминал, вставал.
+timeout -k 10 120 docker compose run -T --rm --no-deps --pull never --name "$CT_NAME" \
+    headscale configtest </dev/null || CT_RC=$?
 if [ "$CT_RC" != 0 ]; then
     docker rm -f "$CT_NAME" >/dev/null 2>&1 || true
     if [ "$CT_RC" = 124 ] || [ "$CT_RC" = 137 ]; then

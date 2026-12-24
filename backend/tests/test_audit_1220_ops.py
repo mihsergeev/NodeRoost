@@ -71,6 +71,7 @@ class TestUpdateRegistryAndHealth(unittest.TestCase):
         result = subprocess.run(["bash", str(self.app / "ops" / "update.sh")],
                                 env={**self.env, **env}, capture_output=True, text=True,
                                 timeout=60)
+        result.stderr += result.stdout  # рабочий процесс пишет все в один журнал
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         return result, calls
 

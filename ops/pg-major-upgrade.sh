@@ -31,6 +31,9 @@ APP="$(pwd)"
 PGROOT="$APP/data/postgres"
 MARKER=NODEROOST_UPGRADED_FROM
 
+# Ловушка сигнала срабатывает и внутри команды с выводом в /dev/null: без этих
+# копий причина прерывания пропадала.
+exec 5>&1 6>&2
 die() { echo "$*" >&2; exit 1; }
 
 # Кластеры на диске: каталоги <мажор>/docker с PG_VERSION, равным имени.
@@ -135,6 +138,7 @@ STARTED_DB=0
 fail() {
     trap - ERR
     trap '' INT TERM HUP PIPE  # возврат сервисов доводим до конца
+    exec >&5 2>&6
     set +e
     echo "$*" >&2
     if docker inspect "$CT" >/dev/null 2>&1; then
