@@ -484,8 +484,18 @@ input:is([type='checkbox'], [type='radio']):focus-visible {
   }
   /* узкий экран: имя, нода и адрес встают друг под другом в одной колонке */
   .dns-rec-row {
-    grid-template-columns: 1.4rem 1fr 1.6rem;
+    grid-template-columns: 1.4rem minmax(0, 1fr) auto;
     row-gap: 0.4rem;
+  }
+  .dns-rec-row .dns-rec-addr {
+    min-width: 0;
+  }
+  .dns-rec-addr .chip {
+    max-width: 100%;
+    white-space: normal;
+  }
+  .dns-rec-row > .field-checkbox {
+    grid-column: 1;
   }
   .dns-rec-arrow {
     display: none;
@@ -1345,6 +1355,10 @@ body {
   background: var(--bg-card);
 }
 
+.audit-table td:last-child {
+  overflow-wrap: anywhere;
+}
+
 .audit-table td {
   padding: 0.35rem 0.6rem;
   border-top: 1px solid var(--border);
@@ -1866,6 +1880,13 @@ body {
   border-radius: 6px;
 }
 
+/* длинная заметка сжимается, а не выталкивает крестик за карточку */
+.ent-chips,
+.ent-chip {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .ent-chip-ro {
   padding: 0.12rem 0.5rem;
 }
@@ -1917,7 +1938,7 @@ body {
 }
 
 .chip-note {
-  max-width: 14rem;
+  max-width: min(14rem, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3296,6 +3317,10 @@ button.node-row-select {
 }
 
 @media (max-width: 480px) {
+  .clients-head {
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+  }
   .nodes-detail-panel .spec-grid {
     grid-template-columns: minmax(0, 1fr);
   }
