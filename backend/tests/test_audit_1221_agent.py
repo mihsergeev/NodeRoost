@@ -277,7 +277,7 @@ def test_foreign_cert_from_csr_is_not_installed(cert_script):
 def test_every_cert_install_checks_the_key():
     setup = agent.build_setup(STATE_URL)
     lines = setup.splitlines()
-    installs = [i for i, line in enumerate(lines) if 'mv "\\$TMPD/crt" "\\$CRT"' in line]
+    installs = [i for i, line in enumerate(lines) if line.strip() == "put_cert"]
     assert len(installs) == 2
     for i in installs:
         assert "cert_fits_key" in lines[i - 1]

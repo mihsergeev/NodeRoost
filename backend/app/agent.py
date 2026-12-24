@@ -75,7 +75,9 @@ SELF_URL="$STATE_URL"
 AUTH="X-NodeRoost-Agent: \$TOK"
 # Читаем заголовок через stdin curl: секрет не виден в argv и журналах.
 agent_curl() {
-  printf 'header = "%s"\\n' "\$AUTH" | curl -K - "\$@"
+  # Потолок и на размер файла: curl до 8.4 не считает --max-filesize, пока ответ
+  # идет без длины, и диск заполнялся бы до конца таймаута.
+  printf 'header = "%s"\\n' "\$AUTH" | (ulimit -c 0; ulimit -f 4200; curl -K - "\$@")
 }
 # Публичный ключ подписи релизов и номер установленного релиза. Ключ вшивается
 # ОДИН РАЗ — сейчас, когда установку запустил человек. Дальше нода принимает
@@ -201,10 +203,71 @@ panel_route() {
     printf '%s\\n' "\$PNOTE" > "$DIR/panel-route"
   fi
 }
+# --- сохранение публичного inbound при принудительном выходе (connmark) ---
+# При --exit-node дефолтный маршрут уходит в туннель, и ОТВЕТЫ на входящие
+# соединения тоже → сервер становится недоступен по своему внешнему IP. Помечаем
+# входящие соединения conntrack'ом и заворачиваем их ответы в main-таблицу (прямой
+# выход через eth0), мимо exit; весь ИСХОДЯЩИЙ трафик при этом идёт через шлюз.
+# Правила iptables/ip rule НЕ персистентны — ставим их КАЖДЫЙ запуск (идемпотентно)
+# и ДО опроса: после перезагрузки выход Tailscale помнит сам, а панель может не
+# отвечать, и сервер иначе молчал бы снаружи, пока она не вернется.
+MARK=0x1
+# Снять свои правила разметки одного семейства: \$1 - iptables или ip6tables,
+# \$2 - WAN, чье правило оставить (пусто - снять все, вместе с OUTPUT).
+# Интерфейсы берем из самих правил, а не из текущего маршрута по умолчанию: WAN
+# мог смениться или пропасть (IPv6 по RA), и правило старого интерфейса иначе
+# висело бы до перезагрузки. Удаляем только точную форму своего правила.
+connmark_clear() {
+  command -v "\$1" >/dev/null 2>&1 || return 0
+  for IF in \$("\$1" -t mangle -S PREROUTING 2>/dev/null | awk '/CONNMARK/ && /--ctstate NEW/ {for(i=1;i<NF;i++)if(\$i=="-i")print \$(i+1)}' | sort -u); do
+    [ "\$IF" = "\$2" ] && continue
+    while "\$1" -t mangle -D PREROUTING -i "\$IF" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; do :; done
+  done
+  [ -z "\$2" ] || return 0
+  while "\$1" -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
+}
+# Поставить оба правила разметки: \$1 - iptables или ip6tables, \$2 - WAN.
+connmark_set() {
+  { "\$1" -t mangle -C PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null \
+    || "\$1" -t mangle -A PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; } \
+  && { "\$1" -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
+    || "\$1" -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; }
+}
+# \$1 - пусто: выхода нет, правила снять. INBOUND_BAD=1 - правила не встали, и с
+# включенным выходом сервер перестал бы отвечать по внешнему адресу.
+INBOUND_BAD=""
+inbound_rules() {
+  INBOUND_BAD=""
+  WAN=\$(ip -4 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if(\$i=="dev")print \$(i+1)}' | head -1)
+  while ip rule del fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; do :; done
+  if [ -n "\$1" ] && [ -n "\$WAN" ]; then
+    ip rule add fwmark \$MARK/\$MARK table main priority 5200 || INBOUND_BAD=1
+    if connmark_set iptables "\$WAN"; then connmark_clear iptables "\$WAN"; else INBOUND_BAD=1; fi
+  else
+    connmark_clear iptables ""
+  fi
+  # То же для IPv6: выход Tailscale уводит в туннель и ::/0, и ответы на входящие
+  # по IPv6 иначе тоже уходили бы в шлюз. Свой WAN (IPv6 может идти через другой
+  # интерфейс), свое правило ip -6 rule. Нет IPv6-маршрута по умолчанию или
+  # ip6tables - правил нет, остатки прошлых прогонов снимаются.
+  WAN6=\$(ip -6 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if(\$i=="dev")print \$(i+1)}' | head -1)
+  while ip -6 rule del fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; do :; done
+  if [ -n "\$1" ] && [ -n "\$WAN6" ] && command -v ip6tables >/dev/null 2>&1 \
+    && connmark_set ip6tables "\$WAN6" \
+    && ip -6 rule add fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; then
+    connmark_clear ip6tables "\$WAN6"
+  else
+    connmark_clear ip6tables ""
+    # Рядом с рабочим IPv4 это не отказ, а единственный адрес терять нельзя.
+    [ -z "\$1" ] || [ -z "\$WAN6" ] || [ -n "\$WAN" ] || INBOUND_BAD=1
+  fi
+  return 0
+}
 # До опроса: если выход был включен, освежаем маршрут к панели заранее, иначе
 # после перезагрузки опрос ушел бы в мертвый шлюз и до снятия выхода не дошло бы.
 PANEL_DONE=""
 if [ -f "$DIR/panel-route" ]; then
+  inbound_rules on || true
   panel_route || true
   PANEL_DONE=1
 fi
@@ -333,69 +396,18 @@ USE_EXIT=\$(grep '^use_exit=' "\$TMP" | cut -d= -f2-)
 MESH_DNS=\$(grep '^mesh_dns=' "\$TMP" | cut -d= -f2-)
 case "\$MESH_DNS" in true|false) ;; *) MESH_DNS="";; esac
 
-# --- сохранение публичного inbound при принудительном выходе (connmark) ---
-# При --exit-node дефолтный маршрут уходит в туннель, и ОТВЕТЫ на входящие
-# соединения тоже → сервер становится недоступен по своему внешнему IP. Помечаем
-# входящие соединения conntrack'ом и заворачиваем их ответы в main-таблицу (прямой
-# выход через eth0), мимо exit; весь ИСХОДЯЩИЙ трафик при этом идёт через шлюз.
-# Правила iptables/ip rule НЕ персистентны — ставим их КАЖДЫЙ запуск (идемпотентно),
-# чтобы пережить ребут. Выполняем ДО cmp, поэтому не гейтим по изменению состояния.
-# Весь блок best-effort (set +e): нет iptables — применение exit-node не должно
-# падать, просто сервер останется недоступен извне (о чём и так предупреждаем).
+# Правила для входящих и маршрут к панели (inbound_rules и panel_route выше) - до
+# tailscale set --exit-node ниже. Снимаем их, только когда выход точно снят: сразу
+# после успешного tailscale set --exit-node= или если сохраненное состояние уже без
+# выхода. Сними их раньше, а снятие выхода сорвись - опрос снова шел бы в шлюз, а
+# сервер не отвечал бы по внешнему адресу.
 set +e
-MARK=0x1
-# Снять свои правила разметки одного семейства: \$1 - iptables или ip6tables,
-# \$2 - WAN, чье правило оставить (пусто - снять все, вместе с OUTPUT).
-# Интерфейсы берем из самих правил, а не из текущего маршрута по умолчанию: WAN
-# мог смениться или пропасть (IPv6 по RA), и правило старого интерфейса иначе
-# висело бы до перезагрузки. Удаляем только точную форму своего правила.
-connmark_clear() {
-  command -v "\$1" >/dev/null 2>&1 || return 0
-  for IF in \$("\$1" -t mangle -S PREROUTING 2>/dev/null | awk '/CONNMARK/ && /--ctstate NEW/ {for(i=1;i<NF;i++)if(\$i=="-i")print \$(i+1)}' | sort -u); do
-    [ "\$IF" = "\$2" ] && continue
-    while "\$1" -t mangle -D PREROUTING -i "\$IF" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; do :; done
-  done
-  [ -z "\$2" ] || return 0
-  while "\$1" -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
-}
-WAN=\$(ip -4 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if(\$i=="dev")print \$(i+1)}' | head -1)
-while ip rule del fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; do :; done
-if [ -n "\$USE_EXIT" ] && [ -n "\$WAN" ]; then
-  iptables -t mangle -C PREROUTING -i "\$WAN" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null \
-    || iptables -t mangle -A PREROUTING -i "\$WAN" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK
-  iptables -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
-    || iptables -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK
-  ip rule add fwmark \$MARK/\$MARK table main priority 5200
-  connmark_clear iptables "\$WAN"
-else
-  while iptables -t mangle -D PREROUTING -i "\$WAN" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; do :; done
-  while iptables -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
-  connmark_clear iptables ""
-fi
-# То же для IPv6: выход Tailscale уводит в туннель и ::/0, и ответы на входящие
-# по IPv6 иначе тоже уходили бы в шлюз. Свой WAN (IPv6 может идти через другой
-# интерфейс), свое правило ip -6 rule. Нет IPv6-маршрута по умолчанию или
-# ip6tables - правил нет, остатки прошлых прогонов снимаются.
-WAN6=\$(ip -6 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if(\$i=="dev")print \$(i+1)}' | head -1)
-while ip -6 rule del fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; do :; done
-if [ -n "\$USE_EXIT" ] && [ -n "\$WAN6" ] && command -v ip6tables >/dev/null 2>&1 \
-  && { ip6tables -t mangle -C PREROUTING -i "\$WAN6" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null \
-    || ip6tables -t mangle -A PREROUTING -i "\$WAN6" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; } \
-  && { ip6tables -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
-    || ip6tables -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; } \
-  && ip -6 rule add fwmark \$MARK/\$MARK table main priority 5200 2>/dev/null; then
-  connmark_clear ip6tables "\$WAN6"
-else
-  connmark_clear ip6tables ""
-fi
-# Маршрут к панели мимо выхода (panel_route выше) - до tailscale set
-# --exit-node ниже. Снимаем его, только когда выход точно снят: сразу после
-# успешного tailscale set --exit-node= или если сохраненное состояние уже без
-# выхода. Сними его раньше, а снятие выхода сорвись - опрос снова шел бы в шлюз.
 if [ -n "\$USE_EXIT" ]; then
+  [ -n "\$PANEL_DONE" ] || inbound_rules on
   [ -n "\$PANEL_DONE" ] || panel_route
-elif [ -f "$DIR/panel-route" ] && grep -qx 'use_exit=' "$DIR/state" 2>/dev/null; then
-  panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"
+elif [ ! -f "$DIR/panel-route" ] || grep -qx 'use_exit=' "$DIR/state" 2>/dev/null; then
+  inbound_rules ""
+  [ ! -f "$DIR/panel-route" ] || { panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"; }
 fi
 set -e
 
@@ -671,6 +683,16 @@ if [ -n "\$CERTS" ]; then
       KK=\$(openssl pkey -in "\$2" -pubout 2>/dev/null) || return 1
       [ -n "\$CK" ] && [ "\$CK" = "\$KK" ]
     }
+    # Сначала рядом, потом переименованием: файл из /tmp приезжал с чужой меткой
+    # SELinux, и веб-сервер не мог его прочесть, а обрыв оставлял полсертификата.
+    put_cert() {
+      if install -m 644 "\$TMPD/crt" "\$CRT.new" && mv -f "\$CRT.new" "\$CRT"; then
+        CHANGED=1; CHANGED_NAMES="\$CHANGED_NAMES \$NAME"
+      else
+        rm -f "\$CRT.new"
+        echo "NodeRoost: сертификат для \$NAME не записан - проверьте место на диске" >&2
+      fi
+    }
     CHANGED=0
     CHANGED_NAMES=""  # какие именно имена сменились — уходит в хук аргументами
     printf '%s\n' "\$CERTS" > "\$TMPD/certs"
@@ -696,14 +718,13 @@ if [ -n "\$CERTS" ]; then
       [ -f "\$CRT" ] && LOCAL=\$(openssl x509 -in "\$CRT" -noout -fingerprint -sha256 2>/dev/null \
         | tr -d ':' | cut -d= -f2 | tr 'A-Z' 'a-z' | cut -c1-12)
       NEW_CSR=0
-      if [ "\$NEED" = "1" ] || [ ! -f "\$KEY" ] || [ ! -f "\$CRT" ]; then
+      if [ "\$NEED" = "1" ] || [ ! -s "\$KEY" ] || [ ! -f "\$CRT" ]; then
         NEW_CSR=1
       elif [ -n "\$FP" ] && [ "\$FP" != "\$LOCAL" ]; then
         CODE=\$(agent_curl -sS --max-time 30 --max-filesize 262144 -o "\$TMPD/crt" -w '%{http_code}' \
           "\$API/cert?name=\$NAME" 2>/dev/null || echo 000)
         if [ "\$CODE" = 200 ] && cert_fits_key "\$TMPD/crt" "\$KEY"; then
-          mv "\$TMPD/crt" "\$CRT"; chmod 644 "\$CRT"
-          CHANGED=1; CHANGED_NAMES="\$CHANGED_NAMES \$NAME"
+          put_cert
         elif [ "\$CODE" = 200 ]; then
           # Выданный панелью сертификат - на другой ключ (ключ на ноде заменили
           # или потеряли). Ставить его нельзя: с ключом ноды сервис не поднимется.
@@ -713,13 +734,14 @@ if [ -n "\$CERTS" ]; then
         rm -f "\$TMPD/crt"
       fi
       if [ "\$NEW_CSR" = 1 ]; then
-        [ -f "\$KEY" ] || { openssl ecparam -genkey -name prime256v1 -out "\$KEY" 2>/dev/null && chmod 600 "\$KEY"; }
+        # Пустой ключ (кончилось место) - не ключ: с ним сертификат не выпустить никогда.
+        [ -s "\$KEY" ] || { openssl ecparam -genkey -name prime256v1 -out "\$KEY.new" 2>/dev/null \
+          && chmod 600 "\$KEY.new" && mv -f "\$KEY.new" "\$KEY"; } || rm -f "\$KEY.new"
         openssl req -new -key "\$KEY" -subj "/CN=\$NAME" -addext "subjectAltName=DNS:\$NAME" -out "\$TMPD/csr" 2>/dev/null
         CODE=\$(agent_curl -sS --max-time 120 --max-filesize 262144 -X POST --data-binary @"\$TMPD/csr" -o "\$TMPD/crt" \
           -w '%{http_code}' "\$API/csr?name=\$NAME" 2>/dev/null || echo 000)
         if [ "\$CODE" = 200 ] && cert_fits_key "\$TMPD/crt" "\$KEY"; then
-          mv "\$TMPD/crt" "\$CRT"; chmod 644 "\$CRT"
-          CHANGED=1; CHANGED_NAMES="\$CHANGED_NAMES \$NAME"
+          put_cert
         elif [ "\$CODE" = 200 ]; then
           echo "NodeRoost: сертификат для \$NAME не поставлен - выписан не на ключ этой ноды" >&2
         else
@@ -753,14 +775,28 @@ restore_forwarding() {
 # Состояние без строк cert=: только оно сравнивается, сохраняется и хешируется.
 grep -v -e '^cert=' -e '^script=' -e '^update=' -e '^ca=' "\$TMP" > "\$TMPD/core" || true
 
+# Подтверждаем ПРИМЕНЕНИЕ, а не факт запроса: панель иначе не отличает работающего
+# агента от ноды, которая просто дёргает свой URL и ничего не делает. Шлём хеш
+# применённого состояния — по нему видно и то, что нода отстала от задания.
+# Дошедший отчет запоминаем: потерянный (панель перезапускалась) уходит снова со
+# следующим опросом, иначе панель считала бы ноду отставшей до новой правки.
+report() {
+  HASH=\$(sha256sum "$DIR/state" 2>/dev/null | cut -d' ' -f1)
+  SENT="\$HASH \$SCRIPT_V \$AGENT_RELEASE"
+  [ -n "\$HASH" ] && [ "\$SENT" != "\$(cat "$DIR/reported" 2>/dev/null)" ] || return 0
+  if agent_curl -fsS --max-time 10 -X POST "\$API/applied?h=\$HASH&s=\$SCRIPT_V&r=\$AGENT_RELEASE&k=\$(can_cut)" >/dev/null 2>&1; then
+    printf '%s\n' "\$SENT" > "$DIR/reported" || true
+  fi
+}
+
 # tailscale set дёргаем ТОЛЬКО при изменении состояния, а состояние сохраняем лишь
 # после успеха: сбойный set (напр. exit-нода ещё не видна в netmap) не «замораживает»
 # повтор. connmark выше применяется каждый запуск независимо от этого.
-if cmp -s "\$TMPD/core" "$DIR/state"; then rm -f "\$TMP" "\$TMPD/core"; exit 0; fi
+if cmp -s "\$TMPD/core" "$DIR/state"; then report; rm -f "\$TMP" "\$TMPD/core"; exit 0; fi
 # Дальше настройки меняются по частям. Прервись прогон посередине, прежняя отметка
 # врала бы: вернули в панели старое задание - и агент счел бы его уже примененным,
 # оставив на ноде лишний маршрут.
-rm -f "$DIR/state"
+rm -f "$DIR/state" "$DIR/reported"
 
 # Форвардинг нужен любому узлу, раздающему маршруты (subnet-роутер) — без ip_forward
 # пакеты молча дропаются. Закрепляем в sysctl.d, чтобы пережило ребут.
@@ -788,10 +824,16 @@ else
   \$TS_LIMIT tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node=false
 fi
 if [ -n "\$USE_EXIT" ]; then
+  if [ -n "\$INBOUND_BAD" ]; then
+    echo "NodeRoost: выход через шлюз не включен - не встали правила для входящих соединений, и сервер перестал бы отвечать по внешнему адресу." >&2
+    command -v iptables >/dev/null 2>&1 || echo "NodeRoost: на этой машине нет iptables - поставьте его, агент повторит сам." >&2
+    exit 1
+  fi
   \$TS_LIMIT tailscale set --exit-node="\$USE_EXIT" --exit-node-allow-lan-access
 else
   \$TS_LIMIT tailscale set --exit-node=
-  # Выход снят - маршрут к панели мимо него больше не нужен.
+  # Выход снят - правила для входящих и маршрут к панели больше не нужны.
+  inbound_rules ""
   panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"
 fi
 # DNS меша. Сервер со своим резолвером, забравший весь DNS в меш, перестаёт
@@ -803,11 +845,7 @@ if [ -n "\$MESH_DNS" ]; then
 fi
 mv "\$TMPD/core" "$DIR/state"   # успех — фиксируем состояние (при сбое сюда не дойдём → повтор)
 rm -f "\$TMP"
-# Подтверждаем ПРИМЕНЕНИЕ, а не факт запроса: панель иначе не отличает работающего
-# агента от ноды, которая просто дёргает свой URL и ничего не делает. Шлём хеш
-# применённого состояния — по нему видно и то, что нода отстала от задания.
-HASH=\$(sha256sum "$DIR/state" 2>/dev/null | cut -d' ' -f1)
-[ -n "\$HASH" ] && agent_curl -fsS --max-time 10 -X POST "\$API/applied?h=\$HASH&s=\$SCRIPT_V&r=\$AGENT_RELEASE&k=\$(can_cut)" >/dev/null 2>&1 || true
+report
 EOF
 chmod 700 "$DIR/apply.sh.new"
 mv -f "$DIR/apply.sh.new" "$DIR/apply.sh"
@@ -828,7 +866,9 @@ TimeoutStartSec=5min
 # Свой /tmp: общий каталог на ноде читает любой пользователь, а агент пишет
 # туда состояние, запрос сертификата и сам сертификат.
 PrivateTmp=yes
-ExecStart=$DIR/apply.sh
+# Через sh, а не сам файл: на системах с SELinux запустить файл из /lib65
+# systemd не дают, и агент после установки не работал ни разу.
+ExecStart=/bin/sh $DIR/apply.sh
 EOF
 cat > /etc/systemd/system/noderoost-agent.timer <<EOF
 [Unit]
@@ -853,6 +893,12 @@ bad() { echo "  [FAIL] $1" >&2; fail=1; }
 
 systemctl is-active --quiet noderoost-agent.timer && ok "агент запущен (раз в минуту)" \
   || bad "таймер агента не активен (systemctl status noderoost-agent.timer)"
+# Запускаем сам юнит: таймер бывает активен и тогда, когда systemd не может
+# запустить агента. При самообновлении юнит уже идет и ждал бы сам себя.
+if [ "$(systemctl is-active noderoost-agent.service 2>/dev/null)" != activating ]; then
+  systemctl start noderoost-agent.service \
+    || bad "systemd не запускает агента (systemctl status noderoost-agent.service)"
+fi
 printf 'header = "X-NodeRoost-Agent: %s"\n' "$AGENT_TOKEN" \
   | curl -K - -fsS --max-time 15 "$API_URL" >/dev/null 2>&1 \
   && ok "панель отвечает, состояние забирается" \

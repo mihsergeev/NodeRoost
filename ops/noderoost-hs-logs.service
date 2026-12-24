@@ -9,4 +9,5 @@ Requires=docker.service
 Type=oneshot
 # Oneshot без предела ждал бы зависший docker вечно.
 TimeoutStartSec=5min
-ExecStart=/lib65/noderoost/hs-logs.sh
+# Через sh: с SELinux systemd не запускает файлы из /lib65.
+ExecStart=/bin/sh /lib65/noderoost/hs-logs.sh

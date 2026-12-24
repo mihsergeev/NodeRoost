@@ -49,11 +49,17 @@ ARCH=$(uname -m)
 case "$ARCH" in
   x86_64|amd64) A=amd64 ;;
   aarch64|arm64) A=arm64 ;;
-  armv7l|armv7) A=arm ;;
-  *) A=amd64 ;;
+  armv[5-8]*) A=arm ;;
+  i?86) A=386 ;;
+  riscv64) A=riscv64 ;;
+  *) A="" ;;
 esac
 
 if ! command -v tailscale >/dev/null 2>&1; then
+  if [ -z "$A" ]; then
+    echo "NodeRoost: для процессора $ARCH готового клиента нет — поставьте Tailscale сами и повторите." >&2
+    exit 1
+  fi
   echo "NodeRoost: ставлю Tailscale $VER ($A)…"
   TMP="$NRTMP/pkg"
   mkdir "$TMP"
@@ -154,8 +160,15 @@ if [ -z "$REAL" ]; then
     exit 1
 fi
 if [ "$REAL" != "$NAME" ]; then
-    echo "NodeRoost: машина уже была в этой сети как \"$REAL\" ($ADDR) — использована её запись."
-    echo "В панели она останется под своим именем, новая нода \"$NAME\" не появится."
+    # headscale дает занятому имени номер: это не прежняя запись этой машины
+    case "$REAL" in
+      "$NAME"-[0-9]*)
+        echo "NodeRoost: имя \"$NAME\" в сети уже занято, эта машина записана как \"$REAL\" ($ADDR)."
+        echo "Переименовать её можно в панели.";;
+      *)
+        echo "NodeRoost: машина уже была в этой сети как \"$REAL\" ($ADDR) — использована её запись."
+        echo "В панели она останется под своим именем, новая нода \"$NAME\" не появится.";;
+    esac
 else
     echo "NodeRoost: нода \"$REAL\" подключена ($ADDR)."
 fi
@@ -204,12 +217,30 @@ if (-not $admin) {
   return
 }
 
-$arch = switch ($env:PROCESSOR_ARCHITECTURE) {
+# У 32-разрядного PowerShell своя «архитектура», настоящая - во второй переменной.
+$cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+$arch = switch ($cpu) {
   'AMD64' { 'amd64' }
   'ARM64' { 'arm64' }
   'x86'   { 'x86' }
   default { 'amd64' }
 }
+# Путь к клиенту ищем, а не угадываем: на 32-разрядном PowerShell $env:ProgramFiles
+# указывает в Program Files (x86), а Tailscale ставится в 64-разрядный каталог.
+function Find-Tailscale {
+  @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, 'C:\Program Files') |
+    Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Tailscale\tailscale.exe' } |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+# Клиент новее нашего оставляем: установщик не ставит версию ниже имеющейся.
+$ts = Find-Tailscale
+$have = $null
+if ($ts) { try { $have = [version]((@(& $ts version)[0] -split '-')[0].Trim()) } catch {} }
+if ($have -and $have -gt [version]$ver) {
+  Write-Host "NodeRoost: Tailscale $have уже установлен, он новее $ver - оставляю."
+} else {
+# С полосой загрузки PowerShell 5.1 качает установщик минутами.
+$ProgressPreference = 'SilentlyContinue'
 $work = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('noderoost-' + [Guid]::NewGuid().ToString('N')))
 $msi = Join-Path $work.FullName "tailscale-setup-$ver-$arch.msi"
 $log = Join-Path $env:TEMP 'noderoost-tailscale-install.log'
@@ -249,30 +280,28 @@ if ($p.ExitCode -eq 3010) {
   throw "NodeRoost: установка Tailscale не удалась (msiexec $($p.ExitCode): $why). Подробности: $log"
 }
 
-# Путь к клиенту ищем, а не угадываем: на 32-разрядном PowerShell $env:ProgramFiles
-# указывает в Program Files (x86), а Tailscale ставится в 64-разрядный каталог.
-$ts = @(
-  (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'),
-  (Join-Path ${env:ProgramFiles(x86)} 'Tailscale\tailscale.exe'),
-  'C:\Program Files\Tailscale\tailscale.exe'
-) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+$ts = Find-Tailscale
 if (-not $ts) {
   throw "NodeRoost: Tailscale установился, но tailscale.exe не найден. Загляните в $log."
+}
 }
 @@CAROOT@@
 # --reset: см. пояснение в linux-шаблоне — без него `tailscale up` не меняет
 # настройки на машине, где уже был задан любой неявный флаг.
 # Машина могла быть привязана к ДРУГОМУ control-серверу (см. пояснение в
 # linux-шаблоне): Tailscale просит --force-reauth, и без него подключение падало.
+# Со Stop PowerShell 5.1 считает ошибкой любую строку в stderr и обрывал скрипт
+# раньше проверки кода возврата, даже на предупреждении удачного подключения.
+$ErrorActionPreference = 'Continue'
 $err = & $ts up --reset --login-server=$login --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
 if ($LASTEXITCODE -ne 0) {
   if ("$err" -match "force-reauth") {
     Write-Host "NodeRoost: машина была подключена к другому control-серверу — переключаю."
-    & $ts up --reset --force-reauth --login-server=$login --authkey=$key --hostname=$name @@EXTRA@@
-  } else {
-    throw "$err"
+    $err = & $ts up --reset --force-reauth --login-server=$login --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
   }
+  if ($LASTEXITCODE -ne 0) { throw "$err" }
 }
+$ErrorActionPreference = 'Stop'
 # Докладываем то, ЧТО ЕСТЬ (см. пояснение в linux-шаблоне): на машине, уже
 # подключённой к этой сети, `tailscale up` не ругается ни на какой ключ, включая
 # просроченный, и отчёт «нода подключена» оказывался неправдой.
@@ -290,6 +319,9 @@ for ($i = 0; $i -lt 10; $i++) {
 }
 if (-not $real) {
   throw "NodeRoost: подключение не подтвердилось — проверьте '$ts status'."
+} elseif ($real -match ('^' + [regex]::Escape($name) + '-\d+$')) {
+  Write-Host "NodeRoost: имя `"$name`" в сети уже занято, эта машина записана как `"$real`" ($addr)."
+  Write-Host "Переименовать её можно в панели."
 } elseif ($real -ne $name) {
   Write-Host "NodeRoost: машина уже была в этой сети как `"$real`" ($addr) — использована её запись."
   Write-Host "В панели она останется под своим именем, новая нода `"$name`" не появится."
@@ -334,7 +366,16 @@ if ! command -v tailscale >/dev/null 2>&1; then
     exit 1
   fi
   echo "NodeRoost: ставлю Tailscale через Homebrew…"
-  brew install tailscale
+  # Команду запускают через sudo, а Homebrew под root работать отказывается:
+  # ставим от имени того, кто ее набрал.
+  if [ "$(id -u)" != 0 ]; then
+    brew install tailscale
+  elif [ -n "$SUDO_USER" ] && [ "$SUDO_USER" != root ]; then
+    sudo -H -u "$SUDO_USER" brew install tailscale
+  else
+    echo "NodeRoost: Homebrew не работает под root — выполните «brew install tailscale» обычным пользователем и повторите." >&2
+    exit 1
+  fi
   sudo brew services start tailscale
   sleep 2
 fi
@@ -384,8 +425,15 @@ if [ -z "$REAL" ]; then
     exit 1
 fi
 if [ "$REAL" != "$NAME" ]; then
-    echo "NodeRoost: машина уже была в этой сети как \"$REAL\" ($ADDR) — использована её запись."
-    echo "В панели она останется под своим именем, новая нода \"$NAME\" не появится."
+    # headscale дает занятому имени номер: это не прежняя запись этой машины
+    case "$REAL" in
+      "$NAME"-[0-9]*)
+        echo "NodeRoost: имя \"$NAME\" в сети уже занято, эта машина записана как \"$REAL\" ($ADDR)."
+        echo "Переименовать её можно в панели.";;
+      *)
+        echo "NodeRoost: машина уже была в этой сети как \"$REAL\" ($ADDR) — использована её запись."
+        echo "В панели она останется под своим именем, новая нода \"$NAME\" не появится.";;
+    esac
 else
     echo "NodeRoost: нода \"$REAL\" подключена ($ADDR)."
 fi
@@ -419,6 +467,7 @@ _ANDROID_INSTRUCTIONS = r"""NodeRoost — подключение Android к та
 _CA_LINUX = """
 # NodeRoost: сертификат CA панели в доверенные — чтобы имена внутри сети
 # открывались без ругани. Убрать: rm .../noderoost-ca.crt + update-ca-*
+CA_FAIL=""
 cat > "$NRTMP/noderoost-ca.crt" <<'NRCAEOF'
 @@CAPEM@@NRCAEOF
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -427,18 +476,20 @@ if [ "$(uname -s)" = "Darwin" ]; then
     /Library/Keychains/System.keychain 2>/dev/null || true
   # -p ssl -p basic: доверие только для TLS, не для подписи кода и почты
   security add-trusted-cert -d -r trustRoot -p ssl -p basic \\
-    -k /Library/Keychains/System.keychain "$NRTMP/noderoost-ca.crt" \\
-    && echo "NodeRoost: сертификат CA панели добавлен в доверенные."
+    -k /Library/Keychains/System.keychain "$NRTMP/noderoost-ca.crt" || CA_FAIL=1
 elif [ -d /usr/local/share/ca-certificates ]; then
   install -m644 "$NRTMP/noderoost-ca.crt" /usr/local/share/ca-certificates/noderoost-ca.crt
-  update-ca-certificates >/dev/null 2>&1 && echo "NodeRoost: сертификат CA панели добавлен в доверенные."
+  update-ca-certificates >/dev/null 2>&1 || CA_FAIL=1
 elif [ -d /etc/pki/ca-trust/source/anchors ]; then
   install -m644 "$NRTMP/noderoost-ca.crt" /etc/pki/ca-trust/source/anchors/noderoost-ca.crt
-  update-ca-trust extract >/dev/null 2>&1 && echo "NodeRoost: сертификат CA панели добавлен в доверенные."
+  update-ca-trust extract >/dev/null 2>&1 || CA_FAIL=1
 else
+  CA_FAIL=1
   cp "$NRTMP/noderoost-ca.crt" ./noderoost-ca.crt 2>/dev/null || true
   echo "NodeRoost: не нашёл хранилище доверенных - сертификат лежит в ./noderoost-ca.crt, поставьте сами." >&2
 fi
+if [ -z "$CA_FAIL" ]; then echo "NodeRoost: сертификат CA панели добавлен в доверенные."
+else echo "NodeRoost: сертификат CA панели НЕ добавлен в доверенные." >&2; fi
 rm -f "$NRTMP/noderoost-ca.crt"
 """
 
@@ -455,12 +506,15 @@ Set-Content -Path $caFile -Value $caPem -Encoding ascii
 Get-ChildItem Cert:\\LocalMachine\\Root |
   Where-Object { $_.Subject -like '*NodeRoost internal CA*' } |
   Remove-Item -Force -ErrorAction SilentlyContinue
+$caFail = $false
 try {
   Import-Certificate -FilePath $caFile -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null
   Write-Host "NodeRoost: сертификат CA панели добавлен в доверенные."
 } catch {
   & certutil -addstore -f Root $caFile | Out-Null
-  Write-Host "NodeRoost: сертификат CA панели добавлен в доверенные (certutil)."
+  $caFail = $LASTEXITCODE -ne 0
+  if ($caFail) { Write-Host "NodeRoost: сертификат CA панели НЕ добавлен в доверенные." -ForegroundColor Red }
+  else { Write-Host "NodeRoost: сертификат CA панели добавлен в доверенные (certutil)." }
 }
 Remove-Item $caFile -ErrorAction SilentlyContinue
 """
@@ -469,6 +523,7 @@ Remove-Item $caFile -ErrorAction SilentlyContinue
 _CA_MACOS = """
 # NodeRoost: корень панели в доверенные — чтобы имена внутри сети открывались
 # без ругани на сертификат. Понадобится пароль: связка ключей системная.
+CA_FAIL=""
 cat > "$NRTMP/noderoost-ca.crt" <<'NRCAEOF'
 @@CAPEM@@NRCAEOF
 # прежний корень панели убираем — иначе в связке копятся мёртвые
@@ -477,7 +532,8 @@ sudo security delete-certificate -c "NodeRoost internal CA" \\
 # -p ssl -p basic: доверие только для TLS, не для подписи кода и почты
 sudo security add-trusted-cert -d -r trustRoot -p ssl -p basic \\
   -k /Library/Keychains/System.keychain "$NRTMP/noderoost-ca.crt" \\
-  && echo "NodeRoost: сертификат CA панели добавлен в доверенные."
+  && echo "NodeRoost: сертификат CA панели добавлен в доверенные." \\
+  || { CA_FAIL=1; echo "NodeRoost: сертификат CA панели НЕ добавлен в доверенные." >&2; }
 rm -f "$NRTMP/noderoost-ca.crt"
 """
 
@@ -608,6 +664,7 @@ NRTMP=$(mktemp -d)
 trap 'rm -rf "$NRTMP"' EXIT
 trap 'exit 130' INT TERM
 @@CABLOCK@@
+[ -z "$CA_FAIL" ] || exit 1
 echo "NodeRoost: отпечаток поставленного сертификата —"
 echo "  @@FP@@"
 echo "Сверьте его с тем, что показывает панель (раздел DNS)."
@@ -627,6 +684,7 @@ if (-not $admin) {
   return
 }
 @@CABLOCK@@
+if ($caFail) { return }
 Write-Host "NodeRoost: отпечаток поставленного сертификата -"
 Write-Host "  @@FP@@"
 Write-Host "Сверьте его с тем, что показывает панель (раздел DNS)."

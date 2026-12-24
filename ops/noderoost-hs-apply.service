@@ -12,4 +12,5 @@ Type=oneshot
 # в ~5 минут даже в худшем случае (пауза, configtest 120 с, перезапуск,
 # 12 проверок здоровья), предел - с запасом.
 TimeoutStartSec=10min
-ExecStart=/lib65/noderoost/hs-apply.sh
+# Через sh: с SELinux systemd не запускает файлы из /lib65.
+ExecStart=/bin/sh /lib65/noderoost/hs-apply.sh

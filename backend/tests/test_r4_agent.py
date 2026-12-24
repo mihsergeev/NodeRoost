@@ -91,7 +91,7 @@ def box(tmp_path):
     """Блок разметки из apply.sh и такой же из скрипта удаления, с подменами.
     PATH - только нужные утилиты, без настоящих ip/iptables раннера."""
     text = _apply_sh(tmp_path)
-    block = _between(text, "# --- сохранение публичного inbound", "# Маршрут к панели мимо выхода")
+    block = _between(text, "# --- сохранение публичного inbound", "# До опроса:") + '\ninbound_rules "$USE_EXIT"\n'
     remove = _between(agent.build_remove(), "# снять connmark-правила", "# и маршрут к панели")
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -194,7 +194,7 @@ def test_ipv6_marking_is_in_setup_and_remove():
     setup = agent.build_setup(STATE_URL)
     assert "WAN6=\\$(ip -6 route show table main default" in setup
     assert "ip -6 rule add fwmark \\$MARK/\\$MARK table main priority 5200" in setup
-    assert "ip6tables -t mangle -A OUTPUT" in setup
+    assert 'connmark_set ip6tables "\\$WAN6"' in setup
     remove = agent.build_remove()
     assert "while ip -6 rule del fwmark $MARK/$MARK table main priority 5200" in remove
     assert "for T in iptables ip6tables" in remove

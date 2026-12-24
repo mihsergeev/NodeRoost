@@ -46,7 +46,7 @@ def test_apply_script_reports_applied_state_hash():
     assert "sha256sum" in setup
     assert "/applied?h=" in setup
     # подтверждение идёт ПОСЛЕ переноса состояния (то есть после успешного apply)
-    assert setup.index(r'mv "\$TMPD/core"') < setup.index("/applied?h=")
+    assert setup.index(r'mv "\$TMPD/core"') < setup.index("\nreport\nEOF")
 
 
 def test_state_hash_matches_what_the_agent_hashes():
