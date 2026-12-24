@@ -60,11 +60,11 @@ services:
       # выходит с кодом 0, если панель недоступна). Держите оба имени, пока все
       # ноды не переехали.
       caddy_1: ${NODEROOST_HS_DOMAIN} ${NODEROOST_HS_DOMAIN_ALIASES:-}
-      # /api/v1* и /swagger* - 404 уже здесь (и еще раз в nginx). Без слеша:
-      # «/api/v1/*» не покрывал сам путь «/api/v1». Все остальное - в nginx
+      # /api* и /swagger* - 404 уже здесь (и еще раз в nginx). Без слеша:
+      # «/api/*» не покрывал бы сам путь «/api». Все остальное - в nginx
       # фронта на 8081: /pkgs, /agent, /join, /ca отдает он сам, узловой контур
       # (/ts2021, /machine, /key, /derp, /register, /health) уходит в headscale.
-      caddy_1.handle_0: /api/v1*
+      caddy_1.handle_0: /api*
       caddy_1.handle_0.respond: "404"
       caddy_1.handle_1: /swagger*
       caddy_1.handle_1.respond: "404"

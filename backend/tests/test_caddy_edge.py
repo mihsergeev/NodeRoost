@@ -62,7 +62,7 @@ class CaddyComposeTest(unittest.TestCase):
         labels = self.caddy["frontend"]["labels"]
         hs = {k: v for k, v in labels.items() if k.startswith("caddy_1.")}
         blocked = {v for k, v in hs.items() if re.fullmatch(r"caddy_1\.handle_\d+", k)}
-        self.assertIn("/api/v1*", blocked)
+        self.assertIn("/api*", blocked)
         self.assertIn("/swagger*", blocked)
 
     def test_base_and_tls_do_not_enable_the_check(self):
@@ -92,7 +92,7 @@ class NginxEdgeTest(unittest.TestCase):
 
     def test_hs_server_blocks_management_api(self):
         hs = self.conf.split("listen 8081;")[1]
-        self.assertRegex(hs, r"location \^~ /api/v1 \{\s*return 404;")
+        self.assertRegex(hs, r"location \^~ /api \{\s*return 404;")
         self.assertRegex(hs, r"location \^~ /swagger \{\s*return 404;")
 
 

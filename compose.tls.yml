@@ -46,6 +46,9 @@ services:
     environment:
       NODEROOST_DOMAIN: ${NODEROOST_DOMAIN}
       NODEROOST_HS_DOMAIN: ${NODEROOST_HS_DOMAIN}
+      # старые имена на время смены домена, через пробел
+      NODEROOST_DOMAIN_ALIASES: ${NODEROOST_DOMAIN_ALIASES:-}
+      NODEROOST_HS_DOMAIN_ALIASES: ${NODEROOST_HS_DOMAIN_ALIASES:-}
       NODEROOST_ALLOW_IPS: ${NODEROOST_ALLOW_IPS:-127.0.0.1}
     networks:
       - internal

@@ -29,6 +29,13 @@ RUN apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'zlib>=1.4-r
 ENV NGINX_ENVSUBST_FILTER=^NODEROOST_ \
     NODEROOST_EDGE_SECRET=
 RUN rm -f /etc/nginx/conf.d/default.conf
+# Через порт 8081 (compose.caddy.yml) идут все долгие соединения нод: /ts2021 и
+# /derp, каждое занимает два соединения nginx. С 1024 из базового образа ноды
+# отваливались по кругу уже после ~250 на одно ядро.
+RUN sed -i -e 's/worker_connections .*/worker_connections 16384;/' \
+        -e '/^worker_processes/a worker_rlimit_nofile 65536;' /etc/nginx/nginx.conf \
+    && grep -q 'worker_connections 16384;' /etc/nginx/nginx.conf \
+    && grep -q '^worker_rlimit_nofile 65536;' /etc/nginx/nginx.conf
 COPY nginx.conf /etc/nginx/templates/default.conf.template
 COPY nginx-public.conf /etc/nginx/noderoost/public.conf
 COPY --from=build /build/dist /usr/share/nginx/html
