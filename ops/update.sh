@@ -170,7 +170,7 @@ on_exit() {
     trap '' INT TERM HUP PIPE
     if [ "$UNTOUCHED" = 1 ] && [ "$rc" != 0 ] && { [ -z "$PG_RESULT" ] || [ ! -s "$PG_RESULT" ]; }; then
         [ -z "$DUMP_FILE" ] || rm -f -- "$DUMP_DIR/.$DUMP_FILE.part"
-        [ "$DB_KEPT" = 0 ] || docker tag "$DB_IMAGE-rollback" "$DB_IMAGE" </dev/null >/dev/null 2>&1 || true
+        [ "$DB_KEPT" = 0 ] || [ "$RESUME" = 1 ] || docker tag "$DB_IMAGE-rollback" "$DB_IMAGE" </dev/null >/dev/null 2>&1 || true
         if [ -n "$PREV_REF" ] && [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" != "$PREV_REF" ]; then
             git reset -q --keep "$PREV_REF" >/dev/null 2>&1 \
                 && echo "Код панели возвращен к прежнему, следующий запуск заберет новый снова." >&2 || true
@@ -250,12 +250,26 @@ CUR="$(sed -n 's/^NODEROOST_VERSION=//p' .env | tail -1 | tr -d "\r\"' ")"
 STATE="$DUMP_DIR/update.state"
 state_get() { sed -n "s/^$1=//p" "$STATE" | tail -1 | tr -cd 'A-Za-z0-9 ._:/-'; }
 RESUME=0
+# Работает ли версия, на которой запуск убили: не только backend, но и все, что
+# работало до обновления. Две проверки - против сервиса, который падает по кругу.
+survived() {
+    local svc now known before
+    [[ "$(service_image backend .Config.Image)" == *":$CUR" ]] && backend_ok || return 1
+    known=$'\n'"$(docker compose config --services </dev/null 2>/dev/null || true)"$'\n'
+    before="$(service_restarts)"
+    sleep 5
+    now=$'\n'"$(compose_running)"$'\n'
+    for svc in $(state_get running); do
+        [[ "$known" != *$'\n'"$svc"$'\n'* ]] || [[ "$now" == *$'\n'"$svc"$'\n'* ]] || return 1
+    done
+    [ "$(service_restarts)" = "$before" ]
+}
 if [ -f "$STATE" ] && [ ! -L "$STATE" ] && own_dump_dir; then
     WAS_FROM="$(state_get from)"
     WAS_TO="$(state_get to)"
     if [ -n "$WAS_FROM" ] && [ "$WAS_FROM" != "$NEW" ] && [ -n "$(find "$STATE" -mmin -1440 2>/dev/null)" ] \
        && { [ "$CUR" = "$WAS_TO" ] || [ "$CUR" = "$WAS_FROM" ]; } \
-       && ! { [[ "$(service_image backend .Config.Image)" == *":$CUR" ]] && backend_ok; }; then
+       && ! survived; then
         RESUME=1
         CUR="$WAS_FROM"
         echo ">> прошлое обновление с $WAS_FROM на $WAS_TO оборвалось — довожу до конца, при неудаче верну $WAS_FROM"

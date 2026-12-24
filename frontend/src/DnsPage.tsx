@@ -6,6 +6,7 @@ import {
   getDnsRecords,
   getHsInfo,
   listNodes,
+  reusedIds,
   setDnsRecords,
   setHsDns,
   type DnsRecords,
@@ -278,7 +279,7 @@ export function DnsPage({ onUnauthorized }: Props) {
       setSaved(true)
     } catch (err) {
       handle(err)
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.status === 409 && !reusedIds(err)) {
         try {
           const fresh = await getDnsRecords()
           setRecs(fresh)

@@ -1146,6 +1146,11 @@ async def _set_routes(
             [*(agent_cfg.get("routes") or []), *derived.get(node_id, [])]
         ) - set(previous)
         routes = [r for r in routes if r not in waiting]
+        # Маршрут направления одобряется до анонса, а в окне видны только
+        # анонсированные: его не снимали, а не видели. Оставляем как есть.
+        unticked = (set(derived.get(node_id, [])) - requested) & set(previous)
+        unseen = unticked - set(node.get("availableRoutes") or [])
+        routes = sorted({*routes, *unseen})
         # Галочки модалки относятся к subnet-маршрутам. Exit-маршруты
         # агента управляются отдельно и сохраняются при правке галочек.
         if agent_cfg.get("exit"):
@@ -1161,7 +1166,7 @@ async def _set_routes(
         async with settings_store.tracked_update(session) as written:
             all_cfg = await settings_store.get_agent_all(session)
             cfg = all_cfg.get(node_id) or {}
-            from_directions = set(derived.get(node_id, [])) - requested
+            from_directions = unticked - unseen
             if from_directions:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,

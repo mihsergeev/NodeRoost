@@ -399,6 +399,22 @@ class TestUpdateRollback(unittest.TestCase):
         self.assertEqual(self.version(), "NODEROOST_VERSION=0.2.0")
         self.assertFalse((self.app / "data" / "pre-update" / "update.state").exists())
 
+    def test_killed_update_with_a_broken_frontend_is_rolled_back(self):
+        for bad in ("frontend", "flap"):
+            with self.subTest(bad=bad):
+                self.killed()
+                result, _ = self.update(TEST_BAD=bad, TEST_MIGRATE="rev2", TEST_HS_NEW="hs-new")
+                self.assertIn("оборвалось", result.stdout)
+                self.assert_rolled_back(result)
+
+    def test_repeat_after_a_kill_keeps_the_new_database_image(self):
+        # .env уже новый: прежний образ базы под ним поднял бы старый кластер
+        self.killed()
+        (self.state / "log").write_text("")
+        result, calls = self.update(TEST_BAD="crash", TEST_NOPULL="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertFalse([c for c in calls if c.startswith("tag app-db-rollback app-db ")], calls)
+
     def test_old_record_of_a_killed_update_is_ignored(self):
         self.killed()
         state = self.app / "data" / "pre-update" / "update.state"

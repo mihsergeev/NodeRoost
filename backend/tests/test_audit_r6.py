@@ -240,7 +240,7 @@ def test_installer_rerun_moves_domains_and_addresses(tmp_path):
     body = text[start:text.index("    sed -i \"s|^NODEROOST_DOMAIN=", start)]
     body = body[:body.index('if [ -z "$PUBLIC_IP" ]')] + body[body.index("# Адрес DERP в config"):]
     tail = text[text.index("    sed -i \"s|^NODEROOST_DOMAIN=", start):]
-    body += tail[:tail.index('.env\n') + 5] + "fi\necho RESTART=$HS_RESTART\n"
+    body += tail[:tail.index('.env\n') + 5] + "fi\n[ -e \"$HS_RESTART\" ] && echo RESTART=1 || echo RESTART=0\n"
     defs = "\n".join(re.findall(r"^(?:say|ok|warn|die|is_ipv4|is_ipv6)\(\).*?\}$", text, re.M | re.S))
     conf = tmp_path / "data/headscale/config/config.yaml"
     conf.parent.mkdir(parents=True)
@@ -253,12 +253,15 @@ def test_installer_rerun_moves_domains_and_addresses(tmp_path):
         "NODEROOST_PANEL_URL=https://panel.one.test\nNODEROOST_PANEL_IP=203.0.113.1\n"
         "NODEROOST_ALLOW_IPS=192.0.2.1\nNODEROOST_SECRET_KEY=keep\n", encoding="utf-8")
 
+    mark = tmp_path / "data/.headscale-restart"
+
     def rerun(panel, hs, ip=""):
         script = (f"set -euo pipefail\nDIR={tmp_path}\nPANEL_DOMAIN={panel}\nHS_DOMAIN={hs}\n"
                   f"PUBLIC_IP={ip}\nALLOW_IPS=192.0.2.1\nVERSION=0\n{defs}\n{body}")
         done = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True,
                               text=True, check=False, env=os.environ)
         assert done.returncode == 0, done.stderr
+        (tmp_path / "err").write_text(done.stderr, encoding="utf-8")
         values = dict(line.split("=", 1) for line in env.read_text(encoding="utf-8").splitlines()
                       if "=" in line)
         return done.stdout, values, conf.read_text(encoding="utf-8")
@@ -274,10 +277,27 @@ def test_installer_rerun_moves_domains_and_addresses(tmp_path):
     assert "server_url: https://hs.two.test\n" in text_
     assert re.search(r"(?m)^ +ipv4: 203\.0\.113\.2\b", text_)
 
+    # запуск оборвался до перезапуска headscale: следующий его не забывает
+    out, _, _ = rerun("panel.two.test", "hs.two.test", "203.0.113.2")
+    assert "RESTART=1" in out
+    mark.unlink()
     out, again, _ = rerun("panel.two.test", "hs.two.test", "203.0.113.2")
     assert "RESTART=0" in out and again == values
     # вернулись к первому имени: оно больше не «старое»
     _, back, _ = rerun("panel.one.test", "hs.one.test")
     assert back["NODEROOST_HS_DOMAIN_ALIASES"] == "hs.two.test"
+
+    # имена поменяли местами: Caddy не принимает один адрес в двух блоках
+    out, swapped, _ = rerun("hs.one.test", "panel.one.test")
+    assert swapped["NODEROOST_HS_DOMAIN_ALIASES"] == "hs.two.test"
+    assert "is the panel now" in out + (tmp_path / "err").read_text(encoding="utf-8")
+
+    # рядом с ipv4 руками дописан ipv6, адрес в кавычках: меняется только своя строка
+    conf.write_text(re.sub(r"(?m)^( +)ipv4:.*", r'\1ipv4: "203.0.113.2"\n\1ipv6: 2001:db8::1',
+                           conf.read_text(encoding="utf-8")), encoding="utf-8")
+    for ip, pair in (("203.0.113.9", ["203.0.113.9", "2001:db8::1"]),
+                     ("2001:db8::9", ["203.0.113.9", "2001:db8::9"])):
+        _, _, text_ = rerun("hs.one.test", "panel.one.test", ip)
+        assert re.findall(r"(?m)^ +ipv[46]: (\S+)", text_) == pair
 
 

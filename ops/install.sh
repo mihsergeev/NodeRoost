@@ -289,9 +289,17 @@ is_ipv4 "$PUBLIC_IP" || is_ipv6 "$PUBLIC_IP" || die "could not detect the public
 # бы в ipv4.
 DERP_KEY=ipv4
 is_ipv4 "$PUBLIC_IP" || DERP_KEY=ipv6
-DERP_SED="s|^\( *\)ipv[46]: *[0-9a-fA-F.:]*|\1$DERP_KEY: $PUBLIC_IP|"
 HS_CONF=data/headscale/config/config.yaml
-HS_RESTART=0
+# Меняем строку своего вида. Чужую переделываем, только если своей нет: из пары
+# ipv4 + ipv6 получались две одинаковые, и headscale не читал конфиг.
+derp_set() {
+    local from="$DERP_KEY"
+    grep -q "^ *$DERP_KEY:" "$1" || from='ipv[46]'
+    sed -i "s|^\( *\)$from: *[\"']\{0,1\}[0-9a-fA-F.:]*[\"']\{0,1\}|\1$DERP_KEY: $PUBLIC_IP|" "$1"
+}
+# Файл, а не переменная: если запуск оборвется после правки config.yaml, headscale
+# перезапустит следующий.
+HS_RESTART=data/.headscale-restart
 
 env_get() { sed -n "s/^$1=//p" .env | tail -1 | tr -d "\r\"'"; }
 env_set() {  # ключ, значение: заменить строку или дописать недостающую
@@ -301,12 +309,12 @@ env_set() {  # ключ, значение: заменить строку или 
         printf '\n%s=%s\n' "$1" "$2" >> .env
     fi
 }
-# Список старых имен: добавить $2, убрать нынешнее имя $3 (Caddy не принимает
-# один адрес дважды).
+# Список старых имен: добавить $2, убрать оба нынешних имени (Caddy не принимает
+# один адрес дважды, в том числе когда имена панели и control-сервера поменяли местами).
 env_aliases() {
     local a out=""
     for a in $(env_get "$1") $2; do
-        [ "$a" != "$3" ] || continue
+        [ "$a" != "$PANEL_DOMAIN" ] && [ "$a" != "$HS_DOMAIN" ] || continue
         case "$a" in *.example.com) continue ;; esac   # заглушка из .env.example
         case " $out " in *" $a "*) continue ;; esac
         out="${out:+$out }$a"
@@ -328,28 +336,33 @@ if [ -f .env ]; then
     if [ "$(env_get NODEROOST_PANEL_URL)" = "https://$OLD_DOMAIN" ]; then
         env_set NODEROOST_PANEL_URL "https://$PANEL_DOMAIN"
     fi
-    env_aliases NODEROOST_DOMAIN_ALIASES "" "$PANEL_DOMAIN"
+    env_aliases NODEROOST_DOMAIN_ALIASES ""
     # Имя из server_url, а не только из .env: прошлая версия скрипта меняла .env,
     # а конфиг headscale - нет.
     CONF_HS=""
     [ ! -f "$HS_CONF" ] || CONF_HS="$(sed -n "s|^server_url: *[\"']\{0,1\}https://\([A-Za-z0-9.-]*\)/\{0,1\}[\"']\{0,1\} *\$|\1|p" "$HS_CONF" | head -1)"
-    env_aliases NODEROOST_HS_DOMAIN_ALIASES "$OLD_HS $CONF_HS" "$HS_DOMAIN"
+    env_aliases NODEROOST_HS_DOMAIN_ALIASES "$OLD_HS $CONF_HS"
     if [ -f "$HS_CONF" ] && [ "$CONF_HS" != "$HS_DOMAIN" ]; then
         if [ -n "$CONF_HS" ]; then
+            : > "$HS_RESTART"
             sed -i "s|^server_url:.*|server_url: https://$HS_DOMAIN|" "$HS_CONF"
-            HS_RESTART=1
             ok "server_url = https://$HS_DOMAIN"
-            warn "nodes that joined through $CONF_HS keep using that name: leave its DNS record"
-            warn "pointing here until every node has moved (NODEROOST_HS_DOMAIN_ALIASES in .env)"
+            if [ "$CONF_HS" = "$PANEL_DOMAIN" ]; then
+                warn "$CONF_HS is the panel now: nodes that joined through it lose the control server,"
+                warn "connect them again from the panel"
+            else
+                warn "nodes that joined through $CONF_HS keep using that name: leave its DNS record"
+                warn "pointing here until every node has moved (NODEROOST_HS_DOMAIN_ALIASES in .env)"
+            fi
         else
             warn "server_url in $DIR/$HS_CONF is not a plain https:// name - set it to https://$HS_DOMAIN yourself"
         fi
     fi
     if [ -n "$PUBLIC_IP_GIVEN" ]; then
         env_set NODEROOST_PANEL_IP "$PUBLIC_IP"
-        if [ -f "$HS_CONF" ] && ! grep -q "^ *$DERP_KEY: *$PUBLIC_IP *\(#.*\)\{0,1\}\$" "$HS_CONF"; then
-            sed -i "$DERP_SED" "$HS_CONF"
-            HS_RESTART=1
+        if [ -f "$HS_CONF" ] && ! grep -q "^ *$DERP_KEY: *[\"']\{0,1\}$PUBLIC_IP[\"']\{0,1\} *\(#.*\)\{0,1\}\$" "$HS_CONF"; then
+            : > "$HS_RESTART"
+            derp_set "$HS_CONF"
             ok "DERP on $PUBLIC_IP"
         fi
     fi
@@ -405,9 +418,9 @@ unset EDGE_CHECK
 
 if [ ! -f "$HS_CONF" ]; then
     say "Preparing the headscale config"
-    sed -e "s|^server_url:.*|server_url: https://$HS_DOMAIN|" \
-        -e "$DERP_SED" \
-        deploy/headscale/config.example.yaml > "$HS_CONF"
+    sed "s|^server_url:.*|server_url: https://$HS_DOMAIN|" deploy/headscale/config.example.yaml > "$HS_CONF.new"
+    derp_set "$HS_CONF.new"
+    mv -f "$HS_CONF.new" "$HS_CONF"
     ok "server_url = https://$HS_DOMAIN, DERP on $PUBLIC_IP"
 fi
 
@@ -443,7 +456,10 @@ done
 [ "${#FIRST[@]}" -gt 0 ] || die "docker compose config lists no services"
 "${COMPOSE[@]}" up -d "${FIRST[@]}" </dev/null
 # up не замечает правку примонтированного config.yaml
-[ "$HS_RESTART" = 0 ] || "${COMPOSE[@]}" restart headscale </dev/null
+if [ -e "$HS_RESTART" ]; then
+    "${COMPOSE[@]}" restart headscale </dev/null
+    rm -f "$HS_RESTART"
+fi
 
 say "Waiting for headscale"
 for i in $(seq 1 60); do
