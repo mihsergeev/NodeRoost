@@ -119,8 +119,9 @@ services:
     networks:
       - internal
     healthcheck:
-      # /api/health отдаёт 503 при мёртвой БД → healthcheck перезапустит backend
-      # (падение headscale health НЕ роняет — это по замыслу)
+      # /api/health отдаёт 503 при мёртвой БД → контейнер помечается unhealthy.
+      # Docker его не перезапускает и не должен: вернется база - панель продолжит
+      # сама (падение headscale health НЕ роняет — это по замыслу)
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)\""]
       interval: 30s
       timeout: 5s

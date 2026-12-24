@@ -11,6 +11,9 @@
 # САМ СЕБЯ со стандартного ввода. Любая команда внутри, которая тоже читает stdin
 # (docker compose, apt-get, git), сожрёт остаток скрипта — и он оборвётся на
 # середине без единого сообщения. Поэтому таким командам явно даём </dev/null.
+# Все дальше - один блок: bash разбирает его целиком и только потом выполняет,
+# поэтому оборванное скачивание не выполнится наполовину.
+{
 set -euo pipefail
 
 REPO_URL="https://github.com/mihsergeev/NodeRoost.git"
@@ -257,6 +260,7 @@ mkdir -p data/postgres data/headscale/config data/headscale/lib data/headscale/r
          data/caddy/data data/caddy/config data/tailscale-pkgs data/backups
 chmod 700 data/backups
 
+PUBLIC_IP_GIVEN="$PUBLIC_IP"
 if [ -z "$PUBLIC_IP" ]; then
     PUBLIC_IP="$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)"
     # Ответ внешнего сервиса идет в sed и .env: принимаем только адрес IPv4
@@ -272,12 +276,74 @@ fi
 [ -n "$PUBLIC_IP" ] || die "could not detect the public IP, pass --public-ip"
 is_ipv4 "$PUBLIC_IP" || is_ipv6 "$PUBLIC_IP" || die "could not detect the public IP, pass --public-ip"
 
+# Адрес DERP в config.yaml headscale: поле по виду адреса, иначе IPv6 оказался
+# бы в ipv4.
+DERP_KEY=ipv4
+is_ipv4 "$PUBLIC_IP" || DERP_KEY=ipv6
+DERP_SED="s|^\( *\)ipv[46]: *[0-9a-fA-F.:]*|\1$DERP_KEY: $PUBLIC_IP|"
+HS_CONF=data/headscale/config/config.yaml
+HS_RESTART=0
+
+env_get() { sed -n "s/^$1=//p" .env | tail -1 | tr -d "\r\"'"; }
+env_set() {  # ключ, значение: заменить строку или дописать недостающую
+    if grep -q "^$1=" .env; then
+        sed -i "s|^$1=.*|$1=$2|" .env
+    else
+        printf '\n%s=%s\n' "$1" "$2" >> .env
+    fi
+}
+# Список старых имен: добавить $2, убрать нынешнее имя $3 (Caddy не принимает
+# один адрес дважды).
+env_aliases() {
+    local a out=""
+    for a in $(env_get "$1") $2; do
+        [ "$a" != "$3" ] || continue
+        case "$a" in *.example.com) continue ;; esac   # заглушка из .env.example
+        case " $out " in *" $a "*) continue ;; esac
+        out="${out:+$out }$a"
+    done
+    env_set "$1" "$out"
+}
+
 if [ -f .env ]; then
     ok ".env already exists — secrets left untouched"
     # Права чиним и существующему файлу: установки, сделанные раньше, держали
     # секрет подписи токенов и пароли базы в файле, читаемом всей машиной.
     chmod 600 .env
     # Домены и список адресов обновляем: ради них скрипт и запускают повторно.
+    # Вместе с ними - все, что из них выведено: ссылка на панель в алертах и
+    # server_url headscale. Раньше они оставались прежними, а старое имя
+    # control-сервера переставало отвечать, и подключенные ноды теряли его.
+    OLD_DOMAIN="$(env_get NODEROOST_DOMAIN)"
+    OLD_HS="$(env_get NODEROOST_HS_DOMAIN)"
+    if [ "$(env_get NODEROOST_PANEL_URL)" = "https://$OLD_DOMAIN" ]; then
+        env_set NODEROOST_PANEL_URL "https://$PANEL_DOMAIN"
+    fi
+    env_aliases NODEROOST_DOMAIN_ALIASES "" "$PANEL_DOMAIN"
+    # Имя из server_url, а не только из .env: прошлая версия скрипта меняла .env,
+    # а конфиг headscale - нет.
+    CONF_HS=""
+    [ ! -f "$HS_CONF" ] || CONF_HS="$(sed -n "s|^server_url: *[\"']\{0,1\}https://\([A-Za-z0-9.-]*\)/\{0,1\}[\"']\{0,1\} *\$|\1|p" "$HS_CONF" | head -1)"
+    env_aliases NODEROOST_HS_DOMAIN_ALIASES "$OLD_HS $CONF_HS" "$HS_DOMAIN"
+    if [ -f "$HS_CONF" ] && [ "$CONF_HS" != "$HS_DOMAIN" ]; then
+        if [ -n "$CONF_HS" ]; then
+            sed -i "s|^server_url:.*|server_url: https://$HS_DOMAIN|" "$HS_CONF"
+            HS_RESTART=1
+            ok "server_url = https://$HS_DOMAIN"
+            warn "nodes that joined through $CONF_HS keep using that name: leave its DNS record"
+            warn "pointing here until every node has moved (NODEROOST_HS_DOMAIN_ALIASES in .env)"
+        else
+            warn "server_url in $DIR/$HS_CONF is not a plain https:// name - set it to https://$HS_DOMAIN yourself"
+        fi
+    fi
+    if [ -n "$PUBLIC_IP_GIVEN" ]; then
+        env_set NODEROOST_PANEL_IP "$PUBLIC_IP"
+        if [ -f "$HS_CONF" ] && ! grep -q "^ *$DERP_KEY: *$PUBLIC_IP *\(#.*\)\{0,1\}\$" "$HS_CONF"; then
+            sed -i "$DERP_SED" "$HS_CONF"
+            HS_RESTART=1
+            ok "DERP on $PUBLIC_IP"
+        fi
+    fi
     sed -i "s|^NODEROOST_DOMAIN=.*|NODEROOST_DOMAIN=$PANEL_DOMAIN|;
             s|^NODEROOST_HS_DOMAIN=.*|NODEROOST_HS_DOMAIN=$HS_DOMAIN|;
             s|^NODEROOST_ALLOW_IPS=.*|NODEROOST_ALLOW_IPS=$ALLOW_IPS|;
@@ -328,11 +394,11 @@ if [ -n "$EDGE_CHECK" ] && ! [[ "$EDGE_CHECK" =~ ^[A-Za-z0-9]{32,}$ ]]; then
 fi
 unset EDGE_CHECK
 
-if [ ! -f data/headscale/config/config.yaml ]; then
+if [ ! -f "$HS_CONF" ]; then
     say "Preparing the headscale config"
     sed -e "s|^server_url:.*|server_url: https://$HS_DOMAIN|" \
-        -e "s|^\( *ipv4: *\)[0-9.]*|\1$PUBLIC_IP|" \
-        deploy/headscale/config.example.yaml > data/headscale/config/config.yaml
+        -e "$DERP_SED" \
+        deploy/headscale/config.example.yaml > "$HS_CONF"
     ok "server_url = https://$HS_DOMAIN, DERP on $PUBLIC_IP"
 fi
 
@@ -367,6 +433,8 @@ for s in $SERVICES; do
 done
 [ "${#FIRST[@]}" -gt 0 ] || die "docker compose config lists no services"
 "${COMPOSE[@]}" up -d "${FIRST[@]}" </dev/null
+# up не замечает правку примонтированного config.yaml
+[ "$HS_RESTART" = 0 ] || "${COMPOSE[@]}" restart headscale </dev/null
 
 say "Waiting for headscale"
 for i in $(seq 1 60); do
@@ -524,3 +592,4 @@ cat <<EOF
   Next: "Add server" in the panel hands you the command to join a node.
 
 EOF
+}
