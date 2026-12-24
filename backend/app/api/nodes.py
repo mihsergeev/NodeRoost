@@ -125,7 +125,7 @@ def _map_node(
     )
 
 
-_ROLE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_ROLE_RE = re.compile(r"^[a-z][a-z0-9._-]*$")
 
 
 def _normalize_tags(tags: list[str]) -> list[str]:
@@ -150,7 +150,8 @@ def _normalize_tags(tags: list[str]) -> list[str]:
         if not _ROLE_RE.match(name):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
-                f"Недопустимое имя роли «{name}»: латиница, цифры, дефис, точка, _",
+                f"Недопустимое имя роли «{name}»: латиница, цифры, дефис, точка, _, "
+                "первой идет буква",
             )
         if t not in out:
             out.append(t)

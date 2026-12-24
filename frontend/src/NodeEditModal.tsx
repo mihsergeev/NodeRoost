@@ -30,7 +30,7 @@ type MetaPatch = Partial<Pick<Node,
 const bare = (t: string) => t.replace(/^tag:/, '')
 // Те же правила, что у бэкенда (_ROLE_RE в api/nodes.py): регистр он приводит
 // к нижнему, точку и подчеркивание принимает.
-const ROLE_RE = /^[a-z0-9][a-z0-9._-]*$/
+const ROLE_RE = /^[a-z][a-z0-9._-]*$/
 
 export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }: Props) {
   const { t } = useI18n()
@@ -147,7 +147,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
     const r = bare(newRole.trim()).toLowerCase()
     if (!r) return
     if (!ROLE_RE.test(r)) {
-      setRoleErr(t('Имя роли: латиница, цифры, точка, дефис и _, начинается с буквы или цифры'))
+      setRoleErr(t('Имя роли: латиница, цифры, точка, дефис и _, начинается с буквы'))
       return
     }
     setRoleErr(null)

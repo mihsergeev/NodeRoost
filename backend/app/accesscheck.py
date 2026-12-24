@@ -171,7 +171,9 @@ async def check(
             problem("mesh_ip_unknown")
             return result("blocked", matched)
         active, pending = _route_for(inp.nodes, addr)
-        if any(n is src for n in [*active, *pending]):
+        # Предложенный, но не одобренный маршрут не в счет, если сеть раздает
+        # другая нода: туда источник ходит через нее, и решают правила.
+        if any(n is src for n in (active or pending)):
             note("own_network", _name(src))
             return result("direct", matched)
         if addr.is_global:

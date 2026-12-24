@@ -214,6 +214,14 @@ class RuleResolver:
             and d not in self.device_tags
             and not covers_mesh(d, self.devices)
         ]
+        # «Любой» как источник - адреса сети, а не «*»: звездочка включает и чужие
+        # подсети, и headscale отдавал их маршруты каждой цели такого правила.
+        # Сервер из той же локальной сети уводил ее трафик в туннель и терял
+        # соседей.
+        if "*" in srcs:
+            srcs = [str(MESH_RANGE), str(MESH_RANGE_V6)]
+        # Источником «интернет» не бывает: headscale отверг бы политику целиком.
+        srcs = [s for s in srcs if s != "autogroup:internet"]
         if "*" in dsts:
             dsts = [d for d in dsts if d != "*"] + list(self.server_ips)
         # Нода сама себе доступ не выдаёт: ACL не фильтрует трафик ноды к

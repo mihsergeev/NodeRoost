@@ -113,8 +113,8 @@ export const SERVER_EN: [string, string][] = [
     'The service tags of the exit gateway are set only by the "Internet exit gateway" checkbox - they cannot be set by hand.',
   ],
   [
-    'Недопустимое имя роли «{a}»: латиница, цифры, дефис, точка, _',
-    'Invalid role name "{a}": Latin letters, digits, hyphen, dot, _',
+    'Недопустимое имя роли «{a}»: латиница, цифры, дефис, точка, _, первой идет буква',
+    'Invalid role name "{a}": Latin letters, digits, hyphen, dot, _, starting with a letter',
   ],
   [
     'Нода - цель правил доступа, а к устройствам доступ не открывают: эти правила перестали бы работать. Сначала уберите их в «Доступах» или задайте ноде тип «Сервер».',
@@ -278,6 +278,9 @@ export const SERVER_EN: [string, string][] = [
   ['Headscale не подтвердил одобрения маршрутов', 'Headscale did not confirm the route approvals'],
   // schemas.py
   ['срок доступа - дата и время с часовым поясом (ISO 8601)', 'the access term is a date and time with a time zone (ISO 8601)'],
+  ['«Интернет» может быть только целью правила', '"Internet" can only be the target of a rule'],
+  ['Имя роли начинается с латинской буквы', 'A role name starts with a Latin letter'],
+  ['Недопустимые символы', 'Invalid characters'],
   ['заметка к правилу длиннее 200 символов', 'the rule note is longer than 200 characters'],
   ['укажите цель: ноду или IP-адрес', 'specify the target: a node or an IP address'],
   ['цель проверки - один IP-адрес, без маски и порта', 'the target is one IP address, without a mask or a port'],

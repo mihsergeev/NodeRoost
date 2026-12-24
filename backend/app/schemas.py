@@ -73,6 +73,15 @@ class LoginRequest(RequestModel):
     # кодом, то есть запомнить машину можно лишь пройдя 2FA целиком
     remember: bool = False
 
+    @field_validator("username", "password", "otp")
+    @classmethod
+    def _storable(cls, v: str | None) -> str | None:
+        """Половина суррогатной пары и NUL не доходят ни до хеша, ни до базы:
+        вход без учетки отвечал 500 с трассировкой в журнале."""
+        if v and ("\x00" in v or any("\ud800" <= ch <= "\udfff" for ch in v)):
+            raise ValueError("Недопустимые символы")
+        return v
+
 
 class TwoFAStatusOut(BaseModel):
     enabled: bool
@@ -249,7 +258,7 @@ def normalize_node_name(v: str) -> str:
     return name
 
 
-_PORTS_RE = re.compile(r"^(\*|\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*)$")
+_PORTS_RE = re.compile(r"^(\*|\d{1,5}(-\d{1,5})?(,\d{1,5}(-\d{1,5})?)*)$", re.ASCII)
 
 
 def validate_ports(v: str) -> str:
@@ -676,6 +685,21 @@ class AccessCheckOut(BaseModel):
 class AclRulesIn(StepUpFields):
     rules: list[AclRule] = Field(default_factory=list, max_length=500)
     revision: str | None = None
+
+    @field_validator("rules")
+    @classmethod
+    def _accepted_by_headscale(cls, v: list[AclRule]) -> list[AclRule]:
+        """Правило, которое сейчас никого не касается, headscale не видит, и
+        негодное значение сохранялось. Позже оно останавливало всю политику,
+        вместе со снятием истекших доступов. Проверяем здесь, а не в AclRule:
+        через него идет и показ уже сохраненных правил."""
+        for r in v:
+            if r.src.kind == "internet":
+                raise ValueError("«Интернет» может быть только целью правила")
+            for sel in (r.src, r.dst):
+                if sel.kind == "tag" and not sel.value.removeprefix("tag:")[:1].isalpha():
+                    raise ValueError("Имя роли начинается с латинской буквы")
+        return v
 
 
 class AgentIn(StepUpFields):

@@ -358,3 +358,52 @@ def test_missing_offsite_repository_is_not_replaced_with_an_empty_one(tmp_path):
     # другой репозиторий - новый
     done, calls = run(repo="other")
     assert done.returncode == 0 and "init" in calls
+
+
+# --- политика и API ---
+
+
+def test_anyone_as_a_source_is_the_network_and_not_every_subnet():
+    """«*» в источнике включает чужие подсети: цели правила получали к ним маршрут
+    и теряли свою локальную сеть."""
+    import json
+
+    from app import aclgen
+
+    nodes = [{"id": "1", "ipAddresses": ["100.64.0.1", "fd7a:115c:a1e0::1"]}]
+    rule = {"src": {"kind": "any"}, "dst": {"kind": "servers"}, "ports": "22"}
+    text = aclgen.generate_policy([rule], nodes, server_ips=nodes[0]["ipAddresses"])
+    acl = json.loads(text)["acls"]
+    assert [a["src"] for a in acl] == [["100.64.0.0/10", "fd7a:115c:a1e0::/48"]]
+    src, _ = aclgen.RuleResolver(nodes, ["100.64.0.1"], []).resolve(rule)
+    for ip in ("100.127.0.9", "fd7a:115c:a1e0::9"):
+        assert any(aclgen.selector_matches(s, ip, []) for s in src)
+    # сохраненное раньше негодное правило политику не останавливает
+    rule["src"] = {"kind": "internet"}
+    assert "autogroup:internet" not in aclgen.generate_policy([rule], nodes, server_ips=["100.64.0.1"])
+
+
+@pytest.mark.parametrize("src, ports", [
+    ({"kind": "internet"}, "22"), ({"kind": "tag", "value": "1c"}, "22"), ({"kind": "any"}, "２２"),
+])
+def test_rule_headscale_would_refuse_later_is_refused_now(src, ports):
+    from pydantic import ValidationError
+
+    from app.schemas import AclRulesIn
+
+    rule = {"src": src, "dst": {"kind": "servers"}, "ports": ports}
+    with pytest.raises(ValidationError):
+        AclRulesIn(rules=[rule])
+    AclRulesIn(rules=[{**rule, "src": {"kind": "tag", "value": "c1"}, "ports": "22"}])
+
+
+@pytest.mark.parametrize("body", [
+    '{"username": Infinity, "password": "x"}',
+    '{"username": "\\ud800", "password": "x"}',
+    '{"username": "a", "password": "\\ud800"}',
+    '{"username": "a\\u0000", "password": "x"}',
+    '{"username": "a", "password": "x", "\\ud800": 1}',
+])
+async def test_broken_login_body_is_a_client_error(client, body):
+    r = await client.post("/api/auth/login", content=body, headers={"Content-Type": "application/json"})
+    assert r.status_code == 422 and "input" not in r.json()["detail"][0]

@@ -228,8 +228,8 @@ const EN: Record<string, string> = {
   'новая роль, напр. web': 'new role, e.g. web',
   '+ роль': '+ role',
   'Новая роль': 'New role',
-  'Имя роли: латиница, цифры, точка, дефис и _, начинается с буквы или цифры':
-    'Role name: Latin letters, digits, dot, hyphen and _, starting with a letter or digit',
+  'Имя роли: латиница, цифры, точка, дефис и _, начинается с буквы':
+    'Role name: Latin letters, digits, dot, hyphen and _, starting with a letter',
   'Роль = группа серверов. Доступ выдаётся на роль сразу для всех её серверов.':
     'A role is a group of servers. Grant access to a role for all its servers at once.',
 

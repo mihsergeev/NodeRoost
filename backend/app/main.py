@@ -1,10 +1,12 @@
 import asyncio
+import json
 import logging
 import secrets
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import FastAPI, status
+from fastapi import FastAPI, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api import (
@@ -77,6 +79,16 @@ def _enforce_secrets(settings) -> None:
         )
 
 
+async def _bad_request_body(_: Request, exc: RequestValidationError) -> Response:
+    """422 без присланного значения. Обычный ответ кладет его внутрь, и на
+    Infinity, половине суррогатной пары и глубокой вложенности падал с 500."""
+    detail = [{k: e[k] for k in ("type", "loc", "msg") if k in e} for e in exc.errors()]
+    return Response(
+        json.dumps({"detail": detail}), status.HTTP_422_UNPROCESSABLE_CONTENT,
+        media_type="application/json",
+    )
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     engine, session_factory = create_engine_and_factory(settings.db_url)
@@ -111,6 +123,7 @@ def create_app() -> FastAPI:
         openapi_url=openapi_url,
         lifespan=lifespan,
     )
+    app.add_exception_handler(RequestValidationError, _bad_request_body)
     app.state.engine = engine
     app.state.session_factory = session_factory
 
