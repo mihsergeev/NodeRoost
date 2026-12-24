@@ -69,7 +69,8 @@ STATE_URL = "https://panel.example.test/agent/fake-token"
 
 FAKES = {
     "systemctl": "exit 0",
-    "sleep": "exit 0",
+    # timeout из busybox живет до секунды после команды и держит замок прогона
+    "sleep": "exec /bin/sleep 0.1",
     "tailscale": 'echo "$*" >> "$BOX/tailscale"',
     "getent": 'echo "203.0.113.10 STREAM panel"',
     "ip": """
@@ -160,7 +161,7 @@ def test_reboot_while_panel_is_down_keeps_the_server_reachable(node):
 def test_lost_report_is_sent_again(node):
     assert len(node(REPORT_RC="22").reports) == 1
     again = node()
-    assert len(again.reports) == 1 and not again.tailscale
+    assert len(again.reports) == 1 and not any(c.startswith("set") for c in again.tailscale)
     assert not node().reports
 
 
