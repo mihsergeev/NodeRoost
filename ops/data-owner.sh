@@ -122,6 +122,11 @@ own_dir data/headscale/config 1775
 own_dir data/backups 1770
 own_dir data/tailscale-pkgs 1775
 keep_dir data/postgres
+# postgres в контейнере работает не от root и должен пройти в каталог. С umask
+# 027/077 установщик до 0.39 создавал его закрытым, и база не поднималась.
+if [ ! -L data/postgres ] && [ "$(stat -c %u data/postgres)" = 0 ]; then
+    chmod go+x data/postgres
+fi
 keep_dir data/caddy
 for d in data config; do make_dir "data/caddy/$d"; done
 keep_dir data/caddy/data

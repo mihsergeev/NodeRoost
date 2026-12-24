@@ -457,4 +457,5 @@ if [ -n "$HSD" ] && [ -n "$SRV" ] && [ "${SRV#*//}" != "$HSD" ]; then
     echo "   переподключите ноды на новое (в панели: «Переподключить»)."
 fi
 
+echo "   Вход - с паролем и 2FA той панели, с которой снят архив."
 echo ">> ГОТОВО. Проверь: docker compose ps ; вход в панель ; docker compose exec headscale headscale nodes list"

@@ -5,8 +5,9 @@ from datetime import datetime, timedelta, timezone
 
 from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
+from sqlalchemy import select
 
-from app import aclgen, audit, ca, enroll, exitvia, geoip, hostinfo, noderefs, routing, settings_store
+from app import aclgen, audit, ca, dnsrecords, enroll, exitvia, geoip, hostinfo, noderefs, routing, settings_store
 from app.clientip import client_ip
 from app.config import get_settings
 from app.api.agent import cuts_sessions
@@ -584,7 +585,7 @@ async def _set_meta(
 # бы пропустило. Так же и отметки о нодах (restore_marks): их обновляет коллектор.
 _NODE_REF_KEYS = (
     settings_store.ACL_RULES_KEY, settings_store.ROUTING_KEY, settings_store.DNS_RECORDS_KEY,
-    settings_store.PENDING_META_KEY,
+    settings_store.PENDING_META_KEY, dnsrecords.KEPT_ROUTES_KEY,
 )
 
 
@@ -619,6 +620,7 @@ async def _drop_node_refs(session, client, settings, drop, ids: list[str]) -> li
                 except Exception:
                     log.exception("Не удалось вернуть снятые настройки нод")
             raise
+        await _release_dns_routes(session)
     return done
 
 
@@ -1230,11 +1232,23 @@ async def _note_empty_network(session, client) -> None:
     """Ушла последняя нода: пустой список теперь законный, и коллектор не должен
     принять его за потерю базы headscale (_had_nodes)."""
     try:
-        if not await client.get_nodes():
-            session.add(NodeMetricSample(total=0, online=0))
-            await session.commit()
+        empty = not await client.get_nodes()
     except HeadscaleError:
-        pass  # нода уже удалена, а коллектор спросит список сам
+        # Нода уже удалена, а списка нет: судим по последнему снимку. Без этого
+        # пустая сеть навсегда оставалась «потерянной базой headscale».
+        last = await session.scalar(
+            select(NodeMetricSample.total).order_by(NodeMetricSample.ts.desc()).limit(1)
+        )
+        empty = last == 1
+    if empty:
+        session.add(NodeMetricSample(total=0, online=0))
+        await session.commit()
+
+
+async def _release_dns_routes(session) -> None:
+    from app.api.settings import release_dns_routes  # settings тянет нас
+
+    await release_dns_routes(session)
 
 
 async def _delete_if_present(client, node_id: str) -> None:
@@ -1266,3 +1280,5 @@ async def delete_node(
         await _note_empty_network(session, client)
         # Набор серверов мог измениться после удаления.
         await apply_policy(session, client, settings)
+        # Последним: правка config.yaml перезапускает headscale.
+        await _release_dns_routes(session)

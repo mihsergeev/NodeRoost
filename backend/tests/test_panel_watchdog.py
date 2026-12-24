@@ -57,6 +57,14 @@ class TestPanelWatchdog(unittest.TestCase):
             timeout=5,
         )
 
+    def test_pulse_from_the_future_is_a_problem(self):
+        """Часы ушли назад: пульс мертвой панели выглядел свежим."""
+        for _ in range(2):
+            self.tick(1, age=-3600, send_result=0)
+        self.assertEqual(len(self.messages()), 1)
+        self.assertIn("проверьте часы", self.messages()[0])
+        self.assertEqual((self.state.parent / "watchdog.state.lock").stat().st_mode & 0o777, 0o600)
+
     def messages(self):
         return self.deliveries.read_text(encoding="utf-8").splitlines() if self.deliveries.exists() else []
 

@@ -339,6 +339,17 @@ def kept_private_routes(
     return sorted(out)
 
 
+def kept_previous(zones: list[str], upstreams: list[str] | None) -> dict[str, list[str]]:
+    """Маршруты зон без записей в том виде, в каком их записала панель."""
+    from app import ca
+
+    public = set(ca.public_tlds())
+    return routes_for_split(
+        [{"name": zone if ca.tld_of(zone) in public else f"x.{zone}"} for zone in zones],
+        "", upstreams, include_wide=True,
+    )
+
+
 async def get_kept_routes(session: AsyncSession) -> list[str]:
     """Зоны, оставленные панелью без записей (см. kept_private_routes)."""
     raw = await settings_store.get_raw(session, KEPT_ROUTES_KEY)

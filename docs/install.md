@@ -307,7 +307,7 @@ not survive losing the server. `ops/backup-offsite.sh` ships them into restic:
 sudo install -d -m700 /lib65/noderoost
 sudo tee /lib65/noderoost/offsite.env >/dev/null <<'EOF'
 export RESTIC_REPOSITORY="rest:https://user:pass@backup.example.com/noderoost/"
-export RESTIC_PASSWORD="repository encryption password"
+export RESTIC_PASSWORD='repository encryption password'
 EOF
 sudo chmod 600 /lib65/noderoost/offsite.env
 sudo apt install -y restic
@@ -319,6 +319,22 @@ the script into `/lib65/noderoost` and add a cron entry for 03:30. A failed uplo
 sends a message to the same channel as the panel's alerts, and a second one when it
 starts working again. Without that the failure would go unnoticed: archives keep
 piling up on the server, the panel shows a fresh backup, and everything looks fine.
+
+Keep the encryption password **somewhere other than this server** as well: the
+archives cannot be opened without it, and on the server it exists only in
+`offsite.env`. Use single quotes — inside double quotes the shell would expand `$`
+in the password.
+
+If the server is lost, install the panel on a new one (`ops/install.sh`), put
+`offsite.env` back and fetch the archive:
+
+```bash
+sudo sh -c '. /lib65/noderoost/offsite.env; restic restore latest --target /root/nr'
+sudo find /root/nr -name '*.tar.gz' | sort | tail -3
+cd /opt/noderoost && sudo ops/restore.sh /root/nr/PATH/TO/ARCHIVE.tar.gz
+```
+
+Sign in afterwards with the password and 2FA of the old panel.
 
 Prefer an append-only repository (rest-server): then taking over the panel's server
 does not let anyone erase the older copies. Retention in that mode is configured on
@@ -534,7 +550,17 @@ from anywhere. A 404 means you are hitting the panel's domain, not the control
 server's.
 
 **headscale is in a restart loop.** `sudo docker compose logs headscale --tail 5`
-gives the reason, usually a hand-edited `config.yaml`. A `.bak` sits next to it.
+gives the reason, usually a hand-edited `config.yaml`. A `.bak` sits next to it:
+
+```bash
+cd /opt/noderoost
+sudo cp data/headscale/config/config.yaml.bak data/headscale/config/config.yaml
+sudo docker compose restart headscale
+```
+
+`nano` and `vi` cannot save this file in place, not even as root ("Permission
+denied"): the directory is shared with the panel, and the kernel protects files of
+other users in it. Edit a copy and put it back with `sudo cp`.
 
 **A node is listed but its routes are not applied.** Check the agent on the
 node's card — it should say "applied". If it says "not installed", install it

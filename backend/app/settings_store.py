@@ -595,6 +595,16 @@ async def forget_node_refs(session: AsyncSession, node_id: str) -> None:
         # имя, ведущее на адрес удалённой ноды, — хуже отсутствующего: адреса в
         # меше переиспользуются, и однажды оно приведёт на чужую машину
         await set_dns_records(session, left)
+        # Маршрут зоны в config.yaml остается: запоминаем его как свой, иначе из
+        # записей его уже не вывести, и он не снимался никогда.
+        from app import dnsrecords
+
+        gone = [r for r in records if r not in left]
+        zones = set(dnsrecords.routes_for_split(gone, include_wide=True)) - set(
+            dnsrecords.routes_for_split(left, include_wide=True))
+        if zones:
+            kept_zones = await dnsrecords.get_kept_routes(session)
+            await dnsrecords.set_kept_routes(session, sorted(zones.union(kept_zones)))
 
     raw = await _get_raw(session, PENDING_META_KEY)
     pending = json.loads(raw) if raw else {}

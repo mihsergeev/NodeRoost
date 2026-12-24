@@ -27,6 +27,8 @@ def create_engine_and_factory(
         # Запрос держит соединение, и пока ждет замок политики или headscale.
         # Пятнадцати по умолчанию не хватало; у Postgres их 100.
         options = {"pool_size": 10, "max_overflow": 30}
+        # По умолчанию 60 с: пока база недоступна, каждый запрос панели висел минуту.
+        options["connect_args"] = {"timeout": 10}
     engine = create_async_engine(db_url, **options)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     return engine, factory

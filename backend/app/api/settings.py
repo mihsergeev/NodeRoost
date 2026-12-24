@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 
 import httpx
 import yaml
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app import audit, ca, certs, dnsreach, dnsrecords, noderefs, policy_apply, settings_store, tsmirror
@@ -23,6 +25,7 @@ from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.hs_client import get_client
 from app.hs_util import hs_call, norm_ts, require_hs
+from app.models import Certificate
 from app.schemas import (
     ApiKeyCreatedOut,
     ApiKeyCreateIn,
@@ -397,8 +400,7 @@ async def _update_dns(
         previous = dnsrecords.routes_for_split(
             records, old_base, old_upstreams, include_wide=True
         )
-        for zone in kept:
-            previous.setdefault(zone, [])
+        previous = {**dnsrecords.kept_previous(kept, old_upstreams), **previous}
         routes = dnsrecords.merge_split_routes(
             have_routes,
             previous,
@@ -615,12 +617,13 @@ async def update_ca(
         await confirm_step_up(session, request, user, body.password, body.otp)
     await ca.set_auto_install(session, body.auto)
     if body.reissue:
-        await ca.rotate(session, body.years)
         # Всё, подписанное старым корнем, стало бесполезным — забываем, чтобы
         # ноды прислали CSR следующим же опросом и получили бумаги от нового.
-        for row in await certs.all_certs(session):
-            await session.delete(row)
-        await session.commit()
+        # Одним commit с корнем: сбой между ними оставлял сертификаты прежнего
+        # корня «действующими» до их срока.
+        async with settings_store.atomic_update(session):
+            await ca.rotate(session, body.years)
+            await session.execute(delete(Certificate))
         await audit.record(session, user.username, "ca_rotate", f"на {body.years} лет")
     else:
         await audit.record(
@@ -659,6 +662,34 @@ async def update_dns_records(
         session, request, user, body,
         lambda confirmed: _update_dns_records(body, user, session, confirmed),
     )
+
+
+async def release_dns_routes(session: AsyncSession) -> None:
+    """Снять маршруты публичных имен, которые ушли вместе с нодой.
+
+    Без записи такое имя не разрешалось у нод вовсе: запрос шел в меш, где о нем
+    уже не знают. Зоны внутри сети ждут ближайшей правки конфига, как и при
+    удалении имени в разделе DNS."""
+    settings = get_settings()
+    async with _dns_write_lock:
+        kept = await dnsrecords.get_kept_routes(session)
+        public = set(ca.public_tlds())
+        if not any(ca.tld_of(zone) in public for zone in kept):
+            return
+        try:
+            base, upstreams, have = _dns_routes_in(_read_hs_config(settings.headscale_config_path))
+            want = dnsrecords.merge_split_routes(
+                have,
+                dnsrecords.kept_previous(kept, upstreams),
+                dnsrecords.routes_for_split(
+                    await settings_store.get_dns_records(session), base, upstreams),
+            )
+            if want != have:
+                _write_split_routes(settings.headscale_config_path, want)
+        except Exception:  # noqa: BLE001 - нода уже удалена, зоны остаются в списке
+            log.exception("маршруты имен удаленной ноды не сняты")
+            return
+        await dnsrecords.set_kept_routes(session, [])
 
 
 def _names_widen(new: list[dict], old: list[dict]) -> bool:
@@ -765,8 +796,10 @@ async def _update_dns_records(
         # и так, или при сохранении настроек DNS.
         base, upstreams, have_routes = _dns_routes_in(cfg)
         prev_routes = dnsrecords.routes_for_split(previous, base, upstreams, include_wide=True)
-        for zone in await dnsrecords.get_kept_routes(session):
-            prev_routes.setdefault(zone, [])
+        prev_routes = {
+            **dnsrecords.kept_previous(await dnsrecords.get_kept_routes(session), upstreams),
+            **prev_routes,
+        }
         desired = dnsrecords.routes_for_split(stored, base, upstreams)
         want_routes = dnsrecords.merge_split_routes(
             have_routes, prev_routes, desired, keep_unused_private=True

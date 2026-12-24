@@ -6,7 +6,9 @@
 #
 # Реквизиты держим ВНЕ репо, в /lib65/noderoost/offsite.env (chmod 600):
 #   export RESTIC_REPOSITORY="rest:https://USER:PASS@backup.example.com/noderoost/"
-#   export RESTIC_PASSWORD="<пароль шифрования репозитория>"
+#   export RESTIC_PASSWORD='<пароль шифрования репозитория>'
+# Кавычки у пароля одинарные: в двойных оболочка раскрыла бы $ и `, и репозиторий
+# оказался бы зашифрован другим паролем.
 # (rest-server append-only: init и backup можно, forget/prune — нельзя; ретеншн
 #  настраивается на стороне rest-server.)
 #
@@ -91,19 +93,33 @@ command -v restic >/dev/null 2>&1 || fail "не найден restic - поста
 LOG=$(mktemp 2>/dev/null) || fail "не удалось создать временный файл (mktemp) - проверьте /tmp" "не удалось создать временный файл"
 trap 'rm -f "$LOG"' EXIT INT TERM
 
-# init, если репозитория ещё нет (append-only rest-server допускает init)
-if ! restic snapshots >/dev/null 2>&1; then
+# init, если репозитория ещё нет (append-only rest-server допускает init). Но
+# только пока выгрузок сюда не было: на хранилище не примонтировался том - и
+# вместо всей истории молча появлялся новый пустой репозиторий.
+KNOWN="$STATE.repo"
+REPO=$(printf '%s' "$RESTIC_REPOSITORY" | sed 's|//[^/@]*@|//|')
+if ! restic snapshots --no-lock >"$LOG" 2>&1; then
+    WHY=$(tail -n 3 "$LOG" | tr '\n' ' ')
+    if [ "$(cat "$KNOWN" 2>/dev/null)" = "$REPO" ]; then
+        fail "репозиторий не открывается, хотя выгрузки в него уже были: $WHY
+Новый пустой вместо него не создаю. Если он нужен, удалите $KNOWN" "offsite-репозиторий не открывается"
+    fi
     restic init >"$LOG" 2>&1 ||
-        fail "не удалось создать репозиторий: $(tail -n 3 "$LOG" | tr '\n' ' ')" "не удалось создать offsite-репозиторий"
+        fail "репозиторий не открывается ($WHY) и не создается: $(tail -n 3 "$LOG" | tr '\n' ' ')" "offsite-репозиторий не открывается"
 fi
+# Чистка на стороне хранилища держит замок: ждем ее, а не бьем тревогу.
+RETRY=""  # пусто или два слова
+! restic backup --help 2>/dev/null | grep -q -- --retry-lock || RETRY="--retry-lock 30m"
 
 # прунинг НЕ делаем (append-only; ретеншн — на rest-server)
-if restic backup --tag noderoost --host noderoost "$SRC" >"$LOG" 2>&1; then
+# shellcheck disable=SC2086
+if restic backup $RETRY --tag noderoost --host noderoost "$SRC" >"$LOG" 2>&1; then
     if [ "$(cat "$STATE" 2>/dev/null)" = "fail" ]; then
         notify "NodeRoost offsite [$_panel]: выгрузка бекапов снова проходит" || true
     fi
     mkdir -p "$(dirname "$STATE")" 2>/dev/null || true
     printf 'ok\n' > "$STATE" 2>/dev/null || true
+    printf '%s\n' "$REPO" > "$KNOWN" 2>/dev/null || true
 else
     fail "выгрузка бекапов не прошла: $(tail -n 3 "$LOG" | tr '\n' ' ')" "выгрузка бекапов не прошла"
 fi

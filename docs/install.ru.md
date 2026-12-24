@@ -301,7 +301,7 @@ tailscale set --accept-dns=true
 sudo install -d -m700 /lib65/noderoost
 sudo tee /lib65/noderoost/offsite.env >/dev/null <<'EOF'
 export RESTIC_REPOSITORY="rest:https://user:pass@backup.example.com/noderoost/"
-export RESTIC_PASSWORD="пароль шифрования репозитория"
+export RESTIC_PASSWORD='пароль шифрования репозитория'
 EOF
 sudo chmod 600 /lib65/noderoost/offsite.env
 sudo apt install -y restic
@@ -313,6 +313,21 @@ cd /opt/noderoost && sudo ops/update.sh
 сообщение в тот же канал, что у алертов панели — и второе, когда снова
 заработает. Без этого отказ был бы незаметен: архивы продолжают
 копиться на сервере, в панели свежий бекап, и всё выглядит целым.
+
+Пароль шифрования сохраните и **отдельно от этого сервера**: без него архивы не
+открыть, а на сервере он лежит только в `offsite.env`. Кавычки у него одинарные -
+в двойных оболочка раскрыла бы `$` внутри пароля.
+
+Сервер потерян - поставьте панель на новый (`ops/install.sh`), верните
+`offsite.env` и достаньте архив:
+
+```bash
+sudo sh -c '. /lib65/noderoost/offsite.env; restic restore latest --target /root/nr'
+sudo find /root/nr -name '*.tar.gz' | sort | tail -3
+cd /opt/noderoost && sudo ops/restore.sh /root/nr/ПУТЬ/К/АРХИВУ.tar.gz
+```
+
+Вход после этого - с паролем и 2FA прежней панели.
 
 Репозиторий лучше держать append-only (rest-server): тогда захват сервера
 панели не даст стереть старые копии. Ретеншн в таком режиме настраивается
@@ -524,7 +539,17 @@ Let's Encrypt разрешает пять сертификатов на одно
 control-сервера.
 
 **headscale в рестарт-лупе.** `sudo docker compose logs headscale --tail 5` покажет
-причину: чаще всего это правка `config.yaml` руками. Рядом лежит `.bak`.
+причину: чаще всего это правка `config.yaml` руками. Рядом лежит `.bak`:
+
+```bash
+cd /opt/noderoost
+sudo cp data/headscale/config/config.yaml.bak data/headscale/config/config.yaml
+sudo docker compose restart headscale
+```
+
+Править файл на месте `nano` и `vi` не дадут даже root («Permission denied»):
+каталог общий с панелью, и ядро защищает в нем чужие файлы. Правьте копию и
+возвращайте её через `sudo cp`.
 
 **Нода в списке есть, но маршруты не применяются.** Проверьте агента в карточке
 ноды: он должен показывать «применено». Если «не установлен» — поставьте

@@ -5,12 +5,14 @@ import re
 import shutil
 import subprocess
 import textwrap
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
 from app import agent, enroll, settings_store
+from tests.test_audit_1220_b import dns_env  # noqa: F401 - фикстура
 from tests.test_r4_fin import USER, _Control, _patch, _servers
 
 
@@ -204,3 +206,155 @@ def test_failed_ca_install_is_not_reported_as_done(tmp_path):
         assert done.returncode == rc
         assert ("AA:BB" in done.stdout) == (rc == 0)
         assert ("НЕ добавлен" in done.stderr) == (rc == 1)
+
+
+# --- удаление ноды, у которой были имена ---
+
+
+async def test_names_of_a_deleted_node_do_not_leave_routes_behind(client, dns_env):
+    from app import dnsrecords
+    from app.api import settings as api_settings
+    from tests.test_audit_1220_b import _login, _split
+
+    headers = await _login(client)
+    factory = client._transport.app.state.session_factory
+
+    async def put(*names):
+        r = await client.put("/api/hs-info/dns-records", headers=headers,
+                             json={"records": [{"name": n, "node_id": "7"} for n in names]})
+        assert r.status_code == 200, r.text
+
+    async def forget():
+        async with factory() as s:
+            async with settings_store.atomic_update(s):
+                await settings_store.forget_node_refs(s, "7")
+            await api_settings.release_dns_routes(s)
+            return await dnsrecords.get_kept_routes(s)
+
+    await put("nas.lan", "grafana.example.com")
+    assert _split(dns_env) == {"lan": [], "grafana.example.com": []}
+    # публичное имя возвращаем обычному DNS сразу, зона уходит той же правкой
+    assert await forget() == []
+    assert _split(dns_env) == {}
+    # одна зона внутри сети перезапуска не стоит, но панель о ней помнит
+    await put("nas.lan")
+    assert await forget() == ["lan"]
+    assert _split(dns_env) == {"lan": []}
+    await put("grafana.example.com")
+    assert _split(dns_env) == {"grafana.example.com": []}
+
+
+def test_kept_public_zone_is_recognized_with_resolvers():
+    from app import dnsrecords
+
+    assert dnsrecords.kept_previous(["lan", "a.example.com"], ["9.9.9.9"]) == {
+        "lan": [], "a.example.com": ["9.9.9.9"]}
+
+
+async def test_new_root_and_forgotten_certificates_are_one_commit(session, monkeypatch):
+    """Сбой между ними оставлял сертификаты прежнего корня «действующими»."""
+    from app import ca, certs
+    from app.api import settings as api_settings
+    from app.schemas import CaSettingsIn
+
+    async def nothing(*a, **k):
+        return None
+
+    monkeypatch.setattr(api_settings, "confirm_step_up", nothing)
+    old = await ca.ensure_root(session)
+    execute = type(session).execute
+
+    async def broken(self, statement, *a, **k):
+        if str(statement).startswith("DELETE FROM certificates"):
+            raise RuntimeError("база пропала")
+        return await execute(self, statement, *a, **k)
+
+    body = CaSettingsIn(auto=False, reissue=True, years=5, password="x")
+    monkeypatch.setattr(type(session), "execute", broken)
+    with pytest.raises(RuntimeError):
+        await api_settings.update_ca(body, None, USER, session)
+    assert await ca.root_cert(session) == old
+    monkeypatch.setattr(type(session), "execute", execute)
+    await api_settings.update_ca(body, None, USER, session)
+    assert await ca.root_cert(session) != old and not await certs.all_certs(session)
+
+
+async def test_last_node_deleted_while_headscale_does_not_answer(session):
+    """Пустая сеть после удаления последней ноды - не потеря базы headscale."""
+    from sqlalchemy import select
+
+    from app.api.nodes import _note_empty_network
+    from app.hs_client import HeadscaleError
+    from app.models import NodeMetricSample
+
+    class Down:
+        async def get_nodes(self):
+            raise HeadscaleError("502")
+
+    async def totals(before, minutes):
+        ts = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        session.add(NodeMetricSample(total=before, online=0, ts=ts))
+        await session.commit()
+        await _note_empty_network(session, Down())
+        return await session.scalar(
+            select(NodeMetricSample.total).order_by(NodeMetricSample.id.desc()).limit(1))
+
+    assert await totals(2, 3) == 2
+    assert await totals(1, 2) == 0
+
+
+# --- выгрузка бэкапов наружу ---
+
+RESTIC = """#!/bin/sh
+echo "$*" >> "$BOX/calls"
+case "$1 $2" in
+  "backup --help") echo "--retry-lock duration";;
+  snapshots*) [ -f "$BOX/repo" ] || { echo "Fatal: repository does not exist"; exit 10; };;
+  init*) [ -z "$INIT_FAILS" ] || { echo "config file already exists"; exit 1; }; touch "$BOX/repo";;
+esac
+"""
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "getuid") or os.getuid() != 0,
+                    reason="offsite.env обязан принадлежать root")
+def test_missing_offsite_repository_is_not_replaced_with_an_empty_one(tmp_path):
+    from tests.test_audit_r6 import ROOT
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "restic").write_text(RESTIC, encoding="utf-8")
+    (bindir / "restic").chmod(0o755)
+    (tmp_path / "ops").mkdir()
+    script = tmp_path / "ops" / "backup-offsite.sh"
+    text = (ROOT / "ops" / "backup-offsite.sh").read_text(encoding="utf-8")
+    # свой PATH скрипта ищет настоящий restic раньше подмененного
+    script.write_text(re.sub(r"(?m)^PATH=.*$", f"PATH={bindir}:$PATH", text), encoding="utf-8")
+    (script.parent / "send-host-alert.py").write_text("", encoding="utf-8")
+    (tmp_path / "compose.yml").write_text("", encoding="utf-8")
+    (tmp_path / "data" / "backups").mkdir(parents=True)
+
+    def run(repo="noderoost", **env):
+        conf = tmp_path / "offsite.env"
+        conf.write_text(f"RESTIC_REPOSITORY='rest:https://u:secret@b.example.test/{repo}/'\n"
+                        "RESTIC_PASSWORD='a$$b'\n", encoding="utf-8")
+        conf.chmod(0o600)
+        (tmp_path / "calls").write_text("", encoding="utf-8")
+        done = subprocess.run(
+            [SH, str(script)], capture_output=True, text=True, timeout=30,
+            env={"PATH": os.environ["PATH"], "BOX": str(tmp_path), "NODEROOST_APP": str(tmp_path),
+                 "NODEROOST_OFFSITE_ENV": str(conf), "NODEROOST_OFFSITE_STATE": str(tmp_path / "state"), **env})
+        return done, (tmp_path / "calls").read_text(encoding="utf-8")
+
+    # первая попытка: причина отказа видна, а не только «не создается»
+    done, _ = run(INIT_FAILS="1")
+    assert done.returncode == 1 and "repository does not exist" in done.stderr
+    done, calls = run()
+    assert done.returncode == 0 and "init" in calls and "--retry-lock 30m" in calls, done.stderr
+    assert "secret" not in (tmp_path / "state.repo").read_text(encoding="utf-8")
+    # том хранилища не примонтирован
+    (tmp_path / "repo").unlink()
+    done, calls = run()
+    assert done.returncode == 1 and "init" not in calls and "уже были" in done.stderr
+    # другой репозиторий - новый
+    done, calls = run(repo="other")
+    assert done.returncode == 0 and "init" in calls
