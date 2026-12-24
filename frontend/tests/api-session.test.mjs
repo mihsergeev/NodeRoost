@@ -371,3 +371,13 @@ test('node roles are sent with the roles the window was opened with', async (t) 
     base: ['tag:web'],
   })
 })
+
+test('built-in validation texts follow the interface language', async (t) => {
+  t.after(() => storage.delete('noderoost_lang'))
+  const answer = (msg) => t.mock.method(globalThis, 'fetch', async () => Response.json({ detail: [{ msg }] }, { status: 422 }))
+  answer('String should have at most 128 characters')
+  await assert.rejects(api('/api/x'), { message: 'Слишком длинное значение: не больше 128 знаков' })
+  answer('List should have at most 500 items after validation, not 509')
+  storage.set('noderoost_lang', 'en')
+  await assert.rejects(api('/api/x'), { message: 'Too many entries: at most 500 allowed' })
+})

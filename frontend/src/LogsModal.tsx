@@ -8,6 +8,7 @@ import {
   type HeadscaleLogs,
   type Summary,
 } from './api'
+import { auditDetail } from './auditText'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 
@@ -82,10 +83,10 @@ const ACTIONS: Record<string, string> = {
   backup_config: 'Настройки бэкапа',
 }
 
-function fmt(iso: string | null): string {
+function fmt(iso: string | null, lang: string): string {
   if (!iso) return '—'
   const d = new Date(iso)
-  return `${d.toLocaleDateString()} ${d.toLocaleTimeString()}`
+  return `${d.toLocaleDateString(lang)} ${d.toLocaleTimeString(lang)}`
 }
 
 export function LogsModal({
@@ -95,7 +96,7 @@ export function LogsModal({
   onClose: () => void
   onUnauthorized: () => void
 }) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const titleId = useId()
   useModalDismiss(onClose)
   const [tab, setTab] = useState<Tab>('summary')
@@ -160,7 +161,7 @@ export function LogsModal({
         ],
         [
           t('Последний бэкап'),
-          summary.last_backup ? `${summary.last_backup} (${fmt(summary.last_backup_at)})` : '—',
+          summary.last_backup ? `${summary.last_backup} (${fmt(summary.last_backup_at, lang)})` : '—',
         ],
       ]
     : []
@@ -229,12 +230,12 @@ export function LogsModal({
                 <tbody>
                   {audit.map((a, i) => (
                     <tr key={i}>
-                      <td className="mono small">{fmt(a.ts)}</td>
+                      <td className="mono small">{fmt(a.ts, lang)}</td>
                       <td>{a.username || '—'}</td>
                       <td>{ACTIONS[a.action] ? t(ACTIONS[a.action]) : a.action}</td>
                       <td className="muted small">
                         {a.target}
-                        {a.detail ? ` · ${a.detail}` : ''}
+                        {a.detail ? ` · ${auditDetail(a.detail, lang)}` : ''}
                       </td>
                     </tr>
                   ))}

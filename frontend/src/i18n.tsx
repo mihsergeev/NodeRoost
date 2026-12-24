@@ -888,8 +888,9 @@ const EN: Record<string, string> = {
   'Размер': 'Size',
   'Дата': 'Date',
   'Скачать': 'Download',
-  'Восстановление headscale — вручную: распакуйте архив в data/headscale и перезапустите стек (docker compose up -d).':
-    'Restoring headscale is manual: extract the archive into data/headscale and restart the stack (docker compose up -d).',
+  'Восстановление — на сервере, из каталога панели: sudo ops/restore.sh data/backups/имя-архива.tar.gz':
+    'Restore on the server, from the panel directory: sudo ops/restore.sh data/backups/archive-name.tar.gz',
+  'например, 10.0.0.0/8 или service.example.com': 'e.g. 10.0.0.0/8 or service.example.com',
 
   // --- пользователи + pre-auth-ключи ---
   'создан': 'created',

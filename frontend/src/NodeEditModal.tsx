@@ -586,7 +586,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
           <p className="muted small">{t('Часть изменений уже сохранена. Проверьте значения перед повтором.')}</p>
         )}
         <div className="modal-actions">
-          <button className="ghost" onClick={onClose}>
+          <button className="ghost" onClick={onClose} disabled={busy}>
             {t('Отмена')}
           </button>
           {/* негодное имя не отправляем: ошибка приходила бы с сервера */}

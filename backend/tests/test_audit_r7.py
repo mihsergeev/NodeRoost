@@ -33,3 +33,20 @@ async def test_direction_route_that_is_not_announced_yet_does_not_block_the_wind
     with pytest.raises(HTTPException) as refused:
         await save()
     assert refused.value.status_code == 400
+
+
+def test_rule_address_is_stored_in_one_form():
+    from app import ruleterm
+    from app.schemas import AclRule
+
+    def rule(value):
+        return {"src": {"kind": "node", "value": "1"}, "dst": {"kind": "cidr", "value": value},
+                "ports": "443"}
+
+    for raw, want in (("10.9.0.0/255.255.255.0", "10.9.0.0/24"), ("10.9.0.5/24", "10.9.0.0/24"),
+                      ("8.8.8.8/32", "8.8.8.8"), ("8.8.8.8", "8.8.8.8")):
+        new = AclRule(**rule(raw))
+        assert new.dst.value == want
+        # правило, записанное раньше как ввели, - тот же доступ: пароль не нужен
+        assert not ruleterm.widening([new.model_dump()], [rule(raw)])
+        assert not ruleterm.changes([new.model_dump()], [rule(raw)], {})

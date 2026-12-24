@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { expiresMs } from './aclrules'
+import { expiresMs, packRules } from './aclrules'
 import { ApiError, getPolicyRules, getToken, isNoAnswer, isSessionChanged, putPolicyRules, reusedIds, serverNow, type AclRule, type AclRules } from './api'
 import { useI18n } from './i18n'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
@@ -102,7 +102,7 @@ export function useAclRules(onUnauthorized: () => void) {
           hint: t('Новое правило или более долгий срок открывает доступ в сети. Подтвердите паролем.'),
           action: t('Сохранить'),
         },
-        () => putPolicyRules(next, revision),
+        () => putPolicyRules(packRules(next), revision),
       )
       if (validSnapshot(updated)) setSnapshot(updated)
       else {

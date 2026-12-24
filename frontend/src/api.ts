@@ -79,6 +79,11 @@ const API_EN: Record<string, string> = {
   'Сессия изменилась': 'The session has changed',
   'Не удалось получить ответ панели. Проверьте связь и повторите.':
     'No complete response from the panel. Check the connection and try again.',
+  'Число не больше {n}': 'The number must be at most {n}',
+  'Число не меньше {n}': 'The number must be at least {n}',
+  'Слишком много записей: можно не больше {n}': 'Too many entries: at most {n} allowed',
+  'Слишком длинное значение: не больше {n} знаков': 'Value is too long: at most {n} characters',
+  'Слишком короткое значение: не меньше {n} знаков': 'Value is too short: at least {n} characters',
   'Панель не ответила. Действие могло выполниться: проверьте результат, прежде чем повторять.':
     'The panel did not respond. The action may have been completed: check the result before trying again.',
 }
@@ -147,6 +152,17 @@ export function serverNow(): number {
 // списком: {detail: [{loc, msg, ...}]}. Пока этот случай не разбирали, человек
 // видел «Ошибка HTTP 422» вместо написанного для него объяснения - например, что
 // имя ноды это латиница, цифры и дефис.
+// Проверки самого pydantic пишут по-английски на любом языке интерфейса.
+function builtin(msg: string): string | undefined {
+  const m =
+    /^(String|List) should have at (most|least) (\d+) (?:character|item)s?|^Input should be (greater|less) than or equal to (-?\d+)/.exec(msg)
+  if (!m) return undefined
+  const n = m[3] ?? m[5]
+  if (m[4]) return m[4] === 'less' ? tr('Число не больше {n}', { n }) : tr('Число не меньше {n}', { n })
+  if (m[1] === 'List') return m[2] === 'most' ? tr('Слишком много записей: можно не больше {n}', { n }) : undefined
+  return m[2] === 'most' ? tr('Слишком длинное значение: не больше {n} знаков', { n }) : tr('Слишком короткое значение: не меньше {n} знаков', { n })
+}
+
 function errorText(body: unknown, status: number): string {
   const detail = (body as { detail?: unknown } | null)?.detail
   if (typeof detail === 'string' && detail.trim()) return tr(detail)
@@ -157,7 +173,7 @@ function errorText(body: unknown, status: number): string {
         if (typeof e === 'string') return tr(e)
         const m = (e as { msg?: unknown })?.msg
         // pydantic приписывает «Value error, » к тексту нашего валидатора
-        return typeof m === 'string' ? tr(m.replace(/^(Value|Type) error,\s*/, '')) : ''
+        return typeof m === 'string' ? builtin(m) ?? tr(m.replace(/^(Value|Type) error,\s*/, '')) : ''
       })
       .filter(Boolean)
     if (msgs.length) return [...new Set(msgs)].join('; ')

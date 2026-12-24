@@ -5,6 +5,7 @@ import {
   setCa,
   getDnsRecords,
   getHsInfo,
+  isNoAnswer,
   listNodes,
   reusedIds,
   setDnsRecords,
@@ -15,6 +16,7 @@ import {
 } from './api'
 import { dnsGrantTarget, dnsTargetIsDevice } from './aclui'
 import { GrantModal } from './GrantModal'
+import { mergeRows, type DnsRow as RecRow } from './dnsrows'
 import { useI18n } from './i18n'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
 import { useAclRules } from './useAclRules'
@@ -29,14 +31,6 @@ const PUBLIC_TLD_HINT =
 
 // строка формы: цель — либо нода (адрес подставляется её текущий), либо адрес
 // руками (для того, что стоит ЗА нодой и куда клиента не поставить)
-type RecRow = {
-  name: string
-  node_id: string
-  ip: string
-  enabled: boolean
-  cert: boolean
-}
-
 function rowsOf(r: DnsRecords): RecRow[] {
   return r.records.map((x) => ({
     name: x.name,
@@ -279,11 +273,13 @@ export function DnsPage({ onUnauthorized }: Props) {
       setSaved(true)
     } catch (err) {
       handle(err)
-      if (err instanceof ApiError && err.status === 409 && !reusedIds(err)) {
+      // Без ответа имена могли и сохраниться: тоже берем версию с сервера, иначе
+      // повтор вернулся бы отказом «изменили в другом окне».
+      if (isNoAnswer(err) || (err instanceof ApiError && err.status === 409 && !reusedIds(err))) {
         try {
           const fresh = await getDnsRecords()
           setRecs(fresh)
-          setRows(rowsOf(fresh))
+          setRows(mergeRows(rowsOf(recs), rows, rowsOf(fresh)))
         } catch (reloadErr) {
           handle(reloadErr)
         }

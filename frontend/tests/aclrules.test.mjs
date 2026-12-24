@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  expandRules, hasRule, leftText, parsePorts, replacedTerms, sessionsOutlive, setRuleTerm, termExpiry, toggleRule, toLocalInput,
+  expandRules,
+  packRules, hasRule, leftText, parsePorts, replacedTerms, sessionsOutlive, setRuleTerm, termExpiry, toggleRule, toLocalInput,
 } from '../src/aclrules.ts'
 
 const node = (value) => ({ kind: 'node', value })
@@ -14,6 +15,26 @@ test('splitting ports keeps the term and the note', () => {
     rule('22', { expires_at: SOON, note: 'n' }),
     rule('443', { expires_at: SOON, note: 'n' }),
   ])
+})
+
+test('ports of the same access travel as one rule', () => {
+  const node = (value) => ({ kind: 'node', value })
+  const rules = Array.from({ length: 170 }, (_, i) => ({ src: node('1'), dst: node(String(i + 2)), ports: '22,80,443' }))
+  const next = toggleRule(rules, node('1'), node('2'), '80', false)
+  assert.equal(next.length, 509)
+  const packed = packRules(next)
+  assert.equal(packed.length, 170)
+  assert.deepEqual(expandRules(packed), next)
+  // другой срок, заметка или дата выдачи - отдельное правило, «*» не склеиваем
+  const own = [
+    { src: node('1'), dst: node('2'), ports: '22' },
+    { src: node('1'), dst: node('2'), ports: '80', expires_at: '2030-01-01T00:00:00+00:00' },
+    { src: node('1'), dst: node('2'), ports: '443', note: 'n' },
+    { src: node('1'), dst: node('2'), ports: '*' },
+  ]
+  assert.deepEqual(packRules(own), own)
+  const many = Array.from({ length: 100 }, (_, i) => ({ src: node('1'), dst: node('2'), ports: String(10000 + i) }))
+  assert.ok(packRules(many).every((r) => r.ports.length <= 200))
 })
 
 test('of two rules for the same access the longer one is shown', () => {

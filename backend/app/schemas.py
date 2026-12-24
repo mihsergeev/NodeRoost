@@ -554,6 +554,11 @@ class AclSelector(RequestModel):
                     f"{v!r} — адрес внутри меша. Ноды выбираются селектором «нода» "
                     "или «роль», здесь указываются внешние адреса"
                 )
+            # Маску («/255.255.255.0») headscale в политике не понимает, а
+            # «8.8.8.8» и «8.8.8.8/32» лежали двумя правилами на один адрес.
+            from app.routing import canonical_ip
+
+            self.value = canonical_ip(v).removesuffix("/32")
         if self.kind == "tag":
             from app import exitvia
 

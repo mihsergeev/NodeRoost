@@ -371,7 +371,7 @@ export function BulkGrantModal({
                   autoFocus
                   aria-label={t('Внешний адрес')}
                   onChange={(e) => setDest(e.target.value)}
-                  placeholder="8.8.8.8, 10.0.0.0/8, service.example.com"
+                  placeholder={t('например, 10.0.0.0/8 или service.example.com')}
                 />
                 <span className="muted small">
                   {t('Работает, только если какая-то нода раздаёт маршрут к этому адресу — тогда правило решает, кому этим маршрутом можно пользоваться. Свой выход ноды в интернет ACL не контролирует: туда она ходит напрямую в любом случае. Нужен маршрут — заведите направление в «Маршрутизации».')}

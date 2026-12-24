@@ -59,6 +59,11 @@ def _side(sel: dict) -> tuple[str, str]:
         # в старых правилах роль осталась как ввели («Web»), headscale держит
         # теги в нижнем регистре
         value = value.lower().removeprefix("tag:")
+    elif kind == "cidr":
+        from app.routing import canonical_ip
+
+        # правила до 0.39 хранят адрес как ввели: «10.0.0.5/24», «8.8.8.8/32»
+        value = (canonical_ip(value) or value).removesuffix("/32")
     return kind, value
 
 

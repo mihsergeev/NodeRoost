@@ -28,11 +28,11 @@ import { useAclRules } from './useAclRules'
 
 const EXIT_CIDRS = ['0.0.0.0/0', '::/0']
 
-// дата+время в локали браузера; пусто → прочерк
-function fmt(iso: string | null): string {
+// дата+время на языке интерфейса; пусто → прочерк
+function fmt(iso: string | null, lang: string): string {
   if (!iso) return '—'
   const d = new Date(iso)
-  return `${d.toLocaleDateString()} ${d.toLocaleTimeString()}`
+  return `${d.toLocaleDateString(lang)} ${d.toLocaleTimeString(lang)}`
 }
 
 type Props = {
@@ -57,7 +57,7 @@ export function NodeDetail({
   embedded = false,
   onPin,
 }: Props) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const {
     rules,
     loading: rulesLoading,
@@ -367,13 +367,13 @@ export function NodeDetail({
 
           <div className="spec-cell">
             <span className="spec-label">{t('Добавлена')}</span>
-            <span className="spec-value">{fmt(node.created_at)}</span>
+            <span className="spec-value">{fmt(node.created_at, lang)}</span>
           </div>
 
           {!node.online && (
             <div className="spec-cell">
               <span className="spec-label">{t('Была в сети')}</span>
-              <span className="spec-value">{fmt(node.last_seen)}</span>
+              <span className="spec-value">{fmt(node.last_seen, lang)}</span>
             </div>
           )}
 
@@ -416,7 +416,7 @@ export function NodeDetail({
           <div className="spec-cell">
             <span className="spec-label">{t('Срок ключа')}</span>
             <span className="spec-value">
-              {node.expiry ? fmt(node.expiry) : <span className="spec-note">{t('не истекает')}</span>}
+              {node.expiry ? fmt(node.expiry, lang) : <span className="spec-note">{t('не истекает')}</span>}
             </span>
           </div>
 

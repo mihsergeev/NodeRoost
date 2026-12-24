@@ -51,6 +51,27 @@ export function expandRules(rules: AclRule[]): AclRule[] {
   return [...out.values()]
 }
 
+// Обратно: одинаковые доступы одним правилом со списком портов. Предел сервера
+// (500) считает правила, и после разбивки по портам в него не помещался набор,
+// который до нее помещался: нельзя было даже снять доступ.
+export function packRules(rules: AclRule[]): AclRule[] {
+  const out: AclRule[] = []
+  const open = new Map<string, AclRule>()
+  for (const r of expandRules(rules)) {
+    const k = JSON.stringify([selKey(r.src), selKey(r.dst), r.expires_at ?? '', r.note ?? '', r.created_at ?? ''])
+    const prev = open.get(k)
+    // 200 - предел длины списка портов на сервере
+    if (prev && r.ports !== '*' && prev.ports !== '*' && prev.ports.length + r.ports.length < 200) {
+      prev.ports += `,${r.ports}`
+    } else {
+      const next = { ...r }
+      out.push(next)
+      open.set(k, next)
+    }
+  }
+  return out
+}
+
 // Включить/выключить связь src→dst:port, вернуть новый (развёрнутый) набор.
 // port бывает списком («22,80»): каждый порт - отдельный доступ со своим сроком.
 // Повторная выдача заменяет срок, а прежнюю заметку без новой не стирает.

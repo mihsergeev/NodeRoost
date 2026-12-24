@@ -30,7 +30,7 @@ type Props = {
 const EXIT = ['0.0.0.0/0', '::/0']
 
 export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized }: Props) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const titleId = useId()
   const { close, resolve } = useHostResolution(onClose)
   // Новый маршрут или Exit-node открывают доступ через ноду: сервер принимает
@@ -325,7 +325,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
             <p className="muted small">
               {agent.token_at
                 ? t('Токен агента выдан {date}', {
-                    date: new Date(agent.token_at).toLocaleDateString(),
+                    date: new Date(agent.token_at).toLocaleDateString(lang),
                   })
                 : t('Токен агента выдан давно')}
               {' '}

@@ -69,6 +69,12 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
     return () => controller.abort()
   }, [])
 
+  // «Сохранено.» относится к тому, что было до этой правки
+  function edit<T>(set: (value: T) => void, value: T) {
+    setMsg(null)
+    set(value)
+  }
+
   async function save() {
     setSaving(true)
     setError(null)
@@ -160,7 +166,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
               </p>
               <label className="field">
                 <span>{t('Токен бота')}</span>
-                <input disabled={busy} value={token} onChange={(e) => setToken(e.target.value)} placeholder="123456:ABC-DEF…" />
+                <input disabled={busy} value={token} onChange={(e) => edit(setToken, e.target.value)} placeholder="123456:ABC-DEF…" />
                 {/* Панель отдаёт сохранённый токен только хвостом: целиком его
                     не покажет никто, включая эту форму. Оставите как есть -
                     сохранится прежний; впишете новый - заменится; очистите -
@@ -171,11 +177,11 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
               </label>
               <label className="field">
                 <span>Chat ID</span>
-                <input disabled={busy} value={chat} onChange={(e) => setChat(e.target.value)} placeholder="123456789" />
+                <input disabled={busy} value={chat} onChange={(e) => edit(setChat, e.target.value)} placeholder="123456789" />
               </label>
               <label className="field">
                 <span>{t('Адрес Bot API')}</span>
-                <input disabled={busy} value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} placeholder="https://api.telegram.org" />
+                <input disabled={busy} value={apiUrl} onChange={(e) => edit(setApiUrl, e.target.value)} placeholder="https://api.telegram.org" />
                 <span className="muted small">
                   {t(
                     'Пусто = api.telegram.org. Укажите зеркало/прокси, если Telegram заблокирован в регионе (напр. https://api-tg.example.com).',
@@ -191,7 +197,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
               </p>
               <label className="field">
                 <span>URL</span>
-                <input disabled={busy} value={webhook} onChange={(e) => setWebhook(e.target.value)} placeholder="https://…" />
+                <input disabled={busy} value={webhook} onChange={(e) => edit(setWebhook, e.target.value)} placeholder="https://…" />
                 <span className="muted small">
                   {t('Сохранённый адрес показывается хвостом. Оставьте как есть - останется прежний, очистите - вебхук выключится.')}
                 </span>
@@ -206,7 +212,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
                   className="select"
                   disabled={busy}
                   value={delay}
-                  onChange={(e) => setDelay(Number(e.target.value))}
+                  onChange={(e) => edit(setDelay, Number(e.target.value))}
                 >
                   {delayOptions.map((m) => (
                     <option key={m} value={m}>

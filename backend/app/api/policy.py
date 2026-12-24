@@ -330,7 +330,7 @@ async def put_rules(
     changed = ruleterm.changes(rules_dicts, prev, names)
     await audit.record(
         session, user.username, "acl_rules_set", "",
-        f"{len(rules_dicts)} правил" + (f": {changed}" if changed else ""),
+        f"правил: {len(rules_dicts)}" + (f": {changed}" if changed else ""),
     )
     return AclRulesOut(
         rules=_shown(rules_dicts), generated=generated, revision=_rules_revision(rules_dicts)

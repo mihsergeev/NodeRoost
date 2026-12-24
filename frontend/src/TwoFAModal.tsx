@@ -22,7 +22,7 @@ type Props = {
 }
 
 export function TwoFAModal({ onClose, onUnauthorized }: Props) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const titleId = useId()
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [setup, setSetup] = useState<TwoFASetup | null>(null)
@@ -101,6 +101,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
       return
     }
     setDevBusy(true)
+    setError(null)
     try {
       const d = await setTrustDays(days)
       setTrusted(d)
@@ -114,6 +115,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
 
   async function dropDevice(id: number) {
     setDevBusy(true)
+    setError(null)
     try {
       await forgetDevice(id)
       setTrusted(await getTrustedDevices())
@@ -129,6 +131,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
       return
     }
     setDevBusy(true)
+    setError(null)
     try {
       await forgetAllDevices()
       setTrusted(await getTrustedDevices())
@@ -269,7 +272,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
                         <span className="muted small">
                           {' '}
                           {d.ip} - {t('до {date}', {
-                            date: new Date(d.expires_at).toLocaleDateString(),
+                            date: new Date(d.expires_at).toLocaleDateString(lang),
                           })}
                         </span>
                       </div>

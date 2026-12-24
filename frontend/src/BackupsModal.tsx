@@ -29,7 +29,7 @@ type Props = {
 const INTERVAL_OPTIONS = [0, 6, 12, 24, 72]
 
 export function BackupsModal({ onClose, onUnauthorized }: Props) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const titleId = useId()
   const [files, setFiles] = useState<BackupFile[] | 'error' | null>(null)
   const [cfg, setCfg] = useState<BackupConfig | null>(null)
@@ -169,9 +169,10 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
                   className="select"
                   disabled={busy || saving}
                   value={cfg.interval_hours}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setMsg(null)
                     setCfg({ ...cfg, interval_hours: Number(e.target.value) })
-                  }
+                  }}
                 >
                   {/* Значение не из пресетов (задано через API или старой версией)
                       добавляем в список, как в AlertsModal: иначе select показывал
@@ -195,7 +196,10 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
                   max={365}
                   style={{ width: '5rem' }}
                   value={keepInput}
-                  onChange={(e) => setKeepInput(e.target.value)}
+                  onChange={(e) => {
+                    setMsg(null)
+                    setKeepInput(e.target.value)
+                  }}
                 />
               </label>
               <button className="ghost" onClick={saveCfg} disabled={busy || saving}>
@@ -235,7 +239,7 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
                       <td className="mono">{f.filename}</td>
                       <td className="muted">{fmtSize(f.size)}</td>
                       <td className="muted">
-                        {new Date(f.created).toLocaleString()}
+                        {new Date(f.created).toLocaleString(lang)}
                       </td>
                       <td>
                         <button className="ghost" onClick={() => dl(f.filename)}>
@@ -252,7 +256,7 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
 
         <p className="muted small settings-note">
           {t(
-            'Восстановление headscale — вручную: распакуйте архив в data/headscale и перезапустите стек (docker compose up -d).',
+            'Восстановление — на сервере, из каталога панели: sudo ops/restore.sh data/backups/имя-архива.tar.gz',
           )}
         </p>
       </div>

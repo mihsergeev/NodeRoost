@@ -16,6 +16,7 @@ import {
   setTsVersion,
   tsCheck,
   tsLatest,
+  isNoAnswer,
   type ApiKey,
   type ApiKeyCreated,
   type HsInfo,
@@ -25,8 +26,8 @@ import { useI18n } from './i18n'
 import { StepUpModal } from './StepUpModal'
 import { useHeadscaleRestart } from './useHeadscaleRestart'
 
-function fmtDate(iso: string | null): string {
-  return iso ? new Date(iso).toLocaleDateString() : '—'
+function fmtDate(iso: string | null, lang: string): string {
+  return iso ? new Date(iso).toLocaleDateString(lang) : '—'
 }
 
 function fmtBytes(n: number, t: (s: string, p?: Record<string, string | number>) => string): string {
@@ -414,6 +415,10 @@ export function SettingsPage({
       setNewKey(await createApiKey(days, password, otp))
       setShowCreate(false)
       loadKeys()
+    } catch (err) {
+      // ответ потерялся, а ключ мог появиться: он рабочий и должен быть виден
+      if (isNoAnswer(err)) loadKeys()
+      throw err
     } finally {
       setCreating(false)
     }
@@ -580,9 +585,9 @@ export function SettingsPage({
                       <span className="mono">{k.prefix}…</span>{' '}
                       {k.is_panel && <span className="pill-ok">{t('панель')}</span>}
                     </td>
-                    <td className="muted">{fmtDate(k.created_at)}</td>
-                    <td className="muted">{fmtDate(k.expiration)}</td>
-                    <td className="muted">{fmtDate(k.last_seen)}</td>
+                    <td className="muted">{fmtDate(k.created_at, lang)}</td>
+                    <td className="muted">{fmtDate(k.expiration, lang)}</td>
+                    <td className="muted">{fmtDate(k.last_seen, lang)}</td>
                     <td>
                       {!k.is_panel && (
                         <button className="ghost danger" onClick={() => expire(k)}>
