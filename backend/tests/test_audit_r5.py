@@ -338,6 +338,7 @@ def test_removal_lifts_the_forced_exit_first(tmp_path):
     script = tmp_path / "remove.sh"
     text = agent.build_remove()
     head = text[: text.index("rm -f /etc/systemd/system")]
+    head += "\n}\n"  # скрипт - один блок (0.38)
     script.write_text(TOOLS + head.replace("/lib65/noderoost-agent", home.as_posix()),
                       encoding="utf-8", newline="\n")
     (tmp_path / "calls").write_text("", encoding="utf-8")
@@ -606,6 +607,7 @@ async def test_gateway_choice_survives_a_mass_disappearance(session_factory, mon
     шлюза у устройств стирался в первом же цикле."""
     hs = _HS()
     hs.nodes = [_machine(i) for i in range(1, 11)]
+    hs.nodes[4]["tags"] = ["tag:web", "tag:xgw-5"]
     monkeypatch.setattr(collector, "get_client", lambda _s: hs)
     monkeypatch.setattr(collector.dnsrecords, "sync", _nothing)
     monkeypatch.setattr(policy_apply, "apply_policy", _nothing)

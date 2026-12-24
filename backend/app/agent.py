@@ -995,6 +995,15 @@ def signed_and_current() -> bool:
     return bool(manifest().get("script_sha256") == hashlib.sha256(TEMPLATE.encode()).hexdigest())
 
 
+def whole(script: str) -> str:
+    """Скрипт для «curl … | sh» одним блоком: sh разбирает его целиком и только
+    потом выполняет. Без этого ответ, оборванный посреди строки
+    «rm -rf /lib65/noderoost-agent», выполнялся как «rm -rf /lib».
+    """
+    head, _, body = script.partition("\n")
+    return f"{head}\n{{\n{body.rstrip()}\n}}\n"
+
+
 def build_setup(state_url: str) -> str:
     # Ключ без номера релиза (манифест потерян или битый) не вшиваем: нода с
     # AGENT_RELEASE=0 приняла бы любой подписанный релиз выше нуля, то есть
@@ -1018,11 +1027,11 @@ def build_setup(state_url: str) -> str:
             'echo "  Агент работает, но обновить его будет нечем: проверять подпись нечем." >&2\n'
             'echo "  Выпустите релиз агента с подписью и переустановите агента здесь." >&2\n'
         )
-    return script
+    return whole(script)
 
 
 def build_remove() -> str:
-    return _REMOVE
+    return whole(_REMOVE)
 
 
 def extra_lines(

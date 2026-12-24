@@ -27,6 +27,9 @@ if [ -n "$BASH_VERSION" ]; then set +o history; fi
 # `|| true` не спасает. Без проверки `sh join.sh` умирал бы на первой же строке.
 # NodeRoost — подключение этой машины к тайлнету. Запускать под root:
 #   curl ... | sudo sh   ИЛИ   sudo sh nodroost-join.sh
+# Все дальше - один блок: sh разбирает его целиком и только потом выполняет.
+# Скрипт, который оборвался при скачивании, не выполнится наполовину.
+{
 set -e
 VER="@@VER@@"
 LOGIN="@@LOGIN@@"
@@ -38,6 +41,9 @@ NAME="@@NAME@@"
 NRTMP=$(mktemp -d)
 trap 'rm -rf "$NRTMP"' EXIT
 trap 'exit 130' INT TERM
+# Ключ - файлом: в аргументах команды его видел бы через ps любой пользователь
+# этой машины.
+(umask 077; printf '%s' "$KEY" > "$NRTMP/key")
 
 ARCH=$(uname -m)
 case "$ARCH" in
@@ -78,7 +84,9 @@ if ! command -v tailscale >/dev/null 2>&1; then
   [ "$WANT" = "${GOT%% *}" ] || checksum_error "контрольная сумма Tailscale не сошлась"
   tar -xzf "$TMP/ts.tgz" -C "$TMP"
   D="$TMP/tailscale_${VER}_${A}"
-  install -m755 "$D/tailscale" /usr/bin/tailscale
+  # tailscale - последним и одним переименованием: по нему выше решаем, что клиент
+  # уже стоит. Прерванная установка (кончилось место, оборвался SSH) оставляла его
+  # без tailscaled, и повтор той же команды ничего не чинил.
   install -m755 "$D/tailscaled" /usr/sbin/tailscaled
   if command -v systemctl >/dev/null 2>&1; then
     install -m644 "$D/systemd/tailscaled.service" /etc/systemd/system/tailscaled.service
@@ -90,6 +98,8 @@ if ! command -v tailscale >/dev/null 2>&1; then
   else
     echo "NodeRoost: systemd не найден — запустите tailscaled вручную." >&2
   fi
+  install -m755 "$D/tailscale" /usr/bin/.tailscale.noderoost
+  mv -f /usr/bin/.tailscale.noderoost /usr/bin/tailscale
 fi
 @@CAROOT@@
 # --reset обязателен: если на машине уже стояли какие-то настройки Tailscale
@@ -107,10 +117,10 @@ fi
 # прогона агента, который шел в это же время.
 AGENT_STATE=/lib65/noderoost-agent/state
 rm -f "$AGENT_STATE"
-if ! tailscale up --reset --login-server="$LOGIN" --authkey="$KEY" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
+if ! tailscale up --reset --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
     if grep -q "force-reauth" "$NRTMP/nr-up.err"; then
         echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
-        tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="$KEY" --hostname="$NAME" @@EXTRA@@
+        tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@
     else
         cat "$NRTMP/nr-up.err" >&2
         rm -f "$NRTMP/nr-up.err"
@@ -161,6 +171,7 @@ if [ -n "$ADDR" ] &&
 fi
 # возвращаем запись истории (если скрипт упал раньше — просто откройте новый шелл)
 if [ -n "$BASH_VERSION" ]; then set -o history; fi
+}
 """
 
 # --- Windows (PowerShell от администратора, MSI нужной версии) ---
@@ -301,6 +312,9 @@ if [ -n "$BASH_VERSION" ]; then set +o history; fi
 # встроенного оператора, а она роняет весь скрипт молча, невзирая на `|| true`.
 # NodeRoost — подключение этого Mac к тайлнету. Запускать в Терминале.
 # Нужен Homebrew (https://brew.sh). Ставит CLI-клиент Tailscale (без меню-бара).
+# Все дальше - один блок: sh разбирает его целиком и только потом выполняет.
+# Скрипт, который оборвался при скачивании, не выполнится наполовину.
+{
 set -e
 LOGIN="@@LOGIN@@"
 KEY="@@KEY@@"
@@ -310,6 +324,9 @@ NAME="@@NAME@@"
 NRTMP=$(mktemp -d)
 trap 'rm -rf "$NRTMP"' EXIT
 trap 'exit 130' INT TERM
+# Ключ - файлом: в аргументах команды его видел бы через ps любой пользователь
+# этой машины.
+(umask 077; printf '%s' "$KEY" > "$NRTMP/key")
 
 if ! command -v tailscale >/dev/null 2>&1; then
   if ! command -v brew >/dev/null 2>&1; then
@@ -332,10 +349,10 @@ fi
 # или из чужого тайлнета). Tailscale в этом случае отказывается менять сервер и
 # просит --force-reauth — раньше скрипт просто падал с его английской строкой.
 # Пробуем как обычно, а на этом отказе переспрашиваем с force-reauth, сказав почему.
-if ! tailscale up --reset --login-server="$LOGIN" --authkey="$KEY" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
+if ! tailscale up --reset --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
     if grep -q "force-reauth" "$NRTMP/nr-up.err"; then
         echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
-        tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="$KEY" --hostname="$NAME" @@EXTRA@@
+        tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@
     else
         cat "$NRTMP/nr-up.err" >&2
         rm -f "$NRTMP/nr-up.err"
@@ -372,6 +389,7 @@ if [ "$REAL" != "$NAME" ]; then
 else
     echo "NodeRoost: нода \"$REAL\" подключена ($ADDR)."
 fi
+}
 """
 
 # --- Android (скрипта/CLI нет — только приложение из Google Play, вручную) ---
@@ -576,6 +594,9 @@ def build_script(
 _CA_INSTALL_SH = """#!/bin/sh
 # NodeRoost — поставить сертификат центра сертификации панели в доверенные.
 # Запускать под root:  curl -fsSL <адрес> | sudo sh
+# Все дальше - один блок: sh разбирает его целиком и только потом выполняет.
+# Скрипт, который оборвался при скачивании, не выполнится наполовину.
+{
 set -e
 if [ "$(id -u)" != "0" ]; then
   echo "NodeRoost: нужен root — повторите через sudo." >&2
@@ -590,6 +611,7 @@ trap 'exit 130' INT TERM
 echo "NodeRoost: отпечаток поставленного сертификата —"
 echo "  @@FP@@"
 echo "Сверьте его с тем, что показывает панель (раздел DNS)."
+}
 """
 
 _CA_INSTALL_PS1 = """# NodeRoost — поставить сертификат центра сертификации панели в доверенные.
