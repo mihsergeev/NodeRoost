@@ -5,6 +5,64 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.39.0] - 2026-12-25
+
+**If the panel was installed with `ops/install.sh`, the update may stop with `fatal: refusing to merge unrelated histories`.** Run this once and update again (use your own directory if it is not `/opt/noderoost`):
+
+```bash
+sudo git -C /opt/noderoost fetch --unshallow --tags origin
+sudo /opt/noderoost/ops/update.sh
+```
+
+### Fixed
+
+- Panels installed with `ops/install.sh` could not update: the installer fetched a truncated Git history, in which a new release has no connection to the installed one. The installer now fetches all of it, and `ops/update.sh` repairs a truncated one.
+- A rule from "Anyone" took the local network away from servers. Headscale counted every announced subnet as "anyone" and gave its route to each target of the rule, so a server in the same network sent traffic for its neighbours into the tunnel, where it was dropped. "Anyone" now means the addresses of the mesh. Such rules never gave extra access.
+- A clean installation failed with a umask of 027 or 077 (a common hardening rule): the database could not enter its directory. Running the installer again fixes an installation that stopped there.
+- Agent, release 20:
+  - On systems with SELinux (AlmaLinux, Rocky, RHEL, Fedora) the agent worked once during the installation and never again, while the installer reported success. The DNS and log helpers of the panel had the same problem.
+  - Forced exit is not turned on when the rules that keep the server reachable cannot be set, for example without `iptables`. The server used to stop answering on its public address while the panel showed "applied".
+  - After a reboot the server answers on its public address even if the panel is down. The rules used to wait for the panel.
+  - A report lost while the panel was restarting is sent again. The node looked outdated until the next change.
+  - A certificate can be read by the web server under SELinux, and a key left empty by a full disk no longer blocks the certificate forever.
+  - The size limit for answers of the panel works with older curl too.
+- Joining a node:
+  - Windows PowerShell 5.1: any warning of the client broke the script, moving from another control server did not work, and downloading the installer took minutes.
+  - Windows: a newer Tailscale is kept instead of failing with code 1603, and 32-bit PowerShell picks the right installer.
+  - macOS: Homebrew runs as the user who started `sudo`, it refuses to work as root.
+  - Linux: 32-bit x86, ARMv6 and RISC-V get their own client. An unknown processor gets an explanation instead of the amd64 build.
+  - If the name is taken, the script says so. It used to claim that the machine had been in the network before.
+  - A failed installation of the CA certificate is no longer reported as done.
+- Deleting a node that had DNS names left their routes in the Headscale config forever, and a public name stopped resolving on all nodes.
+- A new CA root and the removal of certificates signed by the old one are saved together. A failure in between left the old certificates "valid" until they expired.
+- Deleting the last node while Headscale was not answering no longer ends in an endless alert about a lost Headscale database.
+- A rule that Headscale would refuse is refused at once, even if it affects nobody yet. Such a rule could be saved through the API and later stopped the whole policy, including the removal of expired access. Roles must start with a letter.
+- "Check access" follows the rules when another node serves the network and this one only offers it.
+- Broken request bodies get 422 instead of 500 with a traceback in the log, including the sign-in page.
+- Routes of a node can be saved when it has a route of a direction that it does not announce yet.
+- While the database is unreachable, requests fail in 10 seconds instead of a minute.
+- Headscale logs in the panel stopped working until a reboot after several quick requests.
+- `ops/update.sh`: after an update was killed, it is taken for a working one only if all its services are up, not just the backend. A repeated run keeps the new database image.
+- Installer: running it again with the two names swapped, with an IPv6 address next to IPv4 and after an interrupted run gives a correct Headscale config.
+- `ops/backup-offsite.sh`: a missing repository, such as a storage volume that is not mounted, raises an alert. A new empty one silently took its place before. The reason of a failure is shown, and cleaning on the storage side no longer causes a false alert.
+- The watchdog notices when the server clock has been set back, and only root can hold its lock.
+- Interface:
+  - With more than 500 ports in all rules together access could be neither changed nor removed.
+  - DNS names that were typed but not saved survive a change made in another window or a lost answer.
+  - Long names no longer break the access cards, and pages fit a 320 px screen.
+  - Dates follow the language of the interface, and log details and field errors are translated into English.
+  - Checkboxes show the keyboard focus, "Saved" and old errors disappear in time, and a key created without an answer shows up in the list.
+
+### Changed
+
+- The mask of an address in a rule is stored in one form: `10.0.0.5/255.255.255.0` becomes `10.0.0.0/24`, `8.8.8.8/32` becomes `8.8.8.8`.
+- Documentation: how to restore from an offsite backup on a new server, why to keep its password elsewhere, and how to edit the Headscale config by hand.
+
+### Upgrade notes
+
+- Agents can be updated to release 20 from the node cards. On systems with SELinux the agent does not poll the panel, so install it again there with the command from the card.
+- Forced exit needs `iptables` on the node. Release 20 does not turn it on without `iptables`.
+
 ## [0.38.0] - 2026-12-24
 
 ### Security
