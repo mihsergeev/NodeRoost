@@ -42,6 +42,10 @@ AGENT_TOKEN="${STATE_URL##*/}"
 # в access-лог каждого прокси по дороге, а ходим мы раз в минуту.
 API_URL="${STATE_URL%/*}/-"
 DIR=/lib65/noderoost-agent
+command -v systemctl >/dev/null 2>&1 || {
+  echo "NodeRoost: агенту нужен systemd, на этой машине его нет - не ставлю." >&2
+  exit 1
+}
 mkdir -p "$DIR"
 # Только root: в apply.sh зашит адрес состояния, а в нём - токен агента. С
 # правами 0755 его читал любой пользователь на машине, а токен позволяет
@@ -228,10 +232,13 @@ connmark_clear() {
 }
 # Поставить оба правила разметки: \$1 - iptables или ip6tables, \$2 - WAN.
 connmark_set() {
-  { "\$1" -t mangle -C PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null \
-    || "\$1" -t mangle -A PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; } \
-  && { "\$1" -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
-    || "\$1" -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; }
+  # OUTPUT первым: без iptables Tailscale создает эту таблицу сам, и цепочку OUTPUT
+  # поставленный позже iptables в ней не понимает. PREROUTING при этом добавлялось,
+  # но не читалось обратно, и каждый прогон оставлял еще одно правило.
+  { "\$1" -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
+    || "\$1" -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; } \
+  && { "\$1" -t mangle -C PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null \
+    || "\$1" -t mangle -A PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; }
 }
 # \$1 - пусто: выхода нет, правила снять. INBOUND_BAD=1 - правила не встали, и с
 # включенным выходом сервер перестал бы отвечать по внешнему адресу.
@@ -310,6 +317,9 @@ grep -q '^routes=' "\$TMP" || { rm -f "\$TMP"; exit 0; }   # мусор вмес
 # вверх) — иначе можно было бы вернуть ноды на старый уязвимый релиз.
 WANT_REL=\$(grep '^update=' "\$TMP" | cut -d= -f2-)
 case "\$WANT_REL" in ''|*[!0-9]*) WANT_REL="";; esac
+# Просят релиз, который уже стоит: панель о нем не знает (восстановлена из архива
+# старше обновления). Отчитываемся заново.
+[ -z "\$WANT_REL" ] || [ "\$WANT_REL" -gt "\$AGENT_RELEASE" ] || rm -f "$DIR/reported" "$DIR/reported-release"
 # Провалившееся обновление не повторяем чаще раза в час: причина (не сошлась
 # подпись или sha) сама собой не исчезнет, а качать манифест каждую минуту незачем.
 STAMP="$DIR/.update-try"
@@ -532,6 +542,10 @@ if [ -d /usr/local/share/ca-certificates ]; then
   CA_DST=/usr/local/share/ca-certificates/noderoost-ca.crt; CA_UPD=update-ca-certificates
 elif [ -d /etc/pki/ca-trust/source/anchors ]; then
   CA_DST=/etc/pki/ca-trust/source/anchors/noderoost-ca.crt; CA_UPD="update-ca-trust extract"
+elif [ -d /etc/pki/trust/anchors ]; then  # openSUSE
+  CA_DST=/etc/pki/trust/anchors/noderoost-ca.crt; CA_UPD=update-ca-certificates
+elif [ -d /etc/ca-certificates/trust-source/anchors ]; then  # Arch
+  CA_DST=/etc/ca-certificates/trust-source/anchors/noderoost-ca.crt; CA_UPD="update-ca-trust extract"
 fi
 if [ -n "\$CA_DST" ] && command -v openssl >/dev/null 2>&1; then
   set +e
@@ -757,16 +771,14 @@ if [ -n "\$CERTS" ]; then
   fi
   set -e
 fi
+@@FORWARDING_IN_USE@@
 # Значения форвардинга, которые были до панели. Нет записи (файл ставил скрипт
 # подключения или прежний агент) - не трогаем ничего: лишнее включение уйдет с
 # перезагрузкой, а выключение на хосте с контейнерами обрывает их сеть сразу.
 restore_forwarding() {
   if [ -f "$DIR/forward.prev" ] && read -r V4 V6 < "$DIR/forward.prev"; then
-    # Docker и K8s могли появиться уже после записи: им форвардинг нужен.
-    if [ -e /sys/class/net/docker0 ] || [ -e /sys/class/net/cni0 ] \
-       || [ -S /var/run/docker.sock ] || [ -S /run/containerd/containerd.sock ]; then
-      V4=; V6=
-    fi
+    # Он мог понадобиться другим уже после записи - тогда не выключаем.
+    if forwarding_in_use; then V4=; V6=; fi
     case "\$V4" in 0|1) sysctl -w net.ipv4.ip_forward="\$V4" >/dev/null 2>&1 || true ;; esac
     case "\$V6" in 0|1) sysctl -w net.ipv6.conf.all.forwarding="\$V6" >/dev/null 2>&1 || true ;; esac
   fi
@@ -782,10 +794,20 @@ grep -v -e '^cert=' -e '^script=' -e '^update=' -e '^ca=' "\$TMP" > "\$TMPD/core
 # следующим опросом, иначе панель считала бы ноду отставшей до новой правки.
 report() {
   HASH=\$(sha256sum "$DIR/state" 2>/dev/null | cut -d' ' -f1)
-  SENT="\$HASH \$SCRIPT_V \$AGENT_RELEASE"
+  CUTS=\$(can_cut)
+  SENT="\$HASH \$SCRIPT_V \$AGENT_RELEASE \$CUTS"
   [ -n "\$HASH" ] && [ "\$SENT" != "\$(cat "$DIR/reported" 2>/dev/null)" ] || return 0
-  if agent_curl -fsS --max-time 10 -X POST "\$API/applied?h=\$HASH&s=\$SCRIPT_V&r=\$AGENT_RELEASE&k=\$(can_cut)" >/dev/null 2>&1; then
+  if agent_curl -fsS --max-time 10 -X POST "\$API/applied?h=\$HASH&s=\$SCRIPT_V&r=\$AGENT_RELEASE&k=\$CUTS" >/dev/null 2>&1; then
     printf '%s\n' "\$SENT" > "$DIR/reported" || true
+  fi
+}
+# То же о самом агенте, без хеша: задание может не встать никогда, а панель при
+# этом считала бы, что на ноде прежний релиз, и предлагала бы обновить его снова.
+report_release() {
+  SENT="\$SCRIPT_V \$AGENT_RELEASE"
+  [ "\$SENT" != "\$(cat "$DIR/reported-release" 2>/dev/null)" ] || return 0
+  if agent_curl -fsS --max-time 10 -X POST "\$API/applied?h=&s=\$SCRIPT_V&r=\$AGENT_RELEASE&k=\$(can_cut)" >/dev/null 2>&1; then
+    printf '%s\n' "\$SENT" > "$DIR/reported-release" || true
   fi
 }
 
@@ -797,6 +819,7 @@ if cmp -s "\$TMPD/core" "$DIR/state"; then report; rm -f "\$TMP" "\$TMPD/core"; 
 # врала бы: вернули в панели старое задание - и агент счел бы его уже примененным,
 # оставив на ноде лишний маршрут.
 rm -f "$DIR/state" "$DIR/reported"
+report_release
 
 # Форвардинг нужен любому узлу, раздающему маршруты (subnet-роутер) — без ip_forward
 # пакеты молча дропаются. Закрепляем в sysctl.d, чтобы пережило ребут.
@@ -825,8 +848,12 @@ else
 fi
 if [ -n "\$USE_EXIT" ]; then
   if [ -n "\$INBOUND_BAD" ]; then
-    echo "NodeRoost: выход через шлюз не включен - не встали правила для входящих соединений, и сервер перестал бы отвечать по внешнему адресу." >&2
-    command -v iptables >/dev/null 2>&1 || echo "NodeRoost: на этой машине нет iptables - поставьте его, агент повторит сам." >&2
+    echo "NodeRoost: не встали правила для входящих соединений, с выходом через шлюз сервер не отвечает по внешнему адресу. Не включаю его; если он уже был включен, он остался." >&2
+    if command -v iptables >/dev/null 2>&1; then
+      echo "NodeRoost: если iptables поставлен позже Tailscale, перезагрузите сервер - агент повторит сам." >&2
+    else
+      echo "NodeRoost: на этой машине нет iptables - поставьте его и перезагрузите сервер, агент повторит сам." >&2
+    fi
     exit 1
   fi
   \$TS_LIMIT tailscale set --exit-node="\$USE_EXIT" --exit-node-allow-lan-access
@@ -906,6 +933,10 @@ printf 'header = "X-NodeRoost-Agent: %s"\n' "$AGENT_TOKEN" \
 [ -f "$DIR/state" ] && ok "состояние применено" || bad "состояние не получено"
 
 echo
+command -v openssl >/dev/null 2>&1 || {
+  echo "NodeRoost: на машине нет openssl - без него агент не обновится из панели и не поставит" >&2
+  echo "  сертификаты. Поставьте пакет openssl, остальное агент сделает сам." >&2
+}
 if [ "$fail" = 0 ]; then
   echo "NodeRoost: агент установлен. Маршруты и exit теперь настраиваются в панели."
 else
@@ -944,6 +975,7 @@ if [ -f /lib65/noderoost-agent/panel-route ] \
 fi
 rm -f /etc/systemd/system/noderoost-agent.service /etc/systemd/system/noderoost-agent.timer
 systemctl daemon-reload 2>/dev/null
+systemctl reset-failed noderoost-agent.service 2>/dev/null
 # снять connmark-правила сохранения inbound (иначе повиснут после удаления агента)
 MARK=0x1
 while ip rule del fwmark $MARK/$MARK table main priority 5200 2>/dev/null; do :; done
@@ -966,18 +998,19 @@ while ip -6 rule del priority 5190 2>/dev/null; do :; done
 # Корень панели из доверенных убираем: агента снимают, чтобы машина перестала
 # подчиняться панели, — оставленный корень означал бы, что она по-прежнему
 # доверяет всему, что панель подпишет.
-for d in /usr/local/share/ca-certificates /etc/pki/ca-trust/source/anchors; do
+for d in /usr/local/share/ca-certificates /etc/pki/ca-trust/source/anchors \
+  /etc/pki/trust/anchors /etc/ca-certificates/trust-source/anchors; do
   [ -f "$d/noderoost-ca.crt" ] && rm -f "$d/noderoost-ca.crt"
 done
+# update-ca-certificates оставляет ссылки на удаленный файл
+find /etc/ssl/certs -maxdepth 1 -type l -lname '*noderoost-ca.*' -exec rm -f {} + 2>/dev/null
 # Закрепленный панелью форвардинг тоже снимаем, возвращая значения, которые были
 # до нее (без записи о них текущие не трогаем - см. apply.sh).
+@@FORWARDING_IN_USE@@
 if [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
   rm -f /etc/sysctl.d/99-noderoost-exit.conf
   if read -r V4 V6 < /lib65/noderoost-agent/forward.prev; then
-    if [ -e /sys/class/net/docker0 ] || [ -e /sys/class/net/cni0 ] \
-       || [ -S /var/run/docker.sock ] || [ -S /run/containerd/containerd.sock ]; then
-      V4=; V6=
-    fi
+    if forwarding_in_use; then V4=; V6=; fi
     case "$V4" in 0|1) sysctl -w net.ipv4.ip_forward="$V4" >/dev/null 2>&1 ;; esac
     case "$V6" in 0|1) sysctl -w net.ipv6.conf.all.forwarding="$V6" >/dev/null 2>&1 ;; esac
   fi 2>/dev/null
@@ -985,9 +1018,23 @@ fi
 update-ca-certificates >/dev/null 2>&1 || update-ca-trust extract >/dev/null 2>&1
 rm -rf /lib65/noderoost-agent
 echo "NodeRoost: агент снят, сертификат CA панели убран из доверенных."
+echo "Маршруты и роль шлюза нода объявляет прежние; убрать: tailscale set --advertise-routes= --advertise-exit-node=false"
 echo "Сертификаты сервисов в /etc/noderoost/certs оставлены — они ещё работают, пока не истекут."
 """
 
+
+# Нужен ли форвардинг кому-то, кроме панели: контейнерам, виртуалкам (мост),
+# WireGuard - или его включил файлом администратор. Общий текст для агента и для
+# его удаления; без знаков доллара - в агенте он лежит внутри heredoc.
+_FORWARDING_IN_USE = r"""forwarding_in_use() {
+  [ -S /var/run/docker.sock ] || [ -S /run/containerd/containerd.sock ] \
+  || ls -d /sys/class/net/*/bridge >/dev/null 2>&1 \
+  || grep -qs '^DEVTYPE=wireguard' /sys/class/net/*/uevent \
+  || grep -qsE '^[[:space:]]*-?net[./](ipv4[./]ip_forward|ipv[46][./]conf[./]all[./]forwarding)[[:space:]]*=[[:space:]]*1' \
+    /etc/sysctl.conf /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/local/lib/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf
+}"""
+TEMPLATE = TEMPLATE.replace("@@FORWARDING_IN_USE@@", _FORWARDING_IN_USE)
+_REMOVE = _REMOVE.replace("@@FORWARDING_IN_USE@@", _FORWARDING_IN_USE)
 
 # С какого релиза агент обрывает соединения, на которые больше нет правил.
 SESSIONS_RELEASE = 18

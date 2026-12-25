@@ -60,6 +60,10 @@ if ! command -v tailscale >/dev/null 2>&1; then
     echo "NodeRoost: для процессора $ARCH готового клиента нет — поставьте Tailscale сами и повторите." >&2
     exit 1
   fi
+  command -v tar >/dev/null 2>&1 || {
+    echo "NodeRoost: на машине нет tar - поставьте его и повторите." >&2
+    exit 1
+  }
   echo "NodeRoost: ставлю Tailscale $VER ($A)…"
   TMP="$NRTMP/pkg"
   mkdir "$TMP"
@@ -134,6 +138,14 @@ if ! tailscale up --reset --login-server="$LOGIN" --authkey="file:$NRTMP/key" --
     fi
 fi
 rm -f "$NRTMP/nr-up.err" "$AGENT_STATE"
+# Агент прежней панели в новой сети не нужен: через минуту он вернул бы сюда
+# маршруты и выход, которые ему задает она.
+AGENT_SH=/lib65/noderoost-agent/apply.sh
+if [ -f "$AGENT_SH" ] && ! grep -qF "API=\"${LOGIN%/}/agent/" "$AGENT_SH"; then
+    systemctl disable --now noderoost-agent.timer >/dev/null 2>&1 || true
+    systemctl stop noderoost-agent.service >/dev/null 2>&1 || true
+    echo "NodeRoost: на машине был агент другой панели - остановлен. Нужны маршруты или сертификаты - поставьте агента из карточки ноды." >&2
+fi
 # Докладываем то, ЧТО ЕСТЬ, а не то, что просили. На машине, уже подключённой к
 # этой сети, `tailscale up` возвращает 0 при любом ключе — ключ ей не нужен, и
 # скрипт с просроченным ключом бодро писал «нода подключена», хотя в панели не
@@ -483,6 +495,12 @@ elif [ -d /usr/local/share/ca-certificates ]; then
 elif [ -d /etc/pki/ca-trust/source/anchors ]; then
   install -m644 "$NRTMP/noderoost-ca.crt" /etc/pki/ca-trust/source/anchors/noderoost-ca.crt
   update-ca-trust extract >/dev/null 2>&1 || CA_FAIL=1
+elif [ -d /etc/pki/trust/anchors ]; then  # openSUSE
+  install -m644 "$NRTMP/noderoost-ca.crt" /etc/pki/trust/anchors/noderoost-ca.crt
+  update-ca-certificates >/dev/null 2>&1 || CA_FAIL=1
+elif [ -d /etc/ca-certificates/trust-source/anchors ]; then  # Arch
+  install -m644 "$NRTMP/noderoost-ca.crt" /etc/ca-certificates/trust-source/anchors/noderoost-ca.crt
+  update-ca-trust extract >/dev/null 2>&1 || CA_FAIL=1
 else
   CA_FAIL=1
   cp "$NRTMP/noderoost-ca.crt" ./noderoost-ca.crt 2>/dev/null || true
@@ -567,7 +585,6 @@ def ca_block(os_name: str, ca_pem: str) -> str:
     return tpl.replace("@@CAPEM@@", ca_pem)
 
 
-OSES = ("linux", "windows", "macos", "android")
 
 _TEMPLATES = {
     "windows": _WINDOWS_TEMPLATE,

@@ -92,6 +92,10 @@ const EN: Record<string, string> = {
     'A row with an address has no name: enter it or delete the row.',
   'Заказано, осталось обновить: {count}': 'Ordered, still to update: {count}',
   'не действует': 'not valid',
+  'скоро кончится: выпустите корень заново': 'ends soon: issue a new root',
+  'сеть раздает {name}': 'served by {name}',
+  'headscale отдает одну сеть всем через одну ноду. Трафик этого направления тоже идет через нее.':
+    'headscale gives a network to everyone through a single node. Traffic of this direction goes through it too.',
   'Перезагрузить': 'Reload',
   'Панель обновлена, а страница открыта с прежней версией':
     'The panel was updated, but this page still runs the previous version',

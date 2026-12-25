@@ -55,6 +55,9 @@ export function RoutingPage({ onUnauthorized }: Props) {
   // свёрнутые группы направлений: при нескольких правилах на одно устройство
   // имя повторялось в каждой строке и таблица росла без пользы
   const [folded, setFolded] = useState<Set<string>>(new Set())
+  // направление через другую ноду, которая уже раздает эти же адреса
+  const rival = (d: Direction) =>
+    dirs.find((o) => o.active && o.via !== d.via && o.ips.some((ip) => d.ips.includes(ip)))
   const toggleFold = (k: string) =>
     setFolded((prev) => {
       const next = new Set(prev)
@@ -523,6 +526,13 @@ export function RoutingPage({ onUnauthorized }: Props) {
                               >
                                 {t('нет агента')}
                               </button>
+                            ) : !d.active && rival(d) ? (
+                              <span
+                                className="tag-chip tag-warn"
+                                title={t('headscale отдает одну сеть всем через одну ноду. Трафик этого направления тоже идет через нее.')}
+                              >
+                                {t('сеть раздает {name}', { name: nodeName(rival(d)!.via) })}
+                              </span>
                             ) : d.active ? (
                               <span className="tag-chip">{t('работает')}</span>
                             ) : (

@@ -26,7 +26,9 @@ def create_engine_and_factory(
     if url.get_backend_name() == "postgresql":
         # Запрос держит соединение, и пока ждет замок политики или headscale.
         # Пятнадцати по умолчанию не хватало; у Postgres их 100.
-        options = {"pool_size": 10, "max_overflow": 30}
+        # pre_ping: после перезапуска базы первый запрос по старому соединению
+        # отвечал 500.
+        options = {"pool_size": 10, "max_overflow": 30, "pool_pre_ping": True}
         # По умолчанию 60 с: пока база недоступна, каждый запрос панели висел минуту.
         options["connect_args"] = {"timeout": 10}
     engine = create_async_engine(db_url, **options)

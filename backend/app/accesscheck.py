@@ -172,8 +172,10 @@ async def check(
             return result("blocked", matched)
         active, pending = _route_for(inp.nodes, addr)
         # Предложенный, но не одобренный маршрут не в счет, если сеть раздает
-        # другая нода: туда источник ходит через нее, и решают правила.
-        if any(n is src for n in (active or pending)):
+        # другая нода: туда источник ходит через нее, и решают правила. Пока та
+        # не на связи, headscale маршрут не отдает, и источник ходит напрямую.
+        serving = [n for n in active if is_online(n)]
+        if any(n is src for n in (serving or [*active, *pending])):
             note("own_network", _name(src))
             return result("direct", matched)
         if addr.is_global:

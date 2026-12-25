@@ -2,6 +2,7 @@
 
 import html
 import logging
+import time
 from datetime import datetime, timezone
 
 import httpx
@@ -32,6 +33,21 @@ _hs_down_since: datetime | None = None  # начало текущей недос
 # молчание считаем не раньше этого момента: иначе после любого простоя панели
 # дольше agent_silent_minutes все агенты разом «молчали» и будили пачкой.
 _STARTED = datetime.now(timezone.utc)
+
+# Часы и time.monotonic() прошлой сверки: по ним виден перевод часов.
+_clock: tuple[datetime, float] | None = None
+_CLOCK_JUMP = 60  # секунд расхождения
+
+
+def _clock_jumped(now: datetime) -> bool:
+    """Перевели ли часы с прошлого вызова (пауза ВМ, NTP, правка руками)."""
+    global _clock
+    mono, prev = time.monotonic(), _clock
+    _clock = (now, mono)
+    return prev is not None and abs(
+        (now - prev[0]).total_seconds() - (mono - prev[1])
+    ) > _CLOCK_JUMP
+
 
 # Сколько имен перечислять в одном сообщении: при массовой аварии полный список
 # не влезал в 4096 символов Telegram, и терялось самое важное сообщение.
@@ -88,6 +104,26 @@ def _err_text(exc: Exception, *secrets: str) -> str:
     return _redact(msg, *secrets)
 
 
+class Unconfirmed(str):
+    """Запрос ушел, а ответа не дождались: канал мог принять сообщение."""
+
+
+# Сколько раз подряд канал принял запрос и не ответил вовремя.
+_silent: dict[str, int] = {}
+SILENT_TRIES = 3
+
+
+def _failure(channel: str, exc: Exception, text: str) -> str:
+    """Канал, который принимает сообщения, но отвечает дольше таймаута, получал
+    «офлайн» каждую минуту, а «снова онлайн» не получал вовсе. После нескольких
+    повторов считаем, что он сообщения принимает."""
+    if not isinstance(exc, httpx.ReadTimeout):
+        _silent.pop(channel, None)
+        return text
+    _silent[channel] = _silent.get(channel, 0) + 1
+    return Unconfirmed(text) if _silent[channel] >= SILENT_TRIES else text
+
+
 async def send_alert(cfg: dict, text: str, link: str | None = None) -> list[str]:
     """Шлёт текст во все настроенные каналы. link (URL панели) — если задан, в
     Telegram слово «NodeRoost» станет ссылкой (HTML parse mode); вебхуку уходит
@@ -109,9 +145,10 @@ async def send_alert(cfg: dict, text: str, link: str | None = None) -> list[str]
             url = telegram_url(base, token, "sendMessage")
             response = await alert_request("POST", url, json=payload, read_body=True)
             response.raise_for_status()
+            _silent.pop("telegram", None)
         except Exception as exc:  # noqa: BLE001 — алерт не должен ронять цикл
             msg = _err_text(exc, token, url, base)
-            errors.append(f"Telegram: {msg}")
+            errors.append(_failure("telegram", exc, f"Telegram: {msg}"))
             log.warning("Telegram-алерт не отправлен: %s", msg)
 
     if cfg.get("webhook"):
@@ -121,9 +158,10 @@ async def send_alert(cfg: dict, text: str, link: str | None = None) -> list[str]
                 body["link"] = link
             response = await alert_request("POST", cfg["webhook"], json=body)
             response.raise_for_status()
+            _silent.pop("webhook", None)
         except Exception as exc:  # noqa: BLE001
             msg = _err_text(exc, cfg["webhook"])
-            errors.append(f"Webhook: {msg}")
+            errors.append(_failure("webhook", exc, f"Webhook: {msg}"))
             log.warning("Вебхук-алерт не отправлен: %s", msg)
     return errors
 
@@ -167,7 +205,7 @@ def all_failed(cfg: dict, errors: list[str]) -> bool:
     channels = int(bool(cfg.get("telegram_token") and cfg.get("telegram_chat"))) + int(
         bool(cfg.get("webhook"))
     )
-    return channels > 0 and len(errors) >= channels
+    return channels > 0 and sum(not isinstance(e, Unconfirmed) for e in errors) >= channels
 
 
 def _plural_ru(n: int, one: str, few: str, many: str) -> str:
@@ -255,7 +293,7 @@ async def reconcile_selfcheck(
     else:
         now = datetime.now(timezone.utc)
         _hs_fail_streak += 1
-        if _hs_down_since is None:
+        if _hs_down_since is None or _hs_down_since > now:  # часы перевели назад
             _hs_down_since = now
         if _hs_up is False or _hs_fail_streak < misses:
             return None  # уже отчитались / ещё дребезг
@@ -312,7 +350,10 @@ async def reconcile_agents(
     minutes = settings.agent_silent_minutes
     if minutes <= 0:
         return []
+    global _STARTED
     now = datetime.now(timezone.utc)
+    if _clock_jumped(now) or _STARTED > now:
+        _STARTED = now  # по таким часам прежние отметки агентов несравнимы
     cfg_alerts = await settings_store.get_alert_config(session, settings)
     # Короткие сбои сети не будят и тут: агент на той стороне провала молчит
     # столько же, сколько длится провал.
@@ -341,6 +382,8 @@ async def reconcile_agents(
             continue
         if not online.get(nid, True):  # нода лежит — про это уже отчитались
             continue
+        if last > now:  # отметка из будущего: часы перевели назад
+            last = _STARTED
         # пока панель не работала, отметиться было негде - это не молчание агента
         since = max(last, _STARTED, returned.get(nid, _STARTED))
         quiet_min = int((now - since).total_seconds() // 60)
@@ -468,6 +511,8 @@ async def reconcile_nodes(
             continue
         statuses[nid] = prev
         prev.name = name  # держим имя актуальным
+        if prev.changed_at is not None and _aware(prev.changed_at) > now:
+            prev.changed_at = now  # часы перевели назад: иначе алерт ждал бы, пока они догонят
         if online:
             _down_streak.pop(nid, None)
             if not prev.online:

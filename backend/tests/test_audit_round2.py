@@ -61,12 +61,14 @@ def _restore_forwarding_script(tmp_path, docker_marker: bool) -> str:
     start = agent.TEMPLATE.index("restore_forwarding() {")
     body = agent.TEMPLATE[start:agent.TEMPLATE.index("\n}\n", start) + 3]
     body = body.replace("\\$", "$").replace("$DIR", str(tmp_path))
-    marker = tmp_path / "docker0"
     if docker_marker:
-        marker.write_text("")
-    for path in ("/sys/class/net/docker0", "/sys/class/net/cni0",
-                 "/var/run/docker.sock", "/run/containerd/containerd.sock"):
-        body = body.replace(path, str(marker))
+        (tmp_path / "net" / "docker0" / "bridge").mkdir(parents=True)
+    # настоящие интерфейсы и настройки машины, где идут тесты, не читаем
+    in_use = agent._FORWARDING_IN_USE
+    for path, own in (("/sys/class/net", "net"), ("/var/run/", "none/"), ("/run/", "none/"),
+                      ("/etc/sysctl", "sysctl"), ("/usr/", "none/")):
+        in_use = in_use.replace(path, f"{tmp_path}/{own}")
+    body = in_use + "\n" + body
     log = tmp_path / "sysctl.log"
     return f'sysctl() {{ echo "$*" >> "{log}"; }}\n{body}restore_forwarding\n'
 

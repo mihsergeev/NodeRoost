@@ -114,8 +114,8 @@ def node(tmp_path):
              f'AGENT_TOKEN=fake-token\ncat > "$DIR/apply.sh" <<EOF\n' + body.split("\nEOF\n", 1)[0] + "\nEOF\n")
     subprocess.run([SH], input=build.encode(), check=True)
 
-    def run(use_exit="100.64.0.9", **env):
-        (tmp_path / "answer").write_text(agent.state_body([], False, use_exit), encoding="utf-8")
+    def run(use_exit="100.64.0.9", extra="", **env):
+        (tmp_path / "answer").write_text(agent.state_body([], False, use_exit) + extra, encoding="utf-8")
         for name in ("tailscale", "reports", "ip"):
             (tmp_path / name).unlink(missing_ok=True)
         done = subprocess.run(
@@ -126,8 +126,11 @@ def node(tmp_path):
             path = tmp_path / name
             return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
+        sent = lines("reports")
         return SimpleNamespace(rc=done.returncode, err=done.stderr, rules=lines("rules"),
-                               tailscale=lines("tailscale"), reports=lines("reports"),
+                               tailscale=lines("tailscale"),
+                               reports=[r for r in sent if "h=&" not in r],
+                               releases=[r for r in sent if "h=&" in r],
                                saved=(home / "state").exists())
 
     run.box, run.bin = tmp_path, bindir
@@ -139,7 +142,7 @@ def test_exit_is_not_enabled_when_the_server_would_stop_answering(node):
     # iptables на машине может и быть, поэтому отказывает он сам, а не его отсутствие
     (node.bin / "iptables").write_text("#!/bin/sh\nexit 4\n", encoding="utf-8")
     done = node()
-    assert done.rc == 1 and "выход через шлюз не включен" in done.err
+    assert done.rc == 1 and "не встали правила" in done.err
     assert not any("--exit-node=1" in c for c in done.tailscale)
     # «применено» панели не говорим и повторим в следующий раз
     assert not done.saved and not done.reports
@@ -515,7 +518,12 @@ async def test_delete_with_a_lost_answer_is_finished(session, monkeypatch):
         raise HeadscaleError("bad gateway", status_code=502)
 
     monkeypatch.setattr(api_nodes, "apply_policy", nothing)
-    monkeypatch.setattr(api_nodes, "_release_dns_routes", nothing)
+    released = []
+
+    async def release(_session):
+        released.append(1)
+
+    monkeypatch.setattr(api_nodes, "_release_dns_routes", release)
     hs.get_node = get_node
     request = SimpleNamespace(client=None, headers={})
     hs.delete_node = refused
@@ -524,3 +532,4 @@ async def test_delete_with_a_lost_answer_is_finished(session, monkeypatch):
     hs.delete_node = gone
     await api_nodes.delete_node("5", request, USER, session)
     assert (await session.scalars(select(NodeMetricSample.total))).all() == [0]
+    assert released == [1]

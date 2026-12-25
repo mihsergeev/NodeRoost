@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import itertools
 import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +40,9 @@ TIMEOUT = 10.0
 # На каком подряд опросе то же соединение считаем не поддавшимся: первый раз
 # просим оборвать, второй - если агент не успел или клиент пришел снова.
 FAILED_AFTER = 3
+# Сколько соединений одной ноды помним. Список присылает сама нода: без потолка
+# взломанная раздувала бы память панели.
+MAX_ASKED = 4000
 
 # Что просили оборвать в прошлый раз: {id ноды: {(id клиента, порт): раз подряд}}.
 # Журналу нужна одна запись на соединение, а не по записи в минуту. Только в
@@ -172,7 +176,8 @@ async def _record(
     before = _asked.get(node_id, {})
     times = {key: before.get(key, 0) + 1 for key in now}
     if portion is not None:
-        times |= {key: n for key, n in before.items() if key not in portion}
+        rest = ((key, n) for key, n in before.items() if key not in portion)
+        times |= dict(itertools.islice(rest, max(0, MAX_ASKED - len(times))))
     if times:
         _asked[node_id] = times
     else:

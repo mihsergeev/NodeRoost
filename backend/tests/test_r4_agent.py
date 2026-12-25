@@ -123,22 +123,22 @@ def box(tmp_path):
 def test_ipv6_inbound_replies_bypass_exit_and_repeat_adds_nothing(box):
     for _ in range(3):
         s = box()
-    assert s["v6"] == [PRE.format("eth0"), OUT]
-    assert s["v4"] == [PRE.format("eth0"), OUT]
+    assert s["v6"] == [OUT, PRE.format("eth0")]
+    assert s["v4"] == [OUT, PRE.format("eth0")]
     assert sorted(s["rules"]) == [RULE4, RULE6]
 
 
 @needs_sh
 def test_ipv6_wan_is_its_own_interface(box):
     s = box(wan="eth0", wan6="he-ipv6")
-    assert s["v6"] == [PRE.format("he-ipv6"), OUT]
-    assert s["v4"] == [PRE.format("eth0"), OUT]
+    assert s["v6"] == [OUT, PRE.format("he-ipv6")]
+    assert s["v4"] == [OUT, PRE.format("eth0")]
 
 
 @needs_sh
 def test_ipv6_only_node_is_covered(box):
     s = box(wan="", wan6="eth0")
-    assert s["v4"] == [] and s["v6"] == [PRE.format("eth0"), OUT]
+    assert s["v4"] == [] and s["v6"] == [OUT, PRE.format("eth0")]
     assert s["rules"] == [RULE6]
 
 
@@ -147,7 +147,7 @@ def test_lost_ipv6_default_route_clears_ipv6_marking(box):
     box()
     s = box(wan6="")
     assert s["v6"] == [] and s["rules"] == [RULE4]
-    assert s["v4"] == [PRE.format("eth0"), OUT]
+    assert s["v4"] == [OUT, PRE.format("eth0")]
 
 
 @needs_sh

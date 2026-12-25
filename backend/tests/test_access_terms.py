@@ -352,6 +352,11 @@ async def test_only_a_route_both_offered_and_approved_counts(checker, hs):
     hs.nodes[4].update(availableRoutes=["10.9.0.0/16"], approvedRoutes=[])
     own = await _check(c, h, src="5", dst_ip="10.9.1.1")
     assert own["verdict"] == "direct" and _codes(own["notes"]) == ["own_network"]
+    # сеть раздает другая нода: пока она на связи, идем через нее, иначе напрямую
+    router.update(availableRoutes=["10.9.0.0/16"], approvedRoutes=["10.9.0.0/16"], online=True)
+    assert (await _check(c, h, src="5", dst_ip="10.9.1.1"))["verdict"] == "blocked"
+    router["online"] = False
+    assert (await _check(c, h, src="5", dst_ip="10.9.1.1"))["verdict"] == "direct"
 
 
 async def test_check_knows_the_exit_gateway(checker, hs, api):  # noqa: F811

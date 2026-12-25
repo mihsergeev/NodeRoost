@@ -250,7 +250,7 @@ def needs_renewal(
     if cert is None:
         return True
     if cert.status == "error" and cert.updated_at:
-        return datetime.now(timezone.utc) - _utc(cert.updated_at) > RETRY_AFTER_ERROR
+        return abs(datetime.now(timezone.utc) - _utc(cert.updated_at)) > RETRY_AFTER_ERROR
     if cert.status != "ok" or not cert.cert_pem:
         return True
     if cert.not_after is None:

@@ -351,7 +351,7 @@ async def refresh(
     dirty = False
     for did, d in directions.items():
         last = _parse_ts(d.get("resolved_at"))
-        if not force and last is not None and now - last < REFRESH_AFTER:
+        if not force and last is not None and abs(now - last) < REFRESH_AFTER:
             continue
         ips, err = await resolve_dst(d.get("dst", ""))
         d["resolved_at"] = now.isoformat()

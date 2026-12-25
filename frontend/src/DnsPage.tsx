@@ -664,7 +664,12 @@ export function DnsPage({ onUnauthorized }: Props) {
             )}
             <div className="info-row">
               <span className="muted small">{t('Действует до')}</span>
-              <span>{recs.ca.not_after}</span>
+              <span>
+                {recs.ca.not_after}
+                {Date.parse(recs.ca.not_after) - Date.now() < 60 * 864e5 && (
+                  <span className="tag-chip tag-warn">{t('скоро кончится: выпустите корень заново')}</span>
+                )}
+              </span>
             </div>
             <div className="info-row">
               <span className="muted small">{t('Отпечаток SHA-256')}</span>

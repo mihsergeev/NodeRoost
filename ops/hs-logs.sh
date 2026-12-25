@@ -37,7 +37,10 @@ cd "$APP_DIR"
 # снова что-то подложить, запись просто не состоится.
 TMP=$(mktemp /run/noderoost-hslogs.XXXXXX)
 trap 'rm -f "$TMP"' EXIT
-docker compose logs --no-color --tail 400 headscale > "$TMP" 2>&1 || true
+# Без удачных запросов самой панели: каждый опрос агента дает такую строку, и при
+# сотне нод последние 400 строк охватывали бы несколько минут.
+docker compose logs --no-color --tail 20000 headscale 2>&1 \
+    | grep -vE 'http request .* path=/api/v1/.* status=2' | tail -n 400 > "$TMP" || true
 rm -f "$OUT"
 # Права - через umask при создании, не chmod после: chmod по пути пошел бы за
 # симлинком, который бэкенд успел бы подложить вместо только что созданного файла.

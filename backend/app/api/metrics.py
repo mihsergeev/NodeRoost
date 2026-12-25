@@ -29,7 +29,7 @@ def _bucket_seconds(range_seconds: float, base: int, max_points: int = 350) -> i
     return _NICE_STEPS[-1]
 
 
-def _bin(samples: list[NodeMetricSample], step: int) -> list[HistoryPoint]:
+def _bin(samples: list, step: int) -> list[HistoryPoint]:
     # bucket -> [sum_online, count, max_total]
     buckets: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0])
     for s in samples:
@@ -54,9 +54,10 @@ def _bin(samples: list[NodeMetricSample], step: int) -> list[HistoryPoint]:
 async def history(session: SessionDep, _: CurrentUser, hours: int = 24) -> MetricsHistory:
     hours = max(1, min(hours, 24 * 90))
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    # Колонки, а не объекты: 90 дней поминутно собирались секунду и держали панель.
     rows = list(
-        await session.scalars(
-            select(NodeMetricSample)
+        await session.execute(
+            select(NodeMetricSample.ts, NodeMetricSample.online, NodeMetricSample.total)
             .where(NodeMetricSample.ts >= since)
             .order_by(NodeMetricSample.ts)
         )

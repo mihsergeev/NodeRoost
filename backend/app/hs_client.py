@@ -665,16 +665,6 @@ class HeadscaleClient:
             v0,
         )
 
-    async def delete_apikey(self, prefix: str) -> None:
-        async def v0():
-            kid = await self._v0_apikey_id(prefix)
-            await self._delete(f"{V0}/api-keys/{self._nid(kid)}")
-
-        await self._dual(
-            lambda: self._delete(f"{V1}/apikey/{self._nid(prefix)}"),
-            v0,
-        )
-
     # --- ACL-политика (только в policy.mode: database) ---
 
     async def get_policy(self) -> dict:

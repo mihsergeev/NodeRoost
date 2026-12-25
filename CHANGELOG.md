@@ -5,6 +5,60 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.40.0] - 2026-12-25
+
+### Security
+
+- Access revoked in one window came back when an older window was saved: exit through a gateway and approved routes were stored as a whole list. The server now applies only what was changed in this window.
+- `ops/install.sh`, run again as root, followed links in the data directory that the backend can write to. A compromised backend could have a file outside of it overwritten.
+- The API key that the panel itself uses could be expired by its prefix with extra characters, and the panel lost Headscale.
+- The size and content limits of `ops/restore.sh` hold for specially crafted archives too.
+- A compromised node can no longer fill the memory of the panel with reports about its connections.
+
+### Fixed
+
+- DNS records: after "Allow access" on this page, saving could silently undo names changed in another window (a regression of 0.39.0). A row with an address but no name is reported instead of being dropped.
+- A public DNS name of a node that was deleted past the panel stopped resolving on all nodes if no global DNS servers are set. Its route is now removed as after a deletion in the panel.
+- "Check access" said "blocked" for a node in the same local network when the node serving that network was offline (a regression of 0.39.0).
+- The first request after a restart of the database got 500.
+- Alerts:
+  - A channel that takes a message but answers after the timeout got "offline" every minute and never got "back online". Now it is repeated at most three times.
+  - A changed server clock raises no false alerts about agents and does not delay an alert about a server.
+  - A broken `offsite.env`, or one with wrong permissions, raises an alert. The offsite backup used to stop silently.
+- Agent, release 21:
+  - A node on which the rules for forced exit could not be set was shown as outdated forever. The agent now reports its release separately from the task.
+  - If `iptables` was installed after Tailscale, the agent added one more rule every minute and gave wrong advice. It no longer adds them and asks to reboot the server.
+  - Taking away the router role, or the agent itself, no longer turns off forwarding that an administrator, WireGuard, virtual machines or containers need.
+  - After the panel is restored from an older archive, the agent reports its release again.
+  - The CA certificate is installed on openSUSE and Arch too.
+  - The installer explains at once that systemd is required, and warns if there is no `openssl`.
+  - Removing the agent leaves no broken certificate links and no failed unit.
+- Joining a node: an agent of another panel is stopped. It used to announce its routes in the new network a minute later. A missing `tar` gets an explanation.
+- Interface:
+  - The menu fits screens up to 1100 px wide.
+  - If the answer to issuing a CA root is lost, the page shows the new fingerprint instead of the old one.
+  - A loading error no longer looks like an empty list.
+  - Expired API keys are marked and have no "Revoke" button.
+  - "Update agents" shows that the update is ordered. It could be pressed again and again.
+  - A direction whose network is already served by another node says so instead of "applying…" forever.
+  - The rest of the log details are translated into English.
+
+### Added
+
+- An alert 60 days before the end of the CA root, and a mark in the DNS section. On that day all internal names stop opening at once.
+- A tab that was open during an update of the panel offers to reload.
+- The window for adding a server warns not to close it before the node connects: otherwise the node ends up in Devices.
+
+### Changed
+
+- Headscale logs in the panel leave out successful requests of the panel itself. With many nodes they pushed out everything else.
+- flag-icons 7.10.0.
+
+### Upgrade notes
+
+- Agents can be updated to release 21 from the node cards.
+- If a public name does not resolve on the nodes and its node was deleted before 0.39.0, look for it in `dns.nameservers.split` in `data/headscale/config/config.yaml` and delete the line. The panel cannot tell it from one added by hand.
+
 ## [0.39.0] - 2026-12-25
 
 **If the panel was installed with `ops/install.sh`, the update may stop with `fatal: refusing to merge unrelated histories`.** Run this once and update again (use your own directory if it is not `/opt/noderoost`):

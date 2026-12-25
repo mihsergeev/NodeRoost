@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_audit_r7 import SH, needs_sh, node  # noqa: F401 - node это фикстура
+
 OPS = Path(__file__).resolve().parents[2] / "ops"
 API = "hskey" + "-api-"
 
@@ -188,3 +190,253 @@ async def test_only_what_was_added_here_asks_for_the_password(session, monkeypat
     # 6 отозвали в другом окне, здесь его галка просто осталась
     await api_nodes._set_exit_clients("5", ExitClientsIn(devices=["6"], base=["6"]), USER, session, False)
     assert not ((await settings_store.get_node_meta(session)).get("6") or {}).get("exit_via")
+
+
+# --- агент 21 ---
+
+
+@needs_sh
+def test_agent_tells_its_release_even_when_the_task_cannot_be_applied(node):
+    """Нода с несовместимым iptables вечно числилась устаревшей."""
+    (node.bin / "iptables").write_text("#!/bin/sh\nexit 4\n", encoding="utf-8")
+    first = node()
+    assert first.rc == 1 and len(first.releases) == 1 and not first.reports
+    assert "перезагрузите сервер" in first.err
+    assert not node().releases  # один раз, а не каждую минуту
+
+
+@needs_sh
+def test_iptables_that_cannot_set_output_leaves_nothing_behind(node):
+    tool = node.bin / "iptables"
+    tool.write_text(tool.read_text(encoding="utf-8").replace(
+        "case \"$op\" in", "case \"$op $*\" in *OUTPUT*) exit 4;; esac\ncase \"$op\" in", 1), encoding="utf-8")
+    for _ in range(3):
+        assert node().rules == []
+
+
+@needs_sh
+def test_release_the_panel_forgot_is_reported_again(node):
+    from app import agent
+
+    assert len(node().reports) == 1
+    assert not node().reports
+    again = node(extra=f"update={agent.release()}\n")
+    assert len(again.reports) == 1
+
+
+async def test_report_without_a_task_changes_only_the_release(session):
+    from app import settings_store
+
+    await settings_store.set_agent_all(session, {"1": {"token": "t" * 32, "update": 21}})
+    await settings_store.mark_agent_applied(session, "t" * 32, "", "abc", 21, True)
+    cfg = (await settings_store.get_agent_all(session))["1"]
+    assert cfg["release"] == 21 and "update" not in cfg
+    assert not cfg.get("last_applied") and not cfg.get("applied_hash")
+    await settings_store.mark_agent_applied(session, "t" * 32, "f" * 64, "abc", 21, True)
+    cfg = (await settings_store.get_agent_all(session))["1"]
+    assert cfg["last_applied"] and cfg["applied_hash"] == "f" * 64
+    await settings_store.mark_agent_applied(session, "t" * 32, "", "abc", 21, True)
+    assert (await settings_store.get_agent_all(session))["1"]["applied_hash"] == "f" * 64
+
+
+@needs_sh
+@pytest.mark.parametrize("path, text, busy", [
+    ("sysctl.d/50-wg.conf", "net.ipv4.ip_forward = 1\n", True),
+    ("sysctl.conf", "net/ipv6/conf/all/forwarding=1\n", True),
+    ("sysctl.conf", "#net.ipv4.ip_forward=1\nnet.ipv4.ip_forward=0\n", False),
+    ("net/wg0/uevent", "DEVTYPE=wireguard\nINTERFACE=wg0\n", True),
+    ("net/eth0/uevent", "INTERFACE=eth0\n", False),
+])
+def test_forwarding_someone_else_needs_is_kept(tmp_path, path, text, busy):
+    from tests.test_audit_round2 import _run_restore
+
+    file = tmp_path / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    assert (_run_restore(tmp_path, "0 0") == []) == busy
+
+
+async def test_one_node_cannot_fill_the_memory(session):
+    from types import SimpleNamespace
+
+    from app import sessions
+
+    sessions._asked.clear()
+    inp = SimpleNamespace(nodes=[])
+    for i in range(8):
+        now = {("7", port) for port in range(1 + i * 2000, 2001 + i * 2000)}
+        await sessions._record(session, inp, "1", now, now)
+    assert len(sessions._asked["1"]) == sessions.MAX_ASKED
+    sessions._asked.clear()
+
+
+@needs_sh
+@pytest.mark.parametrize("api, stopped", [
+    ("https://hs.example.test/agent/-", False), ("https://old.example.test/agent/-", True)])
+def test_agent_of_another_panel_is_stopped(tmp_path, api, stopped):
+    from types import SimpleNamespace
+
+    from app import enroll
+
+    text = enroll.build_script(
+        "linux", SimpleNamespace(headscale_server_url="https://hs.example.test/", tailscale_version="1.2.3"),
+        "k", "web-1")
+    part = text.split("AGENT_SH=/lib65", 1)[1].split("\nfi\n", 1)[0]
+    (tmp_path / "noderoost-agent").mkdir()
+    (tmp_path / "noderoost-agent" / "apply.sh").write_text(f'API="{api}"\n', encoding="utf-8")
+    done = subprocess.run(
+        [SH, "-c", f'systemctl() {{ echo "CALL $*" >&2; }}\nLOGIN=https://hs.example.test/\n'
+                   f'AGENT_SH={tmp_path}{part}\nfi\n'.replace(">/dev/null 2>&1", "")],
+        capture_output=True, text=True, check=True)
+    assert ("disable --now noderoost-agent.timer" in done.stderr) == stopped
+
+
+# --- код ---
+
+
+async def test_names_of_a_node_deleted_past_the_panel_are_released(session_factory, monkeypatch):
+    """Маршрут публичного имени снимался, только если ноду удаляли в панели."""
+    from app import collector
+    from app.api import settings as api_settings
+    from app.config import Settings
+
+    released = []
+
+    class _Client:
+        async def get_nodes(self):
+            return [{"id": "7", "name": "srv", "givenName": "srv", "online": True}]
+
+        async def list_preauthkeys(self):
+            return []
+
+    async def release(_session):
+        released.append(1)
+
+    async def no(*a, **k):
+        return False
+
+    monkeypatch.setattr(collector, "get_client", lambda _s: _Client())
+    monkeypatch.setattr(collector.dnsrecords, "sync", no)
+    monkeypatch.setattr(collector.policy_apply, "reconcile_policy", no)
+    monkeypatch.setattr(api_settings, "release_dns_routes", release)
+    await collector.collect_once(session_factory, Settings(headscale_api_key="k"))
+    assert released == [1]
+
+
+async def test_former_server_and_untagged_gateway_give_nothing(session):
+    """Направление через ноду, ставшую устройством, и шлюз без своего тега."""
+    from app import exitvia, policy_apply, settings_store
+    from tests.test_r4_fin import _Control, _servers
+
+    hs = _Control([*_servers("4", "5"), {"id": "6", "ipAddresses": ["100.64.0.6"]}])
+    direction = {"src_kind": "node", "src": ["6"], "dst": "192.0.2.0/24", "ports": "*",
+                 "ips": ["192.0.2.0/24"], "full": False, "error": "", "resolved_at": None}
+    await settings_store.set_routing(
+        session, {"a": {**direction, "via": "4"}, "b": {**direction, "via": "5"}})
+    await settings_store.set_node_meta(session, "4", kind="device")
+    await settings_store.set_node_meta(session, "5", kind="server", exit_gateway=True)
+    await settings_store.set_node_meta(session, "6", exit_via=["5"])
+    inp = await policy_apply.policy_inputs(session, hs)
+    assert len(inp.route_rules) == 1 and not inp.exit_via
+    hs.nodes["5"]["tags"].append(exitvia.gateway_tag("5"))
+    assert (await policy_apply.policy_inputs(session, hs)).exit_via
+
+
+def test_postgres_connections_are_checked_before_use():
+    from app.db import create_engine_and_factory
+
+    engine, _ = create_engine_and_factory("postgresql+asyncpg://u:p@db.example.test/x")
+    assert engine.pool._pre_ping
+
+
+# --- долгая работа ---
+
+
+async def test_slow_channel_gets_a_message_a_few_times_not_forever(monkeypatch):
+    """Канал принимал сообщение, а отвечал позже таймаута: «офлайн» шел каждую
+    минуту, «снова онлайн» не приходил."""
+    import httpx
+
+    from app import alerts
+
+    monkeypatch.setattr(alerts, "_silent", {})
+    cfg = {"webhook": "https://hook.example.test/x"}
+    error = httpx.ReadTimeout("slow")
+
+    async def request(*a, **k):
+        raise error
+
+    monkeypatch.setattr(alerts, "alert_request", request)
+
+    async def failed():
+        errors = await alerts.send_alert(cfg, "x")
+        assert len(errors) == 1  # проверка канала в настройках ошибку показывает
+        return alerts.all_failed(cfg, errors)
+
+    assert [await failed() for _ in range(4)] == [True, True, False, False]
+    # отказ - не молчание: повторяем, пока не примут
+    error = httpx.ConnectError("refused")
+    assert [await failed() for _ in range(4)] == [True] * 4
+
+
+async def test_clock_change_raises_no_false_agent_alert(session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app import alerts
+    from app.config import Settings
+
+    real = datetime.now(timezone.utc)
+    shift = timedelta(0)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real + shift
+
+    monkeypatch.setattr(alerts, "datetime", _Clock)
+    monkeypatch.setattr(alerts, "_STARTED", real - timedelta(days=1))
+    monkeypatch.setattr(alerts, "_clock", None)
+    sent = []
+
+    async def send(_cfg, text, link=None):
+        sent.append(text)
+        return []
+
+    monkeypatch.setattr(alerts, "send_alert", send)
+    st = Settings(alert_webhook="https://hook.example.test/x", agent_silent_minutes=5)
+    agents = {"1": {"token": "t", "last_poll": real.isoformat(), "last_applied": real.isoformat()}}
+
+    async def step():
+        await alerts.reconcile_agents(session, st, agents, {"1": "n"}, {"1": True}, set())
+
+    for shift in (timedelta(0), timedelta(minutes=15), timedelta(hours=-2), timedelta(0)):
+        await step()
+    assert not sent
+
+
+async def test_end_of_the_ca_root_is_announced_once(session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app import ca, collector
+    from app.config import Settings
+
+    until = datetime.now(timezone.utc) + timedelta(days=90)
+
+    async def not_after(_session):
+        return until
+
+    sent = []
+
+    async def send(_cfg, text, link=None):
+        sent.append(text)
+        return []
+
+    monkeypatch.setattr(ca, "root_not_after", not_after)
+    monkeypatch.setattr(collector.alerts, "send_alert", send)
+    st = Settings(alert_webhook="https://hook.example.test/x")
+    await collector._check_ca_expiry(session, st)
+    assert not sent
+    until -= timedelta(days=60)
+    for _ in range(2):
+        await collector._check_ca_expiry(session, st)
+    assert len(sent) == 1 and until.date().isoformat() in sent[0]

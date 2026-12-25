@@ -926,21 +926,22 @@ async def mark_agent_applied(
     cuts: bool = False,
 ) -> None:
     """Отметка «агент ПРИМЕНИЛ состояние» + хеш применённого. По ней панель отличает
-    работающего агента от ноды, которая только опрашивает URL, и видит отставание."""
+    работающего агента от ноды, которая только опрашивает URL, и видит отставание.
+    Пустой хеш - отчет только о версии агента: задание еще не применено."""
     all_cfg = await get_agent_all(session)
     for node_id, cfg in all_cfg.items():
         if not _same_token(cfg.get("token"), token):
             continue
         if (
-            cfg.get("applied_hash") == state_hash
-            and cfg.get("last_applied")
+            (not state_hash or cfg.get("applied_hash") == state_hash and cfg.get("last_applied"))
             and cfg.get("script") == script
             and cfg.get("release") == release
             and bool(cfg.get("cuts")) == cuts
         ):
             return  # ничего не изменилось — лишняя запись в БД ни к чему
-        cfg["last_applied"] = datetime.now(timezone.utc).isoformat()
-        cfg["applied_hash"] = state_hash
+        if state_hash:
+            cfg["last_applied"] = datetime.now(timezone.utc).isoformat()
+            cfg["applied_hash"] = state_hash
         # версия скрипта агента: пусто = агент старее, чем эта возможность, и
         # новых строк состояния (например сертификатов) он просто не понимает
         cfg["script"] = script
@@ -1114,6 +1115,18 @@ async def set_hs_down_sent(session: AsyncSession, sent: bool) -> None:
     await _set_raw(session, HS_DOWN_KEY, "1" if sent else "0")
 
 
+# До какого числа действовал корень CA, о конце срока которого уже сообщили.
+CA_EXPIRY_KEY = "alerts_ca_expiry"
+
+
+async def get_ca_expiry_sent(session: AsyncSession) -> str:
+    return await _get_raw(session, CA_EXPIRY_KEY) or ""
+
+
+async def set_ca_expiry_sent(session: AsyncSession, until: str) -> None:
+    await _set_raw(session, CA_EXPIRY_KEY, until)
+
+
 def _config_int(value, default) -> int:
     try:
         return int(value)
@@ -1207,16 +1220,4 @@ async def take_join_script(session: AsyncSession, token: str) -> str | None:
         item["first_at"] = now.isoformat()
         data[token] = item
         await _set_raw(session, JOIN_KEY, json.dumps(data, ensure_ascii=False))
-    return str(item.get("script") or "")
-
-
-async def get_join_script(session: AsyncSession, token: str) -> str | None:
-    """Чтение без отметки - для проверок и тестов."""
-    raw = await _get_raw(session, JOIN_KEY)
-    data = json.loads(raw) if raw else {}
-    item = data.get(token)
-    if not item:
-        return None
-    if str(item.get("expires_at", "")) <= datetime.now(timezone.utc).isoformat():
-        return None  # протух вместе с ключом
     return str(item.get("script") or "")

@@ -9,7 +9,7 @@ from math import ceil
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import alerts, certs, dnsrecords, exitvia, noderefs, policy_apply, routing, settings_store
+from app import alerts, ca, certs, dnsrecords, exitvia, noderefs, policy_apply, routing, settings_store
 
 from app.config import Settings
 from app.hs_client import HeadscaleError, get_client
@@ -21,6 +21,7 @@ log = logging.getLogger("noderoost.collector")
 # Как часто подчищать pre-auth-ключи. Порог отбора — дни, так что сметать их
 # каждый цикл сбора (раз в минуту) смысла нет: это лишний запрос к headscale.
 KEY_PRUNE_INTERVAL = timedelta(hours=1)
+CA_WARN_DAYS = 60
 _last_key_prune: datetime | None = None
 
 
@@ -201,6 +202,7 @@ async def collect_once(
         await alerts.reconcile_agents(session, settings, agents, names, online_map, muted)
     async with session_factory() as session:
         await _check_key_expiry(session, settings, nodes, muted)
+        await _check_ca_expiry(session, settings)
     # маршруты, заказанные в панели, одобряем без участия человека
     try:
         await _auto_approve_requested(session_factory, settings)
@@ -229,6 +231,12 @@ async def collect_once(
             )
         if healed:
             log.info("ACL самоисцелён: набор нод изменился — политика перепушена")
+    # Имена ноды, удаленной мимо панели: их маршруты DNS снимает правка config.yaml,
+    # как и при удалении в панели. Последним: она перезапускает headscale.
+    from app.api.settings import release_dns_routes  # settings тянет нас
+
+    async with session_factory() as session:
+        await release_dns_routes(session)
     return total
 
 
@@ -295,6 +303,26 @@ async def _prune_preauthkeys(settings: Settings, raw: list[dict]) -> int:
     if removed:
         log.info("подчищено отработавших pre-auth-ключей: %d", removed)
     return removed
+
+
+async def _check_ca_expiry(session: AsyncSession, settings: Settings) -> None:
+    """Один алерт за CA_WARN_DAYS до конца корня: в этот день перестают
+    открываться сразу все имена внутри сети, а продлить его нельзя."""
+    until = await ca.root_not_after(session)
+    if until is None or until - datetime.now(timezone.utc) > timedelta(days=CA_WARN_DAYS):
+        return
+    day = until.date().isoformat()
+    if await settings_store.get_ca_expiry_sent(session) == day:
+        return
+    cfg = await settings_store.get_alert_config(session, settings)
+    if not alerts.alerts_enabled(cfg):
+        return
+    text = (
+        f"🔑 NodeRoost: корень CA действует до {day}. После этого имена внутри сети "
+        "перестанут открываться. Выпустите новый корень в разделе DNS."
+    )
+    if not alerts.all_failed(cfg, await alerts.send_alert(cfg, text, settings.panel_url or None)):
+        await settings_store.set_ca_expiry_sent(session, day)
 
 
 async def _check_key_expiry(
