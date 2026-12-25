@@ -86,11 +86,19 @@ def _is_panel_key(prefix: str, panel_key: str) -> bool:
 
     Голый префикс нового формата (12 символов без «hskey-api-») - тоже наш
     ключ: так его хранит headscale, и запрос с голым префиксом раньше обходил
-    эту проверку и отзывал ключ, которым работает панель."""
-    real = prefix.strip().rstrip("*")
+    эту проверку и отзывал ключ, которым работает панель.
+
+    Хвост после префикса headscale отбрасывает: «hskey-api-<12 символов>x» он
+    отзовет так же, как сам ключ. Поэтому сравниваем в обе стороны."""
+    real = prefix.strip().rstrip("*").removeprefix("hskey-api-")
     if not (panel_key and real):
         return False
-    return panel_key.startswith(real) or panel_key.startswith(f"hskey-api-{real}-")
+    own = panel_key.removeprefix("hskey-api-")
+    if own == panel_key:  # старый формат «<pfx>.<секрет>»
+        own = own.split(".", 1)[0]
+    else:  # в самом префиксе из 12 символов тоже бывает «-»
+        own = own[:12] if own[12:13] == "-" else own.split("-", 1)[0]
+    return real.startswith(own) or own.startswith(real)
 
 
 def _key_prefix(full: str) -> str:

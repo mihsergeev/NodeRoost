@@ -122,6 +122,8 @@ def create_app() -> FastAPI:
         docs_url=docs_url,
         openapi_url=openapi_url,
         lifespan=lifespan,
+        # редирект со слешем на конце уводил бы на http://: о TLS знает прокси
+        redirect_slashes=False,
     )
     app.add_exception_handler(RequestValidationError, _bad_request_body)
     app.state.engine = engine

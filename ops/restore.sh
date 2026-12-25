@@ -132,7 +132,9 @@ grep -xE 'panel\.json|headscale/(db\.sqlite|config\.yaml|extra-records\.json)|he
 # хоста раньше, чем скрипт доходил до проверок содержимого. Пределы с большим
 # запасом над настоящими файлами; базу headscale большой сети можно пустить
 # через NODEROOST_RESTORE_MAX_DB_MB.
-if ! tar -tvzf "$ARCHIVE" > "$TMP/.vlist" 2>/dev/null; then
+# Владелец - числами: имя с пробелом в заголовке архива сдвигало бы колонки, и
+# предел молча не применялся.
+if ! tar --numeric-owner -tvzf "$ARCHIVE" > "$TMP/.vlist" 2>/dev/null; then
     echo "не читается как архив бэкапа: $ARCHIVE (повреждён или это не .tar.gz)" >&2
     exit 1
 fi
@@ -168,7 +170,7 @@ fi
 rm -f "$TMP/.vlist"
 unset _free_kb
 if [ -s "$TMP/.members" ] \
-   && ! tar -xzf "$ARCHIVE" --no-same-owner -C "$TMP" -T "$TMP/.members" 2>/dev/null; then
+   && ! tar -xzf "$ARCHIVE" --no-same-owner --no-recursion -C "$TMP" -T "$TMP/.members" 2>/dev/null; then
     echo "не читается как архив бэкапа: $ARCHIVE (повреждён или это не .tar.gz)" >&2
     exit 1
 fi

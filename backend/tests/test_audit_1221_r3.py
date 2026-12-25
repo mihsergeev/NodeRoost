@@ -206,7 +206,7 @@ def _archive(path: Path, files: dict[str, bytes]) -> None:
 class TestRestoreSizeLimits(unittest.TestCase):
     def run_check(self, files: dict[str, bytes], **env):
         block = _between((OPS / "restore.sh").read_text(encoding="utf-8"),
-                         'if ! tar -tvzf "$ARCHIVE"', "unset _free_kb\n")
+                         'if ! tar --numeric-owner -tvzf "$ARCHIVE"', "unset _free_kb\n")
         with tempfile.TemporaryDirectory() as d:
             archive = Path(d) / "a.tar.gz"
             _archive(archive, files)
