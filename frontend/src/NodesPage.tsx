@@ -851,7 +851,10 @@ export function NodesPage({
             node={detailNode}
             nodes={nodes ?? []}
             onBack={backToList}
-            onChanged={load}
+            onChanged={() => {
+              load()
+              loadOutdated()
+            }}
             onDelete={() => doDelete(detailNode)}
             onUnauthorized={onUnauthorized}
             onPin={setPinnedNode}

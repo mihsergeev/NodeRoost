@@ -12,8 +12,8 @@ import {
 } from './api'
 import { ReusedBanner } from './AcceptMachine'
 import { AccessCheckModal } from './AccessCheckModal'
-import { selKey, toggleRule } from './aclrules'
-import { dnsGrantTarget, dnsTargetIsDevice, groupGrants, portLabel } from './aclui'
+import { selKey, sharedRules, toggleRule } from './aclrules'
+import { dnsGrantTarget, dnsTargetIsDevice, groupGrants, portLabel, selLabel } from './aclui'
 import { RuleChip } from './RuleChip'
 import { TermModal } from './TermModal'
 import { GrantModal } from './GrantModal'
@@ -110,6 +110,31 @@ export function NodeDetail({
     }
   }, [node.id, node.reused, routesOpen])
 
+  // Заказанное обновление нода ставит в течение минуты: ждем ее отчета, иначе
+  // карточка до перезахода писала бы «от прошлого релиза». Дольше пяти минут не
+  // ждем: нода может быть и не на связи.
+  const [agentOrdered, setAgentOrdered] = useState(false)
+  const agentUpdated = useEffectEvent((a: AgentCfg) => {
+    setAgentCfg(a)
+    if (!a.script_current) return
+    setAgentOrdered(false)
+    setAgentMsg(t('Агент обновлен.'))
+    onChanged()
+  })
+  useEffect(() => {
+    if (!agentOrdered) return
+    let alive = true
+    const poll = setInterval(() => {
+      getAgent(node.id).then((a) => alive && agentUpdated(a), () => {})
+    }, 15_000)
+    const giveUp = setTimeout(() => setAgentOrdered(false), 5 * 60_000)
+    return () => {
+      alive = false
+      clearInterval(poll)
+      clearTimeout(giveUp)
+    }
+  }, [agentOrdered, node.id])
+
   // Имена внутри сети, которые нода получит, а до цели не дойдет (нет правила).
   // Пересчитываем при смене правил: панель считает доступ по той же политике.
   const [dnsLost, setDnsLost] = useState<DnsRecord[]>([])
@@ -131,6 +156,7 @@ export function NodeDetail({
     setAgentMsg(null)
     try {
       setAgentCfg(await updateAgent(node.id))
+      setAgentOrdered(true)
       setAgentMsg(t('Обновление заказано — нода поставит его в течение минуты.'))
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -168,6 +194,10 @@ export function NodeDetail({
     [rules, node.id],
   )
 
+  const sharedIn = useMemo(() => sharedRules(rules ?? [], node, nodes, 'target'), [rules, node, nodes])
+  const sharedOut = useMemo(() => sharedRules(rules ?? [], node, nodes, 'source'), [rules, node, nodes])
+  const admins = node.kind === 'server' ? nodes.filter((n) => n.admin && n.id !== node.id) : []
+
   function handle(err: unknown) {
     if (err instanceof ApiError && err.status === 401) onUnauthorized()
     else setError(err instanceof Error ? err.message : t('Ошибка'))
@@ -196,6 +226,28 @@ export function NodeDetail({
         </span>
       </div>
     ))
+
+  // Доступ по общему правилу: снять его здесь значило бы снять у всех, поэтому
+  // только показываем, откуда он.
+  const renderShared = (shared: AclRule[], role: 'target' | 'source') =>
+    shared.length > 0 && (
+      <>
+        {shared.map((r) => {
+          const [own, other] = role === 'target' ? [r.dst, r.src] : [r.src, r.dst]
+          return (
+            <div key={`${selKey(r.src)}>${selKey(r.dst)}|${r.ports}`} className="grant-row">
+              <span className="port-badge">{portLabel(r.ports, t)}</span>
+              <span className="grant-arrow">{role === 'target' ? '←' : '→'}</span>
+              <span className="ent-chips">
+                <span className="ent-chip ent-chip-ro">{selLabel(other, nodes, t)}</span>
+                <span className="muted small">{t('общее правило для «{who}»', { who: selLabel(own, nodes, t) })}</span>
+              </span>
+            </div>
+          )
+        })}
+        <p className="muted small">{t('Общие правила меняются в разделе «Доступы».')}</p>
+      </>
+    )
 
   async function doExpire() {
     if (!window.confirm(t('Отозвать ключ ноды «{name}»? Она отключится и не подключится обратно, пока её не переподключить заново.', { name: node.name }))) return
@@ -501,11 +553,23 @@ export function NodeDetail({
                   {t('никто — к устройствам подключаться нельзя, они не видят друг друга')}
                 </p>
               ) : null}
-              {inRows.length === 0
-                ? !node.admin && node.kind === 'server' && (
-                    <p className="muted small">{t('никто (всё запрещено)')}</p>
-                  )
-                : renderRows(inRows, 'target')}
+              {admins.length > 0 && (
+                <div className="grant-row">
+                  <span className="port-badge">{t('всё')}</span>
+                  <span className="grant-arrow">←</span>
+                  <span className="ent-chips">
+                    {admins.map((n) => (
+                      <span key={n.id} className="ent-chip ent-chip-ro">{t('{name} (админ)', { name: n.name })}</span>
+                    ))}
+                  </span>
+                </div>
+              )}
+              {rules !== null &&
+                inRows.length + sharedIn.length + admins.length === 0 &&
+                !node.admin &&
+                node.kind === 'server' && <p className="muted small">{t('никто (всё запрещено)')}</p>}
+              {renderRows(inRows, 'target')}
+              {renderShared(sharedIn, 'target')}
             </div>
 
             <div className="access-block">
@@ -522,9 +586,11 @@ export function NodeDetail({
                   <span className="ent-chip ent-chip-ro">{t('все серверы (админ)')}</span>
                 </div>
               )}
-              {outRows.length === 0
-                ? !node.admin && <p className="muted small">{t('никуда (всё запрещено)')}</p>
-                : renderRows(outRows, 'source')}
+              {rules !== null && outRows.length + sharedOut.length === 0 && !node.admin && (
+                <p className="muted small">{t('никуда (всё запрещено)')}</p>
+              )}
+              {renderRows(outRows, 'source')}
+              {renderShared(sharedOut, 'source')}
               {dnsLost.length > 0 && (
                 <div className="dns-lost">
                   <p className="small">

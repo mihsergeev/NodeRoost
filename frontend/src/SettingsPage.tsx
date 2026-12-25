@@ -17,6 +17,7 @@ import {
   tsCheck,
   tsLatest,
   isNoAnswer,
+  serverNow,
   type ApiKey,
   type ApiKeyCreated,
   type HsInfo,
@@ -580,7 +581,7 @@ export function SettingsPage({
                 </tr>
               </thead>
               <tbody>
-                {keys.map((k) => ({ ...k, dead: !!k.expiration && Date.parse(k.expiration) <= Date.now() })).map((k) => (
+                {keys.map((k) => ({ ...k, dead: !!k.expiration && Date.parse(k.expiration) <= serverNow() })).map((k) => (
                   <tr key={k.id}>
                     <td>
                       <span className="mono">{k.prefix}…</span>{' '}

@@ -152,12 +152,14 @@ export function LogsModal({
         ['DERP', summary.derp_embedded ? t('встроенный') : '—'],
         [
           t('Ноды'),
-          t('{total} · серверов {s} · устройств {d} · онлайн {o}', {
-            total: summary.nodes_total,
-            s: summary.servers,
-            d: summary.devices,
-            o: summary.online,
-          }),
+          summary.headscale_ok
+            ? t('{total} · серверов {s} · устройств {d} · онлайн {o}', {
+                total: summary.nodes_total,
+                s: summary.servers,
+                d: summary.devices,
+                o: summary.online,
+              })
+            : '—',
         ],
         [
           t('Последний бэкап'),

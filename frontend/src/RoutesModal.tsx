@@ -335,6 +335,9 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
               </button>
             </p>
 
+            {updErr && <p className="form-error" role="alert">{updErr}</p>}
+            {updMsg && <p className="form-ok">{updMsg}</p>}
+
             {/* Агент от прошлого релиза молча не умеет нового: выглядит это как
                 «включил в панели — ничего не произошло». Свежие обновляются сами,
                 но самому этому умению тоже надо один раз доехать до ноды. */}
@@ -343,8 +346,6 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
                 <p className="muted small">
                   {t('На ноде агент от прошлого релиза — новых возможностей панели он не понимает. Обновление ставится только с подписью: нода проверит её ключом, вшитым при установке, и чужой скрипт не примет.')}
                 </p>
-                {updErr && <p className="form-error">{updErr}</p>}
-                {updMsg && <p className="form-ok">{updMsg}</p>}
                 <div className="enroll-actions">
                   <button onClick={askUpdate} disabled={updBusy}>
                     {updBusy ? t('Отправляем…') : t('Обновить агента')}

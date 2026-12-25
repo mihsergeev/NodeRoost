@@ -846,6 +846,8 @@ class DnsInfo(BaseModel):
     search_domains: list[str] = []
     override_local_dns: bool = False
     split_repair_required: bool = False
+    # версия настроек, которые меняет PUT /hs-info/dns
+    revision: str = ""
     # зоны DNS, которые перехватывают имена далеко за пределами сети
     # (корень, зона верхнего уровня, публичный суффикс, обратные зоны)
     wide_zones: list[str] = []
@@ -928,6 +930,10 @@ class DnsUpdateIn(StepUpFields):
     # Подменять ли резолвер на самих нодах. Выключено: сервер может ходить во
     # внутренний DNS, и отбирать его молча нельзя (см. _write_dns_config).
     override_local_dns: bool = False
+    # Версия настроек, которые правили (DnsInfo.revision). Форма сохраняется
+    # целиком, и вторая вкладка возвращала прежний базовый домен. Не прислали
+    # (скрипты) - не сверяем.
+    revision: str | None = Field(default=None, max_length=64)
 
     @field_validator("base_domain")
     @classmethod
@@ -1171,6 +1177,9 @@ class AlertConfigIn(StepUpFields):
     # Сколько минут сервер или сама панель должны пролежать до алерта. None -
     # не менять сохраненное значение (старые клиенты про поле не знают).
     down_delay_minutes: int | None = Field(None, ge=0, le=24 * 60)
+    # Версия настроек, которые правили (AlertConfigOut.revision). Не прислали
+    # (открытая до обновления вкладка, скрипт) - не сверяем.
+    revision: str | None = Field(None, max_length=64)
 
     @field_validator("telegram_token", "telegram_chat", "telegram_api", "webhook")
     @classmethod
@@ -1187,6 +1196,7 @@ class AlertConfigOut(BaseModel):
     webhook: str = ""
     down_delay_minutes: int = 0
     enabled: bool = False
+    revision: str = ""
 
 
 class AlertTestResult(BaseModel):

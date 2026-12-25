@@ -24,6 +24,7 @@ import { AlertsModal } from './AlertsModal'
 import { BackupsModal } from './BackupsModal'
 import { LogsModal } from './LogsModal'
 import { useI18n } from './i18n'
+import { mayLeave } from './unsaved'
 import { DELETIONS_KEY, useNodeDeletion } from './useNodeDeletion'
 import './App.css'
 
@@ -70,6 +71,7 @@ function App() {
 
   // переход по навигации: меняем раздел и всегда показываем список (не деталь)
   function go(v: View) {
+    if (!mayLeave(t('Изменения не сохранены и пропадут. Уйти со страницы?'))) return
     clearNodeLink()
     setDeepNodeId(null)
     setView(v)

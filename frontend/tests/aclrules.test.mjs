@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   expandRules,
-  packRules, hasRule, leftText, parsePorts, replacedTerms, sessionsOutlive, setRuleTerm, termExpiry, toggleRule, toLocalInput,
+  packRules, hasRule, leftText, parsePorts, replacedTerms, sessionsOutlive, setRuleTerm, sharedRules, termExpiry, toggleRule, toLocalInput,
 } from '../src/aclrules.ts'
 
 const node = (value) => ({ kind: 'node', value })
@@ -152,4 +152,26 @@ test('terms are counted from the server time when the local clock is off', () =>
   const date = toLocalInput('2030-01-01T12:01:00Z')
   assert.equal(termExpiry('custom', date, server), '2030-01-01T12:01:00.000Z')
   assert.equal(termExpiry('custom', date, server + 120_000), null)
+})
+
+test('the node card sees access given through a role, all servers or anyone', () => {
+  const server = { id: '2', kind: 'server', tags: ['tag:web'], ip_addresses: ['100.64.0.2'] }
+  const device = { id: '1', kind: 'device', tags: [], ip_addresses: ['100.64.0.1'] }
+  const nodes = [server, device]
+  const any = { kind: 'any', value: '' }
+  const servers = { kind: 'servers', value: '' }
+  const web = { kind: 'tag', value: 'Web' }
+  const rules = [
+    { src: any, dst: web, ports: '80,443' },
+    { src: node('1'), dst: servers, ports: '22' },
+    rule('5432'),
+    { src: node('1'), dst: { kind: 'tag', value: 'db' }, ports: '1' },
+  ]
+  // правило на саму ноду показывается отдельно, чужая роль ее не касается
+  assert.deepEqual(sharedRules(rules, server, nodes, 'target').map((r) => r.ports), ['80', '443', '22'])
+  assert.deepEqual(sharedRules(rules, device, nodes, 'source').map((r) => r.ports), ['80', '443'])
+  // устройство целью не бывает, и роль, которая висит и на нем, тоже
+  assert.deepEqual(sharedRules([{ src: node('9'), dst: any, ports: '*' }], device, nodes, 'target'), [])
+  const tagged = { ...device, tags: ['tag:web'] }
+  assert.deepEqual(sharedRules(rules, server, [server, tagged], 'target').map((r) => r.ports), ['22'])
 })

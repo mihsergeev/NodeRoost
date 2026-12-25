@@ -38,12 +38,15 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const [revision, setRevision] = useState<string | undefined>()
+
   function applyConfig(c: AlertConfig) {
     setToken(c.telegram_token)
     setChat(c.telegram_chat)
     setApiUrl(c.telegram_api)
     setWebhook(c.webhook)
     setDelay(c.down_delay_minutes ?? 0)
+    setRevision(c.revision)
   }
 
   function handleError(err: unknown) {
@@ -86,6 +89,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
         telegram_api: apiUrl,
         webhook,
         down_delay_minutes: delay,
+        revision,
       }))
       setMsg(t('Сохранено.'))
     } catch (err) {
@@ -108,12 +112,13 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
         telegram_api: apiUrl,
         webhook,
         down_delay_minutes: delay,
+        revision,
       })
       if (getToken() !== auth) return
       applyConfig(config)
       const r = await testAlerts()
-      if (r.sent) setMsg(t('Тестовый алерт отправлен — проверьте канал.'))
-      else setError(t('Не отправлено: {err}', { err: r.errors.join('; ') }))
+      if (r.sent) setMsg(t('Сохранено, тестовый алерт отправлен — проверьте канал.'))
+      else setError(t('Настройки сохранены, но сообщение не отправлено: {err}', { err: r.errors.join('; ') }))
     } catch (err) {
       handleError(err)
     } finally {
@@ -233,7 +238,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
 
             <div className="modal-actions">
               <button className="ghost" onClick={runTest} disabled={busy || !canTest}>
-                {testing ? t('Отправка…') : t('Проверить')}
+                {testing ? t('Отправка…') : t('Сохранить и проверить')}
               </button>
               <button onClick={save} disabled={busy}>
                 {saving ? t('Сохранение…') : t('Сохранить')}

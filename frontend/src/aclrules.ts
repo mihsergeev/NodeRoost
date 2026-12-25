@@ -199,3 +199,30 @@ export function leftText(expiresAt: string, t: Tr, now = Date.now()): string {
   if (minutes < 48 * 60) return t('еще {n} ч', { n: Math.floor(minutes / 60) })
   return t('еще {n} дн.', { n: Math.floor(minutes / 1440) })
 }
+
+const roleOf = (tag: string) => tag.trim().toLowerCase().replace(/^tag:/, '')
+
+// Правила, которые касаются ноды не по имени: через роль, «все серверы» или
+// «Любой». Без них карточка писала «всё запрещено» при открытом доступе. side:
+// target - кто ходит сюда, source - куда ходит нода. Что считать целью - как в
+// политике (backend/app/aclgen.py): устройство целью не бывает, а роль, которая
+// висит и на устройстве, из целей выпадает целиком.
+export function sharedRules(rules: AclRule[], node: Node, nodes: Node[], side: 'target' | 'source'): AclRule[] {
+  const server = node.kind === 'server'
+  if (side === 'target' && !server) return []
+  const roles = new Set(node.tags.map(roleOf))
+  const onDevice = new Set(nodes.filter((n) => n.kind !== 'server').flatMap((n) => n.tags.map(roleOf)))
+  return expandRules(rules).filter((r) => {
+    const own = side === 'target' ? r.dst : r.src
+    const other = side === 'target' ? r.src : r.dst
+    if (other.kind === 'node' && other.value === node.id) return false
+    if (own.kind === 'any') return true
+    if (own.kind === 'servers') return server
+    if (own.kind === 'tag') {
+      const role = roleOf(own.value)
+      return roles.has(role) && (side === 'source' || !onDevice.has(role))
+    }
+    if (own.kind === 'cidr') return node.ip_addresses.includes(own.value.replace(/\/32$/, ''))
+    return false
+  })
+}

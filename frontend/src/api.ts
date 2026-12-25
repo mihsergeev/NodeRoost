@@ -706,6 +706,7 @@ export type HsInfo = {
     search_domains: string[]
     override_local_dns: boolean
     split_repair_required: boolean
+    revision?: string
     // зоны DNS, которые перехватывают имена за пределами сети
     wide_zones?: string[]
   }
@@ -747,6 +748,7 @@ export function setHsDns(dns: {
   base_domain: string
   nameservers: string[]
   override_local_dns: boolean
+  revision?: string
 }): Promise<HsInfo> {
   return elevated<HsInfo>('/api/hs-info/dns', {
     method: 'PUT',
@@ -932,6 +934,8 @@ export type AlertConfig = {
   webhook: string
   down_delay_minutes: number
   enabled: boolean
+  // версия настроек: сохранение из окна, открытого раньше чужой правки, получит 409
+  revision: string
 }
 
 export function getAlerts(signal: AbortSignal): Promise<AlertConfig> {
@@ -944,6 +948,7 @@ export function putAlerts(cfg: {
   telegram_api: string
   webhook: string
   down_delay_minutes?: number
+  revision?: string
 }): Promise<AlertConfig> {
   return elevated<AlertConfig>('/api/alerts', {
     method: 'PUT',

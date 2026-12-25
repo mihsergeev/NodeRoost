@@ -88,8 +88,15 @@ const EN: Record<string, string> = {
     'So far only a one-time key was issued. The node will appear in the list once it connects.',
   'Не закрывайте окно до подключения: оно запишет тип «Сервер». Если закрыть раньше, нода окажется в «Устройствах», и тип надо будет сменить в ее карточке.':
     'Keep this window open until it connects: the window sets the type to Server. If you close it earlier, the node ends up in Devices and its type has to be changed in its card.',
-  'У строки с адресом нет имени: впишите его или удалите строку.':
-    'A row with an address has no name: enter it or delete the row.',
+  'У одной из строк нет имени: впишите его или удалите строку.':
+    'One of the rows has no name: enter it or delete the row.',
+  'Изменения не сохранены и пропадут. Уйти со страницы?': 'Your changes are not saved and will be lost. Leave the page?',
+  'нода №{id}': 'node {id}',
+  'общее правило для «{who}»': 'shared rule for "{who}"',
+  'Общие правила меняются в разделе «Доступы».': 'Shared rules are changed in "Access".',
+  '{name} (админ)': '{name} (admin)',
+  'Агент обновлен.': 'The agent has been updated.',
+  'Не удалось загрузить список устройств.': 'Could not load the list of devices.',
   'Заказано, осталось обновить: {count}': 'Ordered, still to update: {count}',
   'не действует': 'not valid',
   'скоро кончится: выпустите корень заново': 'ends soon: issue a new root',
@@ -876,10 +883,12 @@ const EN: Record<string, string> = {
   'POST с JSON {"text": "…"} на URL (Slack, Mattermost, свой сервис).':
     'POST with JSON {"text": "…"} to a URL (Slack, Mattermost, your own service).',
   'Сохранено.': 'Saved.',
-  'Тестовый алерт отправлен — проверьте канал.':
-    'Test alert sent — check the channel.',
-  'Не отправлено: {err}': 'Not sent: {err}',
+  'Сохранено, тестовый алерт отправлен — проверьте канал.':
+    'Saved, test alert sent — check the channel.',
+  'Настройки сохранены, но сообщение не отправлено: {err}':
+    'The settings are saved, but the message was not sent: {err}',
   'Отправка…': 'Sending…',
+  'Сохранить и проверить': 'Save and test',
   'Проверить': 'Test',
 
   // --- бэкапы ---

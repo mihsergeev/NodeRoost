@@ -1,3 +1,6 @@
+import hashlib
+import json
+
 from fastapi import APIRouter, HTTPException, Request, status
 
 from app import alerts, audit, settings_store, urlguard
@@ -22,6 +25,10 @@ def mask_secret(value: str) -> str:
     return f"...{tail}"
 
 
+def _is_mask(value: str) -> bool:
+    return value.strip().startswith("...") and len(value.strip()) <= 7
+
+
 def mask_userinfo(url: str) -> str:
     """Адрес Bot API без логина и пароля прокси: https://user:pass@host -> https://***@host."""
     head, sep, rest = url.partition("://")
@@ -32,7 +39,7 @@ def mask_userinfo(url: str) -> str:
 
 
 def _out(cfg: dict) -> AlertConfigOut:
-    return AlertConfigOut(
+    out = AlertConfigOut(
         telegram_token=mask_secret(cfg["telegram_token"]),
         telegram_chat=cfg["telegram_chat"],
         telegram_api=mask_userinfo(cfg["telegram_api"]),
@@ -40,6 +47,13 @@ def _out(cfg: dict) -> AlertConfigOut:
         down_delay_minutes=cfg["down_delay_minutes"],
         enabled=alerts.alerts_enabled(cfg),
     )
+    # По тому, что и так отдаем: хеш самих секретов можно было бы подбирать.
+    shown = json.dumps(out.model_dump(exclude={"revision"}), sort_keys=True)
+    out.revision = hashlib.sha256(shown.encode()).hexdigest()
+    return out
+
+
+_STALE = "Настройки алертов изменили в другом окне. Закройте окно и откройте его заново."
 
 
 @router.get("", response_model=AlertConfigOut)
@@ -112,6 +126,12 @@ async def _put_alerts(
         # Не пишем вовсе: запись без пароля могла бы вернуть прежние настройки
         # поверх тех, что сохранили в этот же момент из другой вкладки.
         return _out(cur)
+    # Форма открыта до чужой правки. Она вернула бы прежний чат или задержку, а
+    # маску прежнего токена панель сохранила бы вместо токена.
+    if body.revision and body.revision != _out(cur).revision:
+        raise HTTPException(status.HTTP_409_CONFLICT, _STALE)
+    if _is_mask(token) or _is_mask(webhook):
+        raise HTTPException(status.HTTP_409_CONFLICT, _STALE)
     if not confirmed:
         raise StepUpNeeded
     # адреса, по которым панель пойдёт САМА, — проверяем до сохранения (см. urlguard)

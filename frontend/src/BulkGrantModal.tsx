@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import { ApiError, type AclRule, type AclSelector, type Node } from './api'
 import { parsePorts, replacedTerms, toggleRule } from './aclrules'
 import { PORT_OPTS, parseSel, portHint, roleList } from './aclui'
+import { cidrsOverlap } from './cidr'
 import { useI18n } from './i18n'
 import { TermFields, useTerm } from './TermFields'
 import { useHostResolution } from './useHostResolution'
@@ -67,15 +68,6 @@ export function BulkGrantModal({
   // Правило на внешний адрес работает, ТОЛЬКО если кто-то в меше раздаёт к нему
   // маршрут: свой выход ноды в интернет ACL не контролирует вовсе. Без маршрута
   // это правило-пустышка, и молчать об этом нельзя.
-  const ip2n = (ip: string) =>
-    ip.split('.').reduce((a, o) => (a << 8) + (Number(o) & 255), 0) >>> 0
-  const inCidr = (ip: string, cidr: string) => {
-    const [net, bitsRaw] = cidr.split('/')
-    const bits = bitsRaw === undefined ? 32 : Number(bitsRaw)
-    if (!/^[\d.]+$/.test(ip) || !/^[\d.]+$/.test(net) || bits < 0 || bits > 32) return false
-    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0
-    return (ip2n(ip) & mask) === (ip2n(net) & mask)
-  }
   const routed = useMemo(
     () => nodes.flatMap((n) => n.subnet_routes),
     [nodes],
@@ -85,7 +77,7 @@ export function BulkGrantModal({
   const destUnrouted =
     destKind === 'external' &&
     destIsLiteral &&
-    !routed.some((r) => inCidr(destLiteral.split('/')[0], r))
+    !routed.some((r) => cidrsOverlap(destLiteral, r))
 
   const label = (key: string) =>
     key === 'any:'

@@ -385,12 +385,28 @@ def _dns_settings_differ(cfg: dict, body: DnsUpdateIn) -> bool:
     )
 
 
+def _dns_revision(cfg: dict) -> str:
+    base, upstreams, _ = _dns_routes_in(cfg)
+    state = [*_dns_flags(cfg), base.strip().lower(), [str(x) for x in upstreams]]
+    return hashlib.sha256(json.dumps(state).encode()).hexdigest()
+
+
 async def _update_dns(
     body: DnsUpdateIn, user: CurrentUser, session: SessionDep, confirmed: bool
 ) -> HsInfoOut:
     settings = get_settings()
     async with _dns_write_lock:
         cfg = _read_hs_config(settings.headscale_config_path)
+        # Повтор того же (ответ потерялся) отказом не считаем.
+        if (
+            body.revision
+            and body.revision != _dns_revision(cfg)
+            and _dns_settings_differ(cfg, body)
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Настройки DNS изменили в другом окне. Показаны новые, повторите правку.",
+            )
         server_host = _control_host(cfg, settings.headscale_server_url)
         bd = body.base_domain
         if bd and server_host and (server_host == bd or server_host.endswith("." + bd)):
@@ -1052,6 +1068,7 @@ async def hs_info(_: CurrentUser) -> HsInfoOut:
                 dnsrecords.is_recursive_split_route(upstreams) for upstreams in split.values()
             ),
             wide_zones=_wide_zones(base, split),
+            revision=_dns_revision(cfg),
         ),
         derp=DerpInfo(
             embedded=bool(derp_server.get("enabled", False)),

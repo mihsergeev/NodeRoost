@@ -45,9 +45,11 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       })
   }, [onUnauthorized, t])
 
+  // Правила перечитываются и сами (отказ «изменились в другом окне», вышел срок).
+  // Ноды читаем вместе с ними: добавленная в другом окне иначе была бы «удалённой».
   useEffect(() => {
     loadNodes()
-  }, [loadNodes])
+  }, [loadNodes, rules])
 
   const busy = loading || saving
   const grants = useMemo(() => (rules ? groupGrants(rules, lens) : []), [rules, lens])

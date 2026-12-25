@@ -59,9 +59,11 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
   const [newRole, setNewRole] = useState('')
   const [roleErr, setRoleErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const dismiss = useModalDismiss(onClose, busy)
   const [error, setError] = useState<string | null>(null)
   const [partial, setPartial] = useState(false)
+  // часть правок уже на сервере: закрытие тоже должно обновить список
+  const close = partial ? onSaved : onClose
+  const dismiss = useModalDismiss(close, busy)
   // Снимок формы и результаты её собственных сохранений. Фоновый опрос может
   // менять props, пока окно открыто, но это не правки пользователя.
   const applied = useRef(node)
@@ -289,7 +291,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Изменить ноду')}</h3>
-          <button className="ghost" onClick={onClose} disabled={busy}>
+          <button className="ghost" onClick={close} disabled={busy}>
             {t('Закрыть')}
           </button>
         </div>
@@ -589,7 +591,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
           <p className="muted small">{t('Часть изменений уже сохранена. Проверьте значения перед повтором.')}</p>
         )}
         <div className="modal-actions">
-          <button className="ghost" onClick={onClose} disabled={busy}>
+          <button className="ghost" onClick={close} disabled={busy}>
             {t('Отмена')}
           </button>
           {/* негодное имя не отправляем: ошибка приходила бы с сервера */}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   ApiError,
   downloadCa,
@@ -18,6 +18,7 @@ import { dnsGrantTarget, dnsTargetIsDevice } from './aclui'
 import { GrantModal } from './GrantModal'
 import { mergeRows, type DnsRow as RecRow } from './dnsrows'
 import { useI18n } from './i18n'
+import { setUnsaved } from './unsaved'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
 import { useAclRules } from './useAclRules'
 import { useHeadscaleRestart } from './useHeadscaleRestart'
@@ -158,6 +159,14 @@ export function DnsPage({ onUnauthorized }: Props) {
   const [base, setBase] = useState<RecRow[]>([])
   const dirty = !!recs && JSON.stringify(rows) !== JSON.stringify(base)
 
+  // ответ сервера приходит и тогда, когда правку уже начали
+  const dirtyNow = useRef(false)
+  useEffect(() => {
+    dirtyNow.current = dirty
+    setUnsaved(dirty)
+    return () => setUnsaved(false)
+  }, [dirty])
+
   function accept(next: DnsRecords, edited?: RecRow[]) {
     const fresh = rowsOf(next)
     setRecs(next)
@@ -244,7 +253,7 @@ export function DnsPage({ onUnauthorized }: Props) {
   // Свежий список с сервера. Незаконченную правку не трогаем: ее при сохранении
   // остановит сверка версии, если список успели изменить.
   function showRecs(next: DnsRecords) {
-    if (dirty) {
+    if (dirtyNow.current) {
       setRecs((prev) => prev && { ...next, revision: prev.revision })
       return
     }
@@ -261,9 +270,9 @@ export function DnsPage({ onUnauthorized }: Props) {
 
   async function save() {
     if (!recs || busy || srvBusy) return
-    if (rows.some((r) => !r.name.trim() && r.ip.trim())) {
+    if (rows.some((r) => !r.name.trim() && (r.ip.trim() || r.node_id))) {
       setSaved(false)
-      setError(t('У строки с адресом нет имени: впишите его или удалите строку.'))
+      setError(t('У одной из строк нет имени: впишите его или удалите строку.'))
       return
     }
     if (!window.confirm(t(
@@ -362,6 +371,7 @@ export function DnsPage({ onUnauthorized }: Props) {
             override_local_dns: override,
             base_domain: domain.trim(),
             nameservers: parsedServers,
+            revision: info?.dns.revision,
           }),
       )
       setInfo(updated)
@@ -373,6 +383,14 @@ export function DnsPage({ onUnauthorized }: Props) {
       if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else setSrvErr(err instanceof Error ? t(err.message) : t('Ошибка'))
+      // Настройки изменили в другом окне: показываем их, правку человек повторит.
+      if (err instanceof ApiError && err.status === 409) {
+        getHsInfo().then((fresh) => {
+          if (fresh.dns.revision === info?.dns.revision) return // отказ по другой причине
+          setInfo(fresh)
+          seed(fresh)
+        }, () => {})
+      }
     } finally {
       setSrvBusy(false)
     }

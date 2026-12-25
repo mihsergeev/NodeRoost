@@ -20,3 +20,11 @@ export function canonCidr(raw: string): string {
   const net = (ip & mask) >>> 0
   return `${net >>> 24}.${(net >>> 16) & 255}.${(net >>> 8) & 255}.${net & 255}/${len}`
 }
+
+// Пересекаются ли две подсети IPv4: вложенные друг в друга «10.0.0.0/8» и «10.5.0.0/16».
+export function cidrsOverlap(a: string, b: string): boolean {
+  const [x, y] = [canonCidr(a), canonCidr(b)].map((v) => v.split('/'))
+  if (x.length < 2 || y.length < 2) return false
+  const wide = Math.min(Number(x[1]), Number(y[1]))
+  return canonCidr(`${x[0]}/${wide}`) === canonCidr(`${y[0]}/${wide}`)
+}

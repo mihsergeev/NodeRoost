@@ -35,6 +35,7 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
   // Запомненные устройства: вводить код по десять раз в день на своей машине -
   // верный способ выключить 2FA совсем, поэтому срок настраивается здесь же.
   const [trusted, setTrusted] = useState<TrustedDevices | null>(null)
+  const [trustedErr, setTrustedErr] = useState(false)
   const [daysInput, setDaysInput] = useState('')
   const [devBusy, setDevBusy] = useState(false)
   const dismiss = useModalDismiss(onClose, busy || devBusy)
@@ -53,7 +54,10 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
   const handleLoadError = useEffectEvent((err: unknown) => fail(err))
   const handleTrustedError = useEffectEvent((err: unknown) => {
     if (err instanceof ApiError && err.status === 401) onUnauthorized()
-    else setTrusted(null)
+    else {
+      setTrusted(null)
+      setTrustedErr(true)
+    }
   })
 
   useEffect(() => {
@@ -290,7 +294,13 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
                   ))}
                 </ul>
               ) : (
-                <p className="muted small">{t('Пока ни одного - отметьте галку при следующем входе.')}</p>
+                <p className={trustedErr ? 'form-error' : 'muted small'}>
+                  {trustedErr
+                    ? t('Не удалось загрузить список устройств.')
+                    : trusted
+                      ? t('Пока ни одного - отметьте галку при следующем входе.')
+                      : t('загрузка…')}
+                </p>
               )}
             </div>
 

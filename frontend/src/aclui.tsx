@@ -28,6 +28,8 @@ export function selLabel(sel: AclSelector, nodes: Node[], t: Tr): string {
   if (sel.kind === 'tag') return `#${sel.value}`
   // ноду могли удалить мимо панели (headscale CLI, истёкший ключ): правило
   // ещё лежит, но не действует — так и пишем, а не голым «#5»
+  // (списка нод еще нет - не знаем, удалена ли она)
+  if (nodes.length === 0) return t('нода №{id}', { id: sel.value })
   return nodes.find((n) => n.id === sel.value)?.name ?? t('удалённая нода')
 }
 

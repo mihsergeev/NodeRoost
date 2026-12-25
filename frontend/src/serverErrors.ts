@@ -38,6 +38,10 @@ export const SERVER_EN: [string, string][] = [
     'Введите логин и пароль прокси заново при смене адреса API',
     'Enter the proxy login and password again when changing the API address',
   ],
+  [
+    'Настройки алертов изменили в другом окне. Закройте окно и откройте его заново.',
+    'The alert settings were changed in another window. Close this window and open it again.',
+  ],
   ['Каналы алертов не настроены', 'No alert channels are configured'],
   // api/auth.py
   ['Слишком много неверных попыток — подождите немного.', 'Too many failed attempts - wait a little.'],
@@ -202,6 +206,10 @@ export const SERVER_EN: [string, string][] = [
   ],
   ['Направление не найдено', 'Direction not found'],
   // api/settings.py
+  [
+    'Настройки DNS изменили в другом окне. Показаны новые, повторите правку.',
+    'The DNS settings were changed in another window. The new ones are shown, make your change again.',
+  ],
   ['Нельзя истечь ключ, которым работает сама панель', 'The key the panel itself uses cannot be expired'],
   ['config.yaml пуст или не читается', 'config.yaml is empty or cannot be read'],
   [
