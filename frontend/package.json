@@ -12,7 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "flag-icons": "^7.9.0",
+    "flag-icons": "^7.10.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
