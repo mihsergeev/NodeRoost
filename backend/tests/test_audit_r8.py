@@ -37,7 +37,13 @@ def test_panel_key_prefix_may_contain_a_dash():
     assert not _is_panel_key(API + "ab-3456789ce-***", key)
 
 
-@pytest.mark.skipif(os.name == "nt" or not shutil.which("tar"), reason="requires tar")
+def _gnu_tar() -> bool:
+    """restore.sh работает на хосте; в Alpine-образе backend tar из busybox."""
+    return os.name != "nt" and bool(shutil.which("tar")) and "GNU tar" in subprocess.run(
+        ["tar", "--version"], capture_output=True, text=True).stdout
+
+
+@pytest.mark.skipif(not _gnu_tar(), reason="requires GNU tar")
 def test_archive_owner_name_does_not_hide_the_size(tmp_path):
     """Имя владельца с пробелом сдвигало колонки оглавления, и предел размера
     не применялся."""
