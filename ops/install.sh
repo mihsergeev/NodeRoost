@@ -274,7 +274,7 @@ fi
 # ── 3. Конфигурация ───────────────────────────────────────────────────────
 mkdir -p data/postgres data/headscale/config data/headscale/lib data/headscale/run \
          data/caddy/data data/caddy/config data/tailscale-pkgs data/backups
-chmod 700 data/backups
+[ -L data/backups ] || chmod 700 data/backups
 
 PUBLIC_IP_GIVEN="$PUBLIC_IP"
 if [ -z "$PUBLIC_IP" ]; then
@@ -305,8 +305,29 @@ derp_set() {
     sed -i "s|^\( *\)$from: *[\"']\{0,1\}[0-9a-fA-F.:]*[\"']\{0,1\}|\1$DERP_KEY: $PUBLIC_IP|" "$1"
 }
 # Файл, а не переменная: если запуск оборвется после правки config.yaml, headscale
-# перезапустит следующий.
-HS_RESTART=data/.headscale-restart
+# перезапустит следующий. Лежит не в data/: туда пишет бэкенд, и на месте файла он
+# мог оставить ссылку на любой файл хоста - запись от root обрезала бы его.
+HS_RESTART=.git/noderoost-headscale-restart
+# config.yaml тоже в каталоге бэкенда. Читаем его один раз и не идя по ссылке,
+# правим копию там, куда бэкенду хода нет, а на место кладем переименованием:
+# иначе правка от root переносила бы в конфиг содержимое чужого файла хоста.
+HS_WORK=""
+hs_take() {
+    [ ! -L "$HS_CONF" ] || die "$DIR/$HS_CONF is a symlink, a regular file is expected: find out who replaced it"
+    [ -f "$HS_CONF" ] || return 0
+    HS_WORK="$(mktemp .git/noderoost-hs.XXXXXX)"
+    timeout 10 dd if="$HS_CONF" of="$HS_WORK" iflag=nofollow status=none \
+        || die "could not read $DIR/$HS_CONF"
+    HS_OLD="$(cat "$HS_WORK")"
+}
+hs_put() {
+    [ -n "$HS_WORK" ] || return 0
+    if [ "$(cat "$HS_WORK")" != "$HS_OLD" ]; then
+        chown -h --reference="$HS_CONF" "$HS_WORK" 2>/dev/null || true
+        mv -fT "$HS_WORK" "$HS_CONF"
+    fi
+    rm -f "$HS_WORK"
+}
 
 env_get() { sed -n "s/^$1=//p" .env | tail -1 | tr -d "\r\"'"; }
 env_set() {  # ключ, значение: заменить строку или дописать недостающую
@@ -347,12 +368,13 @@ if [ -f .env ]; then
     # Имя из server_url, а не только из .env: прошлая версия скрипта меняла .env,
     # а конфиг headscale - нет.
     CONF_HS=""
-    [ ! -f "$HS_CONF" ] || CONF_HS="$(sed -n "s|^server_url: *[\"']\{0,1\}https://\([A-Za-z0-9.-]*\)/\{0,1\}[\"']\{0,1\} *\$|\1|p" "$HS_CONF" | head -1)"
+    hs_take
+    [ -z "$HS_WORK" ] || CONF_HS="$(sed -n "s|^server_url: *[\"']\{0,1\}https://\([A-Za-z0-9.-]*\)/\{0,1\}[\"']\{0,1\} *\$|\1|p" "$HS_WORK" | head -1)"
     env_aliases NODEROOST_HS_DOMAIN_ALIASES "$OLD_HS $CONF_HS"
-    if [ -f "$HS_CONF" ] && [ "$CONF_HS" != "$HS_DOMAIN" ]; then
+    if [ -n "$HS_WORK" ] && [ "$CONF_HS" != "$HS_DOMAIN" ]; then
         if [ -n "$CONF_HS" ]; then
             : > "$HS_RESTART"
-            sed -i "s|^server_url:.*|server_url: https://$HS_DOMAIN|" "$HS_CONF"
+            sed -i "s|^server_url:.*|server_url: https://$HS_DOMAIN|" "$HS_WORK"
             ok "server_url = https://$HS_DOMAIN"
             if [ "$CONF_HS" = "$PANEL_DOMAIN" ]; then
                 warn "$CONF_HS is the panel now: nodes that joined through it lose the control server,"
@@ -367,12 +389,13 @@ if [ -f .env ]; then
     fi
     if [ -n "$PUBLIC_IP_GIVEN" ]; then
         env_set NODEROOST_PANEL_IP "$PUBLIC_IP"
-        if [ -f "$HS_CONF" ] && ! grep -q "^ *$DERP_KEY: *[\"']\{0,1\}$PUBLIC_IP[\"']\{0,1\} *\(#.*\)\{0,1\}\$" "$HS_CONF"; then
+        if [ -n "$HS_WORK" ] && ! grep -q "^ *$DERP_KEY: *[\"']\{0,1\}$PUBLIC_IP[\"']\{0,1\} *\(#.*\)\{0,1\}\$" "$HS_WORK"; then
             : > "$HS_RESTART"
-            derp_set "$HS_CONF"
+            derp_set "$HS_WORK"
             ok "DERP on $PUBLIC_IP"
         fi
     fi
+    hs_put
     sed -i "s|^NODEROOST_DOMAIN=.*|NODEROOST_DOMAIN=$PANEL_DOMAIN|;
             s|^NODEROOST_HS_DOMAIN=.*|NODEROOST_HS_DOMAIN=$HS_DOMAIN|;
             s|^NODEROOST_ALLOW_IPS=.*|NODEROOST_ALLOW_IPS=$ALLOW_IPS|;
@@ -425,9 +448,9 @@ unset EDGE_CHECK
 
 if [ ! -f "$HS_CONF" ]; then
     say "Preparing the headscale config"
-    sed "s|^server_url:.*|server_url: https://$HS_DOMAIN|" deploy/headscale/config.example.yaml > "$HS_CONF.new"
-    derp_set "$HS_CONF.new"
-    mv -f "$HS_CONF.new" "$HS_CONF"
+    sed "s|^server_url:.*|server_url: https://$HS_DOMAIN|" deploy/headscale/config.example.yaml > .git/noderoost-hs.new
+    derp_set .git/noderoost-hs.new
+    mv -fT .git/noderoost-hs.new "$HS_CONF"
     ok "server_url = https://$HS_DOMAIN, DERP on $PUBLIC_IP"
 fi
 

@@ -253,7 +253,8 @@ def test_installer_rerun_moves_domains_and_addresses(tmp_path):
         "NODEROOST_PANEL_URL=https://panel.one.test\nNODEROOST_PANEL_IP=203.0.113.1\n"
         "NODEROOST_ALLOW_IPS=192.0.2.1\nNODEROOST_SECRET_KEY=keep\n", encoding="utf-8")
 
-    mark = tmp_path / "data/.headscale-restart"
+    (tmp_path / ".git").mkdir()
+    mark = tmp_path / ".git/noderoost-headscale-restart"
 
     def rerun(panel, hs, ip=""):
         script = (f"set -euo pipefail\nDIR={tmp_path}\nPANEL_DOMAIN={panel}\nHS_DOMAIN={hs}\n"

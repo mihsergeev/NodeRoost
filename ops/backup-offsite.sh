@@ -28,41 +28,26 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 
 ENVF="${NODEROOST_OFFSITE_ENV:-/lib65/noderoost/offsite.env}"
 [ -r "$ENVF" ] || { echo "нет $ENVF — offsite не настроен, выходим" >&2; exit 0; }
-# Файл содержит пароль репозитория бэкапов и ключи хранилища, а мы его
-# ИСПОЛНЯЕМ (точка-пробел): доступный на запись кому-то кроме root, он
-# превращается в чужой код от root. Инструкция про chmod 600 была, проверки не
-# было - проверяем сами.
-if [ -n "$(find "$ENVF" -maxdepth 0 -perm /go+w 2>/dev/null)" ]; then
-    echo "$ENVF доступен на запись группе или всем - исправьте: chmod 600 $ENVF" >&2
-    exit 1
-fi
-_owner=$(stat -c '%u' "$ENVF" 2>/dev/null || echo 0)
-[ "$_owner" = "0" ] || { echo "$ENVF принадлежит не root (uid $_owner) - исправьте: chown root $ENVF" >&2; exit 1; }
-# shellcheck disable=SC1090
-. "$ENVF"
-: "${RESTIC_REPOSITORY:?offsite.env: не задан RESTIC_REPOSITORY}"
-: "${RESTIC_PASSWORD:?offsite.env: не задан RESTIC_PASSWORD}"
-export RESTIC_REPOSITORY RESTIC_PASSWORD
-
 # Корень установки. Этот скрипт ставится в /lib65/noderoost — то есть вне каталога
 # панели, и вычислить путь «от себя» нельзя: получится /lib65. Установщик
 # подставляет сюда реальный каталог; если панель переехала, поправьте строку.
 APP_ROOT="${NODEROOST_APP:-/opt/noderoost}"
-# Запуск прямо из ops/, без установки: берём соседний каталог, если он похож на
-# установку панели.
-if [ ! -f "$APP_ROOT/compose.yml" ]; then
-    _near="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || true)"
-    [ -n "${_near:-}" ] && [ -f "$_near/compose.yml" ] && APP_ROOT="$_near"
-fi
-SRC="${NODEROOST_BACKUPS_DIR:-$APP_ROOT/data/backups}"
-[ -d "$SRC" ] || { echo "нет каталога бэкапов: $SRC" >&2; exit 0; }
-
-# Отказ выгрузки - самый тихий из отказов: архивы продолжают копиться на
-# сервере, панель показывает свежий бекап, и все выглядит целым - до того
-# дня, когда сервера не станет. Канал алертов берем из пульса панели - тот
-# же, что у сторожа (ops/panel-watchdog.sh), настраивать отдельно не надо.
-HB="${NODEROOST_HEARTBEAT:-$APP_ROOT/data/heartbeat}"
-STATE="${NODEROOST_OFFSITE_STATE:-/lib65/noderoost/offsite.state}"
+paths(){
+    APP_ROOT="${NODEROOST_APP:-$APP_ROOT}"
+    # Запуск прямо из ops/, без установки: берём соседний каталог, если он похож на
+    # установку панели.
+    if [ ! -f "$APP_ROOT/compose.yml" ]; then
+        _near="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || true)"
+        [ -n "${_near:-}" ] && [ -f "$_near/compose.yml" ] && APP_ROOT="$_near"
+    fi
+    # Отказ выгрузки - самый тихий из отказов: архивы продолжают копиться на
+    # сервере, панель показывает свежий бекап, и все выглядит целым - до того
+    # дня, когда сервера не станет. Канал алертов берем из пульса панели - тот
+    # же, что у сторожа (ops/panel-watchdog.sh), настраивать отдельно не надо.
+    HB="${NODEROOST_HEARTBEAT:-$APP_ROOT/data/heartbeat}"
+    STATE="${NODEROOST_OFFSITE_STATE:-/lib65/noderoost/offsite.state}"
+    _panel=$(val panel); [ -n "$_panel" ] || _panel="$(hostname)"
+}
 
 val(){ grep -m1 "^$1=" "$HB" 2>/dev/null | cut -d= -f2-; }
 notify(){
@@ -71,7 +56,7 @@ notify(){
     printf '%s' "$1" | timeout 30s python3 -Es "$_helper" "$HB"
 }
 
-_panel=$(val panel); [ -n "$_panel" ] || _panel="$(hostname)"
+paths
 
 # Алерт только на переходе: иначе недоступное хранилище прислало бы по
 # сообщению в сутки, и их перестали бы читать.
@@ -84,6 +69,30 @@ fail(){
     fi
     exit 1
 }
+
+# Файл содержит пароль репозитория бэкапов и ключи хранилища, а мы его
+# ИСПОЛНЯЕМ (точка-пробел): доступный на запись кому-то кроме root, он
+# превращается в чужой код от root. Инструкция про chmod 600 была, проверки не
+# было - проверяем сами.
+if [ -n "$(find "$ENVF" -maxdepth 0 -perm /go+w 2>/dev/null)" ]; then
+    fail "$ENVF доступен на запись группе или всем - исправьте: chmod 600 $ENVF" "offsite.env доступен на запись не только root"
+fi
+_owner=$(stat -c '%u' "$ENVF" 2>/dev/null || echo 0)
+[ "$_owner" = "0" ] || fail "$ENVF принадлежит не root (uid $_owner) - исправьте: chown root $ENVF" "offsite.env принадлежит не root"
+# Опечатка в файле обрывала скрипт прямо на «точке», без тревоги: сначала
+# читаем его в подоболочке.
+# shellcheck disable=SC1090
+( . "$ENVF" ) >/dev/null || fail "$ENVF не читается - проверьте кавычки и скобки в нем" "offsite.env не читается"
+# shellcheck disable=SC1090
+. "$ENVF"
+[ -n "${RESTIC_REPOSITORY:-}" ] || fail "offsite.env: не задан RESTIC_REPOSITORY" "в offsite.env не задан RESTIC_REPOSITORY"
+[ -n "${RESTIC_PASSWORD:-}" ] || fail "offsite.env: не задан RESTIC_PASSWORD" "в offsite.env не задан RESTIC_PASSWORD"
+export RESTIC_REPOSITORY RESTIC_PASSWORD
+
+# пути могли задать и в offsite.env
+paths
+SRC="${NODEROOST_BACKUPS_DIR:-$APP_ROOT/data/backups}"
+[ -d "$SRC" ] || { echo "нет каталога бэкапов: $SRC" >&2; exit 0; }
 
 # restic ставится отдельно; без него скрипт свалился бы невнятной ошибкой sh
 command -v restic >/dev/null 2>&1 || fail "не найден restic - поставьте его (apt install restic)" "не найден restic"
