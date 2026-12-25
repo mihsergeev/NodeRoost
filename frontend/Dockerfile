@@ -17,9 +17,13 @@ RUN npm run build
 FROM nginx:1.31.11-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 # Нижняя граница, а не точная версия: Alpine держит в репозитории только
 # последнюю сборку пакета, и точная версия ломала сборку после каждого его обновления.
-RUN apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'zlib>=1.4-r0' \
-    'libxml2>=2.13.9-r5' 'libexpat>=2.11.0-r0' \
-    'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32'
+# Модули nginx из базового образа и curl панели не нужны, а их библиотеки
+# (libcurl, libxml2, графика) дают уязвимости, для которых исправлений ждать долго.
+RUN apk del --no-cache curl nginx-module-acme nginx-module-geoip \
+        nginx-module-image-filter nginx-module-njs nginx-module-xslt \
+    && apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'zlib>=1.4-r0' \
+    'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+    && nginx -t
 
 # nginx.conf - шаблон: при старте контейнера штатный entrypoint образа nginx
 # подставляет в него NODEROOST_EDGE_SECRET (пропуск от caddy-docker-proxy, см.
