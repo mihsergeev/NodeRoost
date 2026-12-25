@@ -67,6 +67,7 @@ export const SERVER_EN: [string, string][] = [
     'Не удалось записать бэкап: {a}: {b}. Проверьте место на диске и каталог data/backups.',
     'Could not write the backup: {a}: {b}. Check the disk space and the data/backups directory.',
   ],
+  ['Бэкап не сохранён, self-тест не пройден: {a}', 'The backup was not saved, the self-test failed: {a}'],
   // api/enroll.py
   [
     'Ссылка не найдена, устарела или уже была использована — создайте подключение в панели заново',

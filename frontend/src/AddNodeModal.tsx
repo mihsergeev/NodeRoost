@@ -325,6 +325,9 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
             </p>
             <p className="muted small">
               {t('Пока создан только одноразовый ключ. Нода появится в списке, когда подключится.')}
+              {kind === 'server' && ' '}
+              {kind === 'server' &&
+                t('Не закрывайте окно до подключения: оно запишет тип «Сервер». Если закрыть раньше, нода окажется в «Устройствах», и тип надо будет сменить в ее карточке.')}
             </p>
             {os === 'windows' && (
               <p className="muted small">

@@ -65,6 +65,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
   // маршруты, которые нода анонсирует САМА (не через агента) — их по-прежнему
   // одобряем галками, чтобы ручной сценарий не сломался
   const advertised = node.available_routes.filter((r) => !EXIT.includes(r))
+  const base = useRef(node.approved_routes)
   const [checked, setChecked] = useState<Set<string>>(
     () => new Set(node.approved_routes.filter((r) => advertised.includes(r))),
   )
@@ -195,7 +196,7 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
       // возвращался.
       const approved = [...manual.filter((r) => checked.has(r)), ...(agent?.routes ?? [])]
       if (node.is_exit_node) approved.push(...EXIT.filter((e) => node.available_routes.includes(e)))
-      await stepUp.run(stepUpTexts, () => setNodeRoutes(node.id, approved))
+      await stepUp.run(stepUpTexts, () => setNodeRoutes(node.id, approved, base.current))
       onSaved()
     } catch (err) {
       handle(err)

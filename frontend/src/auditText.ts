@@ -35,6 +35,12 @@ const DETAILS: [RegExp, string][] = [
   [/^включена$/, 'on'],
   [/^выключена$/, 'off'],
   [/ \(выкл\)(?=,|$)/g, ' (off)'],
+  [/^выключено(?=;|$)/, 'off'],
+  [/; задержка (\d+) мин$/, '; delay $1 min'],
+  [/^пусто$/, 'empty'],
+  [/^id достался другой машине \(machineKey не совпал\): .*$/, 'the id went to another machine (machineKey differs): rights of the previous node closed, its settings wait until the machine is accepted'],
+  [/^исчезли разом (\d+) нод при (\d+) в сети: .*$/, '$1 nodes disappeared at once with $2 in the network: references kept, check headscale'],
+  [/^нода удалена в headscale мимо панели: .*$/, 'node deleted in headscale bypassing the panel: its rules, notes, directions, agent and names removed'],
 ]
 
 const apply = (s: string, list: [RegExp, string][]) => list.reduce((out, [re, en]) => out.replace(re, en), s)

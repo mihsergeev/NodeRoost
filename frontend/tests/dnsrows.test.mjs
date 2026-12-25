@@ -30,3 +30,11 @@ test('log details are readable in English and names stay as they are', () => {
   assert.equal(auditDetail('через ноду 4', 'en'), 'via node 4')
   assert.equal(auditDetail('маршруты: нет; exit: да', 'en'), 'routes: none; exit: yes')
 })
+
+test('server notes added to the log later are translated too', () => {
+  assert.equal(auditDetail('выключено; задержка 30 мин', 'en'), 'off; delay 30 min')
+  assert.equal(auditDetail('telegram; задержка 5 мин', 'en'), 'telegram; delay 5 min')
+  assert.equal(auditDetail('пусто', 'en'), 'empty')
+  assert.equal(auditDetail('на 20 лет', 'en'), 'years: 20')
+  assert.match(auditDetail('исчезли разом 4 нод при 9 в сети: ссылки оставлены, проверьте headscale', 'en'), /^4 nodes .* 9 /)
+})

@@ -453,6 +453,7 @@ export function setNodeMeta(
     hidden?: boolean
     exit_gateway?: boolean
     exit_via?: string[]
+    exit_via_base?: string[]
     force_exit?: string
     group?: string
     subgroup?: string
@@ -466,10 +467,10 @@ export function setNodeMeta(
 
 // серверная сторона выбора выхода: каким устройствам разрешён выход через этот
 // шлюз (обратная проекция device.exit_via — та же связь, редактируется с двух сторон)
-export function setExitClients(id: string, devices: string[]): Promise<Node> {
+export function setExitClients(id: string, devices: string[], base: string[]): Promise<Node> {
   return elevated<Node>(`/api/nodes/${id}/exit-clients`, {
     method: 'POST',
-    body: JSON.stringify({ devices }),
+    body: JSON.stringify({ devices, base }),
   })
 }
 
@@ -477,10 +478,10 @@ export function expireNode(id: string): Promise<Node> {
   return api<Node>(`/api/nodes/${id}/expire`, { method: 'POST' })
 }
 
-export function setNodeRoutes(id: string, routes: string[]): Promise<Node> {
+export function setNodeRoutes(id: string, routes: string[], base: string[]): Promise<Node> {
   return elevated<Node>(`/api/nodes/${id}/routes`, {
     method: 'POST',
-    body: JSON.stringify({ routes }),
+    body: JSON.stringify({ routes, base }),
   })
 }
 

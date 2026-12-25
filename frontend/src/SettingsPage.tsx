@@ -439,6 +439,7 @@ export function SettingsPage({
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onUnauthorized()
       else window.alert(err instanceof Error ? err.message : t('Ошибка'))
+      if (isNoAnswer(err)) loadKeys() // ответ потерялся, а ключ мог быть отозван
     }
   }
 
@@ -579,17 +580,18 @@ export function SettingsPage({
                 </tr>
               </thead>
               <tbody>
-                {keys.map((k) => (
+                {keys.map((k) => ({ ...k, dead: !!k.expiration && Date.parse(k.expiration) <= Date.now() })).map((k) => (
                   <tr key={k.id}>
                     <td>
                       <span className="mono">{k.prefix}…</span>{' '}
                       {k.is_panel && <span className="pill-ok">{t('панель')}</span>}
+                      {k.dead && <span className="pill-muted">{t('не действует')}</span>}
                     </td>
                     <td className="muted">{fmtDate(k.created_at, lang)}</td>
                     <td className="muted">{fmtDate(k.expiration, lang)}</td>
                     <td className="muted">{fmtDate(k.last_seen, lang)}</td>
                     <td>
-                      {!k.is_panel && (
+                      {!k.is_panel && !k.dead && (
                         <button className="ghost danger" onClick={() => expire(k)}>
                           {t('Отозвать')}
                         </button>
@@ -604,7 +606,7 @@ export function SettingsPage({
       </div>
 
       {/* --- версия клиента Tailscale --- */}
-      <div className="card">
+      <div className="card settings-section">
         <h3>{t('Версия клиента Tailscale')}</h3>
         <p className="muted small">
           {t('Свою пиновую версию ставят все enroll-скрипты — чтобы обновление официального клиента не сломало подключение. Обновляйте вручную, проверив совместимость.')}
@@ -702,7 +704,7 @@ export function SettingsPage({
       )}
       {info && (
         <>
-        <div className="settings-grid">
+        <div className="settings-grid settings-section">
           <div className="card">
             <h3>DERP</h3>
             <div className="info-row">
@@ -749,6 +751,7 @@ export function SettingsPage({
                 disabled={netBusy}
                 onClick={() => {
                   if (info) seedForms(info)
+                  setNetErr(null)
                   setNetLocked(true)
                 }}
               >

@@ -130,3 +130,61 @@ def test_broken_offsite_env_raises_an_alarm(tmp_path, content, mode, why):
         assert done.returncode == 1 and why in done.stderr
     sent = (tmp_path / "sent").read_text(encoding="utf-8").splitlines()
     assert len(sent) == 1 and "offsite.env" in sent[0]
+
+
+# --- правка из окна, открытого раньше ---
+
+
+async def test_stale_window_does_not_bring_back_revoked_access(session, monkeypatch):
+    """Списки сохранялись целиком: окно, открытое до отзыва в другой вкладке,
+    возвращало отозванный выход и отозванную подсеть."""
+    from app import settings_store
+    from app.api import nodes as api_nodes
+    from app.schemas import ExitClientsIn, NodeMetaIn, NodeRoutesIn
+    from tests.test_r4_fin import USER, _Control, _patch, _servers
+
+    async def via():
+        meta = await settings_store.get_node_meta(session)
+        return {i: (meta.get(i) or {}).get("exit_via") or [] for i in ("6", "7", "8")}
+
+    devices = [{"id": i, "ipAddresses": [f"100.64.0.{i}"]} for i in ("6", "7", "8")]
+    hs = _Control([*_servers("4", "5"), *devices])
+    _patch(monkeypatch, api_nodes, hs)
+    for gateway in ("4", "5"):
+        await settings_store.set_node_meta(session, gateway, kind="server", exit_gateway=True)
+    # окно открыли с 6, в другой вкладке 6 сняли и дали 7, здесь добавили 8
+    await settings_store.set_node_meta(session, "7", exit_via=["5"])
+    await api_nodes._set_exit_clients(
+        "5", ExitClientsIn(devices=["6", "8"], base=["6"]), USER, session, True)
+    assert await via() == {"6": [], "7": ["5"], "8": ["5"]}
+    # то же со стороны устройства: шлюз 5 отозвали, добавляют 4
+    await api_nodes._set_meta(
+        "6", NodeMetaIn(exit_via=["4", "5"], exit_via_base=["5"]), USER, session, True)
+    assert (await via())["6"] == ["4"]
+    # снятие и прежний вызов без base
+    await api_nodes._set_exit_clients("5", ExitClientsIn(devices=["7"], base=["7", "8"]), USER, session, True)
+    assert await via() == {"6": ["4"], "7": ["5"], "8": []}
+    await api_nodes._set_exit_clients("5", ExitClientsIn(devices=["8"]), USER, session, True)
+    assert await via() == {"6": ["4"], "7": [], "8": ["5"]}
+
+    hs.nodes["5"].update(availableRoutes=["10.55.0.0/24", "10.56.0.0/24", "10.57.0.0/24"],
+                         approvedRoutes=["10.57.0.0/24"])
+    await api_nodes._set_routes(
+        "5", NodeRoutesIn(routes=["10.55.0.0/24", "10.56.0.0/24"], base=["10.55.0.0/24"]),
+        USER, session, True)
+    assert set(hs.nodes["5"]["approvedRoutes"]) == {"10.56.0.0/24", "10.57.0.0/24"}
+
+
+async def test_only_what_was_added_here_asks_for_the_password(session, monkeypatch):
+    """Чужое добавление в другом окне не требует пароля от того, кто снимает."""
+    from app import settings_store
+    from app.api import nodes as api_nodes
+    from app.schemas import ExitClientsIn
+    from tests.test_r4_fin import USER, _Control, _patch, _servers
+
+    hs = _Control([*_servers("5"), {"id": "6", "ipAddresses": ["100.64.0.6"]}])
+    _patch(monkeypatch, api_nodes, hs)
+    await settings_store.set_node_meta(session, "5", kind="server", exit_gateway=True)
+    # 6 отозвали в другом окне, здесь его галка просто осталась
+    await api_nodes._set_exit_clients("5", ExitClientsIn(devices=["6"], base=["6"]), USER, session, False)
+    assert not ((await settings_store.get_node_meta(session)).get("6") or {}).get("exit_via")

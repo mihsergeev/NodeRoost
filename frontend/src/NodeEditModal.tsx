@@ -25,7 +25,7 @@ type Props = {
 type MetaPatch = Partial<Pick<Node,
   'description' | 'kind' | 'admin' | 'muted' | 'hidden' | 'exit_gateway' |
   'exit_via' | 'force_exit' | 'group' | 'subgroup'
->>
+>> & { exit_via_base?: string[] }
 
 const bare = (t: string) => t.replace(/^tag:/, '')
 // Те же правила, что у бэкенда (_ROLE_RE в api/nodes.py): регистр он приводит
@@ -188,7 +188,10 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
         const viaSet = new Set(kind === 'device' ? exitVia : [])
         if (effForce) viaSet.add(effForce)
         const via = [...viaSet].sort()
-        if (via.join(',') !== beforeVia) patch.exit_via = via
+        if (via.join(',') !== beforeVia) {
+          patch.exit_via = via
+          patch.exit_via_base = before.exit_via
+        }
       }
       if (description.trim() !== (before.description ?? '').trim()) patch.description = description.trim()
       if (group.trim() !== (before.group ?? '').trim()) patch.group = group.trim()
@@ -251,7 +254,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       if (effGateway) {
         const nowClients = [...exitClients].sort()
         if (nowClients.join(',') !== appliedClients.current) {
-          await stepUp.run(texts, () => setExitClients(node.id, nowClients))
+          await stepUp.run(texts, () => setExitClients(node.id, nowClients, oldClients.filter(Boolean)))
           appliedClients.current = nowClients.join(',')
           changed = true
         }

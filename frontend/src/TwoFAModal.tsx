@@ -117,7 +117,10 @@ export function TwoFAModal({ onClose, onUnauthorized }: Props) {
     setDevBusy(true)
     setError(null)
     try {
-      await forgetDevice(id)
+      await forgetDevice(id).catch((err) => {
+        // уже забыто в другой вкладке: просто обновляем список
+        if (!(err instanceof ApiError && err.status === 404)) throw err
+      })
       setTrusted(await getTrustedDevices())
     } catch (err) {
       fail(err)

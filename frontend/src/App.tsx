@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   ApiError,
   getBranding,
@@ -50,6 +50,9 @@ function App() {
   const [navSeq, setNavSeq] = useState(0)
   const [deepNodeId, setDeepNodeId] = useState(linkedNodeId)
   const [version, setVersion] = useState<string | null>(null)
+  // панель обновили, а вкладка открыта с прежним кодом
+  const loadedVersion = useRef<string | null>(null)
+  const [stale, setStale] = useState(false)
   // статус control-сервера: раньше занимал целую карточку на страницах нод —
   // это фон, а не действие, поэтому живёт точкой в шапке
   const [hs, setHs] = useState<string | null>(null)
@@ -103,7 +106,11 @@ function App() {
       fetch('/api/health')
         .then((res) => res.json())
         .then((body) => {
-          if (body?.version) setVersion(body.version)
+          if (body?.version) {
+            loadedVersion.current ??= body.version
+            setVersion(body.version)
+            setStale(body.version !== loadedVersion.current)
+          }
           setHs(body?.headscale ?? 'down')
         })
         .catch(() => setHs('down'))
@@ -273,6 +280,15 @@ function App() {
               />
               <span className="muted small hs-status-label">headscale</span>
             </span>
+          )}
+          {stale && (
+            <button
+              className="small"
+              onClick={() => window.location.reload()}
+              title={t('Панель обновлена, а страница открыта с прежней версией')}
+            >
+              {t('Перезагрузить')}
+            </button>
           )}
           {version && (
             <a

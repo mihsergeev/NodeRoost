@@ -316,6 +316,9 @@ class NodeMetaIn(StepUpFields):
     exit_via: list[Annotated[str, Field(pattern=r"^\d+$", max_length=32)]] | None = Field(
         default=None, max_length=64
     )
+    # Шлюзы, которые видел человек, открывая окно (как base у ролей): отозванный за
+    # это время в другом окне выход не возвращается.
+    exit_via_base: list[str] | None = Field(default=None, max_length=64)
     # id шлюза, через который принудительно гнать весь трафик этой ноды (exit-node)
     force_exit: str | None = Field(default=None, max_length=32, pattern=r"^\d*$")
     # группировка в списках: группа → подгруппа (напр. организация → проект).
@@ -355,6 +358,8 @@ def _wide_or_local(route: str) -> None:
 class NodeRoutesIn(StepUpFields):
     # полный список одобряемых маршрутов (CIDR); exit-node = 0.0.0.0/0 + ::/0
     routes: list[str] = Field(default_factory=list, max_length=256)
+    # что было одобрено, когда открыли окно: применяется только разница
+    base: list[str] | None = Field(default=None, max_length=1024)
 
     @field_validator("routes")
     @classmethod
@@ -435,6 +440,8 @@ class ExitClientsIn(StepUpFields):
     # серверная сторона выбора выхода: id устройств, которым разрешён выход через
     # этот шлюз (обратная проекция device.exit_via)
     devices: list[str] = Field(default_factory=list, max_length=512)
+    # кому выход был разрешен, когда открыли окно: применяется только разница
+    base: list[str] | None = Field(default=None, max_length=512)
 
 
 # --- enroll (добавление ноды) ---

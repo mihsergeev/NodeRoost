@@ -474,7 +474,7 @@ input:is([type='checkbox'], [type='radio']):focus-visible {
 /* поля резолверов/MagicDNS в две колонки: по одному на строку было длинно */
 .dns-srv-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
   gap: 0 1.25rem;
 }
 
@@ -575,6 +575,7 @@ input:is([type='checkbox'], [type='radio']):focus-visible {
 
 .ts-mirror-list li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   font-size: 0.85rem;
@@ -1765,6 +1766,11 @@ body {
 
 .grant-name {
   font-weight: 600;
+}
+
+/* подпись «нода» не рвется по буквам рядом с длинным именем */
+.grant-name + .muted {
+  flex: 0 0 auto;
 }
 
 .ent-dot {
@@ -3262,6 +3268,19 @@ button.node-row-select {
   color: var(--accent-text);
   font-size: 2.6rem;
   line-height: 1;
+}
+
+/* русское меню не помещается рядом с логотипом: до 1100 px оно строкой ниже */
+@media (max-width: 1100px) {
+  .header {
+    flex-wrap: wrap;
+  }
+
+  .topnav {
+    order: 1;
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
 }
 
 @media (max-width: 1100px) and (min-width: 801px) {

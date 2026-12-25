@@ -86,6 +86,15 @@ const EN: Record<string, string> = {
   'Скрипт подключения готов': 'Enrollment script ready',
   'Пока создан только одноразовый ключ. Нода появится в списке, когда подключится.':
     'So far only a one-time key was issued. The node will appear in the list once it connects.',
+  'Не закрывайте окно до подключения: оно запишет тип «Сервер». Если закрыть раньше, нода окажется в «Устройствах», и тип надо будет сменить в ее карточке.':
+    'Keep this window open until it connects: the window sets the type to Server. If you close it earlier, the node ends up in Devices and its type has to be changed in its card.',
+  'У строки с адресом нет имени: впишите его или удалите строку.':
+    'A row with an address has no name: enter it or delete the row.',
+  'Заказано, осталось обновить: {count}': 'Ordered, still to update: {count}',
+  'не действует': 'not valid',
+  'Перезагрузить': 'Reload',
+  'Панель обновлена, а страница открыта с прежней версией':
+    'The panel was updated, but this page still runs the previous version',
   'Это имя машины в сети: латинские буквы, цифры и дефис, без пробелов и точек. Человеческое название впишите потом в описание ноды.':
     'This is the machine name inside the network: latin letters, digits and hyphens, no spaces or dots. Put the human-readable title in the node description later.',
   'Назвать «{name}»': 'Name it "{name}"',

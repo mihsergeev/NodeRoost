@@ -82,6 +82,8 @@ export function NodesPage({
   // Сколько нод сидит на агенте прошлого релиза. Пока этого не было видно,
   // обновление делалось по одной карточке и до конца не доходило.
   const [outdated, setOutdated] = useState(0)
+  // заказ принят: ноды заберут его в течение минуты, а до тех пор они в счетчике
+  const [upgOrdered, setUpgOrdered] = useState(false)
   const [upgBusy, setUpgBusy] = useState(false)
   const [editNode, setEditNode] = useState<Node | null>(null)
   const [routesNode, setRoutesNode] = useState<Node | null>(null)
@@ -190,6 +192,7 @@ export function NodesPage({
     setUpgBusy(true)
     try {
       await updateOutdatedAgents()
+      setUpgOrdered(true)
       await loadOutdated()
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -205,6 +208,17 @@ export function NodesPage({
   useEffect(() => {
     loadOutdated()
   }, [loadOutdated, detailNodeId])
+
+  // Агент опрашивает панель раз в минуту. Не обновившимся за пять кнопку возвращаем.
+  useEffect(() => {
+    if (!upgOrdered) return
+    const poll = window.setInterval(loadOutdated, 20000)
+    const stop = window.setTimeout(() => setUpgOrdered(false), 300000)
+    return () => {
+      window.clearInterval(poll)
+      window.clearTimeout(stop)
+    }
+  }, [upgOrdered, loadOutdated])
 
   useEffect(() => {
     load()
@@ -619,9 +633,11 @@ export function NodesPage({
           {/* Ноды с агентом прошлого релиза: по карточке на ноду - занятие,
               которое не доделывают, и часть сети остаётся на старом скрипте. */}
           {outdated > 0 && (
-            <button className="ghost" onClick={upgradeAll} disabled={upgBusy}>
+            <button className="ghost" onClick={upgradeAll} disabled={upgBusy || upgOrdered}>
               {upgBusy
                 ? t('Отправляем…')
+                : upgOrdered
+                ? t('Заказано, осталось обновить: {count}', { count: outdated })
                 : t('Обновить агентов ({count})', { count: outdated })}
             </button>
           )}
@@ -843,7 +859,13 @@ export function NodesPage({
         ) : (
           <div className="card node-detail-empty">
             <span className="node-empty-symbol" aria-hidden="true">◇</span>
-            <h3>{nodes === null ? t('загрузка…') : t('Выберите ноду')}</h3>
+            <h3>
+              {nodes !== null
+                ? t('Выберите ноду')
+                : error
+                  ? t('Не удалось загрузить ноды')
+                  : t('загрузка…')}
+            </h3>
             <p>{t('Откройте сервер или устройство в списке слева')}</p>
           </div>
         )}

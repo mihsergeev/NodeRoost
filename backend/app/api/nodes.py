@@ -392,6 +392,18 @@ def _meta_changes(before: dict, after: dict) -> str:
     return ", ".join(out)
 
 
+def _only_edited(want, base, now) -> list[str]:
+    """Список после правки: к текущему применяется только то, что изменили в этом
+    окне. Иначе открытое раньше окно возвращало доступ, отозванный в другом.
+    Без base (прежний API) список ставится целиком."""
+    if base is None:
+        return list(want)
+    want, base, now = list(want), set(base), list(now)
+    return [x for x in want if x in now or x not in base] + [
+        x for x in now if x not in base and x not in want
+    ]
+
+
 @router.post("/{node_id}/meta", response_model=NodeOut)
 async def set_meta(
     node_id: NodeIdPath,
@@ -427,9 +439,11 @@ async def _set_meta(
         # Нода на id, занятом другой машиной, и новый шлюз на таком id: записанное
         # смешалось бы с настройками прежней машины (noderefs). Шлюз, уже
         # выбранный раньше, правке остального не мешает.
-        new_refs = {node_id} | (
-            set(map(str, body.exit_via or [])) - set(map(str, stored.get("exit_via") or []))
-        )
+        had_via = [str(v) for v in stored.get("exit_via") or []]
+        via = body.exit_via
+        if via is not None:
+            via = _only_edited(via, body.exit_via_base, had_via)
+        new_refs = {node_id} | (set(via or []) - set(had_via))
         if body.force_exit:
             new_refs.add(body.force_exit)
         await noderefs.refuse_taken(session, lambda: hs_call(client.get_nodes()), new_refs)
@@ -453,7 +467,6 @@ async def _set_meta(
                 session, node_id, node, meta, _kind_ctx(meta, node_id, body.kind)
             )
 
-        via = body.exit_via
         force = body.force_exit
         if via is not None or force is not None:
             effective_force = str(stored.get("force_exit") or "") if force is None else force
@@ -724,17 +737,18 @@ async def _set_exit_clients(
             did for did in device_ids
             if node_id in map(str, (meta.get(did) or {}).get("exit_via") or [])
         }
+        devices = _only_edited(body.devices, body.base, sorted(allowed))
         # Шлюз на занятом id и новый клиент на таком id ждут принятия машины
         # (noderefs). Снятие клиента проходит.
         await noderefs.refuse_taken(
-            session, nodes, {node_id, *((set(device_ids) & set(body.devices)) - allowed)}
+            session, nodes, {node_id, *((set(device_ids) & set(devices)) - allowed)}
         )
-        if not confirmed and (set(device_ids) & set(body.devices)) - allowed:
+        if not confirmed and (set(device_ids) & set(devices)) - allowed:
             raise StepUpNeeded
         # Запись - короткой транзакцией, пуш - после нее, без замка настроек.
         async with settings_store.tracked_update(session) as written:
             changed = await settings_store.set_gateway_clients(
-                session, node_id, body.devices, device_ids
+                session, node_id, devices, device_ids
             )
         if changed:
             try:
@@ -744,7 +758,7 @@ async def _set_exit_clients(
                     await _undo_node_change(session, client, settings, node_id, written)
                 raise
         meta = await settings_store.get_node_meta(session)
-    await audit.record(session, username, "node_exit_clients", node_id, str(len(body.devices)))
+    await audit.record(session, username, "node_exit_clients", node_id, str(len(devices)))
     hinfo = await hostinfo.read_all_async(settings.headscale_db_path)
     return _map_node(node, meta, hinfo, agents=await settings_store.get_agent_all(session))
 
@@ -1134,6 +1148,8 @@ async def _set_routes(
         if not node:
             raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         previous = node.get("approvedRoutes") or []
+        if body.base is not None:
+            routes = sorted(_only_edited(routes, routing.approved_route_set(body.base), previous))
         if set(routes) - routing.approved_route_set(previous):
             # Новое одобрение на занятом id ждет принятия машины, снятие проходит.
             await noderefs.refuse_taken(session, [node], {node_id})

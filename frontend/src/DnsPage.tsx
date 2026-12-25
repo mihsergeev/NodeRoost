@@ -133,6 +133,7 @@ export function DnsPage({ onUnauthorized }: Props) {
       .then((r) => {
         if (!active) return
         setRecs(r)
+        setBase(rowsOf(r))
         setRows(rowsOf(r))
       })
       .catch((err) => {
@@ -152,7 +153,17 @@ export function DnsPage({ onUnauthorized }: Props) {
     }
   }, [])
 
-  const dirty = !!recs && JSON.stringify(rows) !== JSON.stringify(rowsOf(recs))
+  // Список, с которого начали правку. Отдельно от recs: те обновляются и посреди
+  // правки, и слияние с чужими изменениями приняло бы их за свои.
+  const [base, setBase] = useState<RecRow[]>([])
+  const dirty = !!recs && JSON.stringify(rows) !== JSON.stringify(base)
+
+  function accept(next: DnsRecords, edited?: RecRow[]) {
+    const fresh = rowsOf(next)
+    setRecs(next)
+    setBase(fresh)
+    setRows(edited ?? fresh)
+  }
 
   function update(i: number, patch: Partial<RecRow>) {
     setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
@@ -237,12 +248,24 @@ export function DnsPage({ onUnauthorized }: Props) {
       setRecs((prev) => prev && { ...next, revision: prev.revision })
       return
     }
-    setRecs(next)
-    setRows(rowsOf(next))
+    accept(next)
+  }
+
+  // Ответ потерялся, а корень мог смениться: показываем тот, что на сервере, -
+  // отпечаток на этой странице сверяют с поставленным.
+  function caFailed(err: unknown) {
+    setCaErr(err instanceof Error ? err.message : t('Ошибка'))
+    if (!isNoAnswer(err)) return
+    getDnsRecords().then((r) => setRecs((prev) => prev && { ...prev, ca: r.ca }), () => {})
   }
 
   async function save() {
     if (!recs || busy || srvBusy) return
+    if (rows.some((r) => !r.name.trim() && r.ip.trim())) {
+      setSaved(false)
+      setError(t('У строки с адресом нет имени: впишите его или удалите строку.'))
+      return
+    }
     if (!window.confirm(t(
       'Сохранить имена? При первой настройке или изменении маршрутов DNS headscale перезапустится. На это время регистрация нод приостановится.',
     ))) return
@@ -267,8 +290,7 @@ export function DnsPage({ onUnauthorized }: Props) {
         },
         () => setDnsRecords(records, recs.revision),
       )
-      setRecs(updated)
-      setRows(rowsOf(updated))
+      accept(updated)
       setInfo((prev) => prev && { ...prev, restart_pending: updated.restart_pending })
       setSaved(true)
     } catch (err) {
@@ -278,8 +300,7 @@ export function DnsPage({ onUnauthorized }: Props) {
       if (isNoAnswer(err) || (err instanceof ApiError && err.status === 409 && !reusedIds(err))) {
         try {
           const fresh = await getDnsRecords()
-          setRecs(fresh)
-          setRows(mergeRows(rowsOf(recs), rows, rowsOf(fresh)))
+          accept(fresh, mergeRows(base, rows, rowsOf(fresh)))
         } catch (reloadErr) {
           handle(reloadErr)
         }
@@ -385,7 +406,9 @@ export function DnsPage({ onUnauthorized }: Props) {
           )}
         </p>
 
-        {rows.length === 0 ? (
+        {recs === null && rows.length === 0 ? (
+          !error && <p className="muted small">{t('загрузка…')}</p>
+        ) : rows.length === 0 ? (
           <p className="muted small dns-empty">
             {t(
               'Имён пока нет. Обычный случай: панель или админка живёт на своём имени и закрыта снаружи — добавьте это имя и укажите ноду, на которой она стоит. Второй случай: имя для того, что стоит за нодой и куда клиента не поставить (NAS, IPMI, камера) — тогда вместо ноды укажите адрес вручную.',
@@ -600,7 +623,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                   } catch (err) {
                     if (err instanceof StepUpCancelled) return
                     if (err instanceof ApiError && err.status === 401) onUnauthorized()
-                    else setCaErr(err instanceof Error ? err.message : t('Ошибка'))
+                    else caFailed(err)
                   } finally {
                     setCaBusy(false)
                   }
@@ -690,7 +713,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                       } catch (err) {
                         if (err instanceof StepUpCancelled) return
                         if (err instanceof ApiError && err.status === 401) onUnauthorized()
-                        else setCaErr(err instanceof Error ? err.message : t('Ошибка'))
+                        else caFailed(err)
                       } finally {
                         setCaBusy(false)
                       }

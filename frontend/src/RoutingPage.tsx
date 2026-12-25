@@ -39,6 +39,8 @@ export function RoutingPage({ onUnauthorized }: Props) {
   const [dirs, setDirs] = useState<Direction[]>([])
   const [nodes, setNodes] = useState<Node[]>([])
   const [loading, setLoading] = useState(true)
+  // список хоть раз пришел: без этого ошибка загрузки выглядела как пустой список
+  const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -87,6 +89,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
       if (seq !== loadSeq.current) return
       setDirs(d.directions)
       setNodes(n)
+      setLoaded(true)
       const stale = loadError.current
       loadError.current = null
       if (stale !== null) setError((prev) => (prev === stale ? null : prev))
@@ -329,7 +332,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
           />
           <div className="pick-list dir-pick-list">
             {pickable.length === 0 ? (
-              <p className="muted small">{t('Под фильтр ничего не подошло.')}</p>
+              loaded && <p className="muted small">{t('Под фильтр ничего не подошло.')}</p>
             ) : (
               pickable.map((n) => (
                 <label key={n.id} className="pick-row">
@@ -462,7 +465,7 @@ export function RoutingPage({ onUnauthorized }: Props) {
       {loading ? (
         <p className="muted small">{t('загрузка…')}</p>
       ) : dirs.length === 0 ? (
-        <p className="muted small">{t('Направлений пока нет.')}</p>
+        loaded && <p className="muted small">{t('Направлений пока нет.')}</p>
       ) : shown.length === 0 ? (
         <p className="muted small">{t('Под фильтр ничего не подошло.')}</p>
       ) : (

@@ -234,7 +234,8 @@ export function LogsModal({
                       <td>{a.username || '—'}</td>
                       <td>{ACTIONS[a.action] ? t(ACTIONS[a.action]) : a.action}</td>
                       <td className="muted small">
-                        {a.target}
+                        {/* у CA подробность записана на месте цели */}
+                        {a.action.startsWith('ca_') ? auditDetail(a.target, lang) : a.target}
                         {a.detail ? ` · ${auditDetail(a.detail, lang)}` : ''}
                       </td>
                     </tr>
