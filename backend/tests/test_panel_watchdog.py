@@ -24,7 +24,7 @@ class TestPanelWatchdog(unittest.TestCase):
         self.script.write_text(
             WATCHDOG.read_text(encoding="utf-8").replace(
                 "STATE=/lib65/noderoost/watchdog.state\n", f'STATE="{self.state}"\n'
-            ).replace("SPARE=/run/", f"SPARE={root}/spare-"),
+            ).replace("SPARE=/run/", f"SPARE={root}/spare-").replace("LOCK=/run/", f"LOCK={root}/"),
             encoding="utf-8",
         )
         (root / "send-host-alert.py").write_text(
@@ -63,7 +63,7 @@ class TestPanelWatchdog(unittest.TestCase):
             self.tick(1, age=-3600, send_result=0)
         self.assertEqual(len(self.messages()), 1)
         self.assertIn("проверьте часы", self.messages()[0])
-        self.assertEqual((self.state.parent / "watchdog.state.lock").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.state.parent / "noderoost-watchdog.lock").stat().st_mode & 0o777, 0o600)
 
     def test_full_disk_does_not_silence_the_alert(self):
         """Счетчик проверок не записывался, и каждая снова была первой."""
@@ -81,6 +81,14 @@ class TestPanelWatchdog(unittest.TestCase):
         self.tick(1, send_result=0)
         self.assertEqual(len(self.messages()), 2)
         self.assertFalse(list(self.state.parent.glob("spare-*")))
+
+    def test_read_only_root_does_not_silence_the_alert(self):
+        """После сбоя диска корень только для чтения: замок не создавался, и сторож выходил."""
+        text = self.script.read_text(encoding="utf-8")
+        self.script.write_text(text.replace(f'STATE="{self.state}"', "STATE=/proc/none/watchdog.state"), encoding="utf-8")
+        for _ in range(3):
+            self.tick(1, age=3600, send_result=0)
+        self.assertEqual(len(self.messages()), 1)
 
     def messages(self):
         return self.deliveries.read_text(encoding="utf-8").splitlines() if self.deliveries.exists() else []
@@ -125,7 +133,7 @@ class TestPanelWatchdog(unittest.TestCase):
         import fcntl
 
         self.tick(0)
-        with self.state.with_suffix(".state.lock").open("wb") as lock:
+        with (self.state.parent / "noderoost-watchdog.lock").open("wb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.tick(0)
         self.assertEqual(self.messages(), [])

@@ -417,7 +417,9 @@ else
     # в котором секрет подписи токенов и пароль базы лежат с правами 0644.
     umask 077
     ADMIN_PASSWORD="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
-    cat > .env <<EOF
+    # Рядом и подменой: оборванная запись оставляла неполный .env, и повторный запуск
+    # считал его готовым.
+    cat > .new.env <<EOF
 # Создан ops/install.sh $(date -u +%Y-%m-%dT%H:%M:%SZ). Пароли ниже — случайные.
 NODEROOST_ADMIN_USER=admin
 NODEROOST_ADMIN_PASSWORD=$ADMIN_PASSWORD
@@ -444,7 +446,8 @@ NODEROOST_PANEL_URL=https://$PANEL_DOMAIN
 NODEROOST_HEADSCALE_API_KEY=
 COMPOSE_FILE=compose.yml:compose.tls.yml
 EOF
-    chmod 600 .env
+    chmod 600 .new.env
+    mv -f .new.env .env
     ok ".env written"
 fi
 

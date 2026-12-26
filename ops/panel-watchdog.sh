@@ -38,13 +38,16 @@ STATE=/lib65/noderoost/watchdog.state
 # Запасное место для состояния (tmpfs): на полном диске основное не записать, счетчик
 # проверок не рос, и сторож молчал как раз тогда, когда база умирала без места.
 SPARE=/run/noderoost-watchdog.state
+# Замок тоже в /run: после сбоя диска корень становится доступен только на чтение,
+# и сторож выходил, не взглянув на пульс.
+LOCK=/run/noderoost-watchdog.lock
 MAX_AGE="${NODEROOST_HB_MAX_AGE:-600}"
 STRIKES="${NODEROOST_WD_STRIKES:-2}"          # проверок ПОДРЯД с проблемой до тревоги
 
 # Блокировка не дает второму запуску прочитать старое состояние во время отправки.
-mkdir -p "$(dirname "$STATE")" || exit 1
+mkdir -p "$(dirname "$STATE")" 2>/dev/null || true
 # Только root: открыв файл, любой пользователь держал бы замок, и сторож молчал бы.
-( umask 077; : >> "$STATE.lock" ) && chmod 600 "$STATE.lock" && exec 9>>"$STATE.lock" || exit 1
+( umask 077; : >> "$LOCK" ) && chmod 600 "$LOCK" && exec 9>>"$LOCK" || exit 1
 flock -n 9 || exit 0
 NOW=$(date +%s)
 

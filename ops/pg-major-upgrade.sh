@@ -148,8 +148,16 @@ fail() {
     [ -L "$STAGE" ] || rm -rf -- "$STAGE"
     [ -z "${DUMP:-}" ] || rm -f -- "$DUMP.part"
     if [ "$WAS_DB" = 1 ] || [ "$WAS_BACKEND" = 1 ]; then
-        docker compose start db </dev/null >/dev/null 2>&1
-        [ "$WAS_BACKEND" = 0 ] || docker compose start backend </dev/null >/dev/null 2>&1
+        # Не с первого раза: база на полном диске встает, когда место освободил
+        # удаленный выше промежуточный кластер.
+        for TRY in 1 2 3; do
+            [ "$TRY" = 1 ] || sleep 5
+            docker compose start db </dev/null >/dev/null 2>&1
+            [ "$WAS_BACKEND" = 0 ] || docker compose start backend </dev/null >/dev/null 2>&1 || continue
+            TRY=ok
+            break
+        done
+        [ "$TRY" = ok ] || echo "Панель НЕ запустилась: проверьте свободное место и выполните: docker compose start db backend" >&2
     elif [ "$STARTED_DB" = 1 ]; then
         docker compose stop db </dev/null >/dev/null 2>&1
     fi

@@ -160,13 +160,16 @@ if [ -z "${NODEROOST_UPDATE_WORKER:-}" ] && command -v setsid >/dev/null 2>&1 &&
     ASKED=0
     stop_worker() {
         if [ "$ASKED" = 1 ] || [ -e "$MARK" ]; then
-            echo ">> возвращаю прежнюю версию, это нужно довести до конца…"
+            echo ">> возвращаю прежнюю версию, это нужно довести до конца…" 2>/dev/null || true
             return 0
         fi
         ASKED=1
-        echo ">> прерываю обновление…"
+        # Сначала сигнал: с «| tee» Ctrl+C убивает и tee, и на выводе сообщения этот
+        # процесс умирал, не остановив обновление.
         kill -TERM -- "-$WORKER" 2>/dev/null || true
+        echo ">> прерываю обновление…" 2>/dev/null || true
     }
+    trap '' PIPE
     trap stop_worker INT TERM
     tail -n +1 -f --pid="$WORKER" "$LOG" &
     TAIL=$!
@@ -632,7 +635,12 @@ PG_RESULT="$(mktemp)"
 if ! NODEROOST_PG_UPGRADE_RESULT="$PG_RESULT" bash ops/pg-major-upgrade.sh; then
     echo "Перенос базы на новую версию Postgres не удался — обновление остановлено," >&2
     echo ".env не тронут, база осталась на прежней версии Postgres (см. выше)." >&2
-    echo "Запущена прежняя версия панели. Устраните причину и повторите: sudo ops/update.sh" >&2
+    if compose_running | grep -qx backend; then
+        echo "Запущена прежняя версия панели. Устраните причину и повторите: sudo ops/update.sh" >&2
+    else
+        echo "Панель сейчас НЕ работает. Устраните причину, запустите ее: docker compose start db backend" >&2
+        echo "и после этого повторите: sudo ops/update.sh" >&2
+    fi
     exit 1
 fi
 PG_FROM="$(sed -n 1p "$PG_RESULT" | tr -cd '0-9')"

@@ -55,7 +55,7 @@ if [ -z "${NODEROOST_RESTORE_WORKER:-}" ] && command -v flock >/dev/null 2>&1 &&
     exec 8>>"$LOCK"
     if ! flock -n 8; then
         echo "обновление или восстановление этой панели уже идет, дождитесь конца" >&2
-        [ ! -f "$RUN_LOG" ] || echo "Ход восстановления: $RUN_LOG" >&2
+        [ ! -f "$RUN_LOG" ] || echo "Ход последнего восстановления: $RUN_LOG" >&2
         exit 1
     fi
 fi
@@ -76,10 +76,13 @@ if [ -z "${NODEROOST_RESTORE_WORKER:-}" ] && [ -f "$SELF" ] && command -v setsid
     # закончит сама, и откат не застанет ее на полпути.
     stop_worker() {
         GOT=1
-        [ -n "$ASKED" ] || echo ">> прерываю восстановление…"
-        ASKED=$1
+        # Сначала сигнал: с «| tee» Ctrl+C убивает и tee, и вывод сообщения обрывал
+        # этот процесс раньше, чем он останавливал восстановление.
         kill -TERM "$WORKER" 2>/dev/null || true
+        [ -n "$ASKED" ] || echo ">> прерываю восстановление…" 2>/dev/null || true
+        ASKED=$1
     }
+    trap '' PIPE
     trap 'stop_worker INT' INT
     trap 'stop_worker TERM' TERM
     # tail из busybox не знает --pid: там останавливаем его сами
@@ -107,6 +110,10 @@ ENV_TMP=
 STOPPED=0
 REPLACED=0
 HS_DATA="$APP/data/headscale"
+# Прежние файлы headscale переименовываем тут же, а не копируем в сторону: возврат
+# не требует места. Кончилось оно посреди восстановления - откат оставлял пустой
+# ключ, и headscale больше не запускался.
+OLD=.before-restore
 
 # Перечень путей, которые заменяем. WAL/SHM у старой базы тоже нужны для отката.
 headscale_files() {
@@ -130,15 +137,18 @@ cleanup() {
     trap '' HUP INT TERM PIPE  # откат доводим до конца
     [ -z "$ENV_TMP" ] || rm -f -- "$ENV_TMP"
     if [ "$STOPPED" = 1 ]; then
-        if [ "$REPLACED" = 1 ] && ! headscale_files | while IFS= read -r name; do
-            rm -f "$HS_DATA/$name" || exit 1
-            [ ! -e "$TMP/before/$name" ] || cp -a "$TMP/before/$name" "$HS_DATA/$name" || exit 1
+        if [ "$REPLACED" != 0 ] && ! headscale_files | while IFS= read -r name; do
+            if [ -e "$HS_DATA/$name$OLD" ] || [ -L "$HS_DATA/$name$OLD" ]; then
+                mv -f "$HS_DATA/$name$OLD" "$HS_DATA/$name" || exit 1
+            elif [ "$REPLACED" = 2 ]; then
+                rm -f "$HS_DATA/$name" || exit 1  # такого файла до нас не было
+            fi
         done; then
-            echo "откат файлов не завершен, исходные файлы сохранены в $TMP/before" >&2
+            echo "откат файлов не завершен, исходные файлы - рядом, с окончанием $OLD: $HS_DATA" >&2
             exit 1
         fi
         if ! quiet docker compose start headscale backend; then
-            echo "не удалось снова запустить сервисы, исходные файлы в $TMP/before" >&2
+            echo "не удалось снова запустить сервисы. Устраните причину и выполните: docker compose up -d" >&2
             exit 1
         fi
     fi
@@ -333,17 +343,27 @@ if ! flock -w 300 9; then
     exit 1
 fi
 
+mkdir -p "$HS_DATA/lib" "$HS_DATA/config"
+_need_kb=$(du -sk "$TMP/headscale" | cut -f1)
+_free_kb=$(df -Pk "$HS_DATA/lib" | awk 'NR == 2 { print $4 }')
+if [ "${_free_kb:-0}" -lt "$((_need_kb + 16384))" ]; then
+    echo "мало места на диске с $HS_DATA: нужно $((_need_kb / 1024 + 16)) МБ, свободно $((${_free_kb:-0} / 1024)) МБ. Ничего не изменено." >&2
+    exit 1
+fi
+# Базу панели могли погасить перед восстановлением: импорт идет в нее.
+if ! docker compose ps --status running --services </dev/null 2>/dev/null | grep -qx db; then
+    echo ">> запускаю базу панели…"
+    if ! quiet docker compose up -d --no-deps --wait db; then
+        echo "база панели не запустилась, восстановление остановлено, ничего не изменено (docker compose logs db)" >&2
+        exit 1
+    fi
+fi
+
 echo ">> останавливаю backend + headscale (db оставляю для импорта)…"
 STOPPED=1
 quiet docker compose stop backend headscale
-install -d "$TMP/before/lib" "$TMP/before/config"
-headscale_files | while IFS= read -r name; do
-    [ ! -e "$HS_DATA/$name" ] || cp -a "$HS_DATA/$name" "$TMP/before/$name" || exit 1
-done
-REPLACED=1
 
 echo ">> восстанавливаю файлы headscale…"
-mkdir -p "$HS_DATA/lib" "$HS_DATA/config"
 # Эти каталоги лежат в data/, куда пишет бэкенд (uid 10001): подмененный
 # симлинком каталог направил бы запись root-а в любое место хоста.
 # Симлинк, который создал не root, мог подложить только бэкенд (свои
@@ -354,6 +374,13 @@ for d in "$APP/data" "$HS_DATA" "$HS_DATA/lib" "$HS_DATA/config"; do
         exit 1
     fi
 done
+# Остатки прошлого, убитого восстановления не нужны: они старше нынешних файлов.
+headscale_files | while IFS= read -r name; do rm -f "$HS_DATA/$name$OLD"; done
+REPLACED=1
+headscale_files | while IFS= read -r name; do
+    [ ! -e "$HS_DATA/$name" ] || mv -f "$HS_DATA/$name" "$HS_DATA/$name$OLD" || exit 1
+done
+REPLACED=2  # прежние файлы все в стороне; до этого без копии лежит еще нетронутый
 # Файлы создаем заново (install удаляет приемник), а не пишем поверх: cp
 # открывает существующий приемник и идет по симлинку. Владельца ставит chown -h
 # отдельно: install из uutils coreutils (Ubuntu 26.04) не принимает числовые
@@ -366,10 +393,6 @@ place_file() {  # режим владелец:группа источник пр
 put_config() {
     place_file 0644 10001:10001 "$1" "$2"
 }
-# сносим WAL/SHM старой базы, иначе headscale смешает их с новым снимком
-rm -f "$APP/data/headscale/lib/db.sqlite" \
-      "$APP/data/headscale/lib/db.sqlite-wal" \
-      "$APP/data/headscale/lib/db.sqlite-shm"
 # В tar права 0644. Снимок и ключи доступны только Headscale и группе панели
 # (тот же gid 10001, что в data-owner.sh). Группа нужна для следующего бэкапа.
 place_file 0640 0:10001 "$TMP/headscale/db.sqlite" "$HS_DATA/lib/db.sqlite"
@@ -414,6 +437,7 @@ docker compose run -T --rm --no-deps backend python -m app.restore_panel - < "$T
 # После коммита panel.json оставляем восстановленную пару баз. При ошибке
 # запуска cleanup повторит start, не возвращая только половину состояния.
 REPLACED=0
+headscale_files | while IFS= read -r name; do rm -f "$HS_DATA/$name$OLD"; done
 catch_signals
 
 echo ">> поднимаю стек…"

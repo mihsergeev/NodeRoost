@@ -38,6 +38,7 @@ headscale
 backend
 frontend
 }"; exit 0 ;;
+    "compose start backend") exit "${TEST_BACKEND_START:-0}" ;;
     "compose start db")
         [ "${TEST_NO_DB_CONTAINER:-0}" = 1 ] && { echo "no container found for project" >&2; exit 1; }
         exit 0 ;;
@@ -186,6 +187,14 @@ class TestPgMajorUpgrade(unittest.TestCase):
         self.assertTrue(any(c.startswith("rm -f ") for c in tail), tail)
         self.assertIn("compose start db", tail)
         self.assertIn("compose start backend", tail)
+
+    def test_panel_that_did_not_start_is_not_called_running(self):
+        self.cluster("18")
+        _write_exe(self.bin / "sleep", "#!/bin/sh\n")
+        result, calls = self.run_helper(TEST_RESTORE="fail", TEST_BACKEND_START="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Панель НЕ запустилась", result.stderr)
+        self.assertEqual(calls.count("compose start backend"), 3)
 
     def test_interrupted_transfer_starts_the_stopped_services(self):
         """Ctrl+C или обрыв SSH: ERR на них не срабатывает, панель оставалась лежать."""
