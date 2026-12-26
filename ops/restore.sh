@@ -374,7 +374,14 @@ for d in "$APP/data" "$HS_DATA" "$HS_DATA/lib" "$HS_DATA/config"; do
         exit 1
     fi
 done
-# Остатки прошлого, убитого восстановления не нужны: они старше нынешних файлов.
+# Прошлое восстановление убили посреди переноса (kill -9, питание): прежние файлы
+# лежат только здесь, возвращаем их на место.
+if [ ! -e "$HS_DATA/lib/db.sqlite" ] && [ -e "$HS_DATA/lib/db.sqlite$OLD" ]; then
+    headscale_files | while IFS= read -r name; do
+        [ -e "$HS_DATA/$name" ] || [ ! -e "$HS_DATA/$name$OLD" ] || mv "$HS_DATA/$name$OLD" "$HS_DATA/$name" || exit 1
+    done
+fi
+# Иначе остатки не нужны: они старше нынешних файлов.
 headscale_files | while IFS= read -r name; do rm -f "$HS_DATA/$name$OLD"; done
 REPLACED=1
 headscale_files | while IFS= read -r name; do
