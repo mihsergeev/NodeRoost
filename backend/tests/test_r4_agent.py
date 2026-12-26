@@ -85,10 +85,14 @@ PRE = "-A PREROUTING -i {} -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x1
 OUT = ("-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK "
        "--restore-mark --nfmask 0x1 --ctmask 0x1")
 
+# соединения к самому серверу с остальных интерфейсов, кроме туннеля
+TO_US = ("-A PREROUTING ! -i tailscale0 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW "
+         "-j CONNMARK --set-mark 0x1/0x1")
+
 
 def _rules(wan):
     """Вход, ответы самой машины и ответы контейнеров - с одного интерфейса."""
-    return [OUT, PRE.format(wan), OUT.replace("OUTPUT", f"PREROUTING ! -i {wan}")]
+    return [OUT, PRE.format(wan), OUT.replace("OUTPUT", f"PREROUTING ! -i {wan}"), TO_US]
 
 
 @pytest.fixture
@@ -166,8 +170,8 @@ def test_without_ip6tables_no_ipv6_rule_and_ipv4_works(box):
 def test_changed_wan_drops_rule_of_old_interface(box):
     box(wan="eth0", wan6="eth0")
     s = box(wan="ens3", wan6="ens4")
-    assert s["v4"] == _rules("ens3")
-    assert s["v6"] == _rules("ens4")
+    assert sorted(s["v4"]) == sorted(_rules("ens3"))
+    assert sorted(s["v6"]) == sorted(_rules("ens4"))
 
 
 @needs_sh

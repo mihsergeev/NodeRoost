@@ -73,9 +73,11 @@ if ! command -v tailscale >/dev/null 2>&1; then
   # сначала наш мирор, при неудаче — официальный pkgs.tailscale.com
   PKG="tailscale_${VER}_${A}.tgz"
   SRC="@@PKGBASE@@"
-  if ! curl -fsSL "$SRC/$PKG" -o "$TMP/ts.tgz"; then
+  # Зеркало, которое отдало часть файла и замерло, - тоже неудача.
+  fetch() { curl -fsSL "$@" --connect-timeout 15 --speed-limit 1000 --speed-time 30; }
+  if ! fetch "$SRC/$PKG" -o "$TMP/ts.tgz"; then
     SRC="https://pkgs.tailscale.com/stable"
-    curl -fsSL "$SRC/$PKG" -o "$TMP/ts.tgz"
+    fetch "$SRC/$PKG" -o "$TMP/ts.tgz"
   fi
   # Сумма с того же источника обнаруживает повреждение архива. Устанавливать
   # tailscaled под root можно только после успешной сверки полного SHA-256.
@@ -84,7 +86,7 @@ if ! command -v tailscale >/dev/null 2>&1; then
     echo "  источник: $SRC. Обновите зеркало в панели (Настройки -> клиент Tailscale)." >&2
     exit 1
   }
-  curl -fsSL "$SRC/$PKG.sha256" -o "$TMP/ts.sha256" 2>/dev/null \
+  fetch "$SRC/$PKG.sha256" -o "$TMP/ts.sha256" 2>/dev/null \
     || checksum_error "контрольной суммы для $PKG нет"
   WANT=$(awk 'NR == 1 {print $1; exit}' "$TMP/ts.sha256" | tr -d '\r')
   case "$WANT" in
@@ -518,6 +520,8 @@ _CA_LINUX = """
 # NodeRoost: сертификат CA панели в доверенные — чтобы имена внутри сети
 # открывались без ругани. Убрать: rm .../noderoost-ca.crt + update-ca-*
 CA_FAIL=""
+# Сорвется обновление хранилища - агент ноды повторит его сам.
+rm -f /lib65/noderoost-agent/ca-checked 2>/dev/null || true
 cat > "$NRTMP/noderoost-ca.crt" <<'NRCAEOF'
 @@CAPEM@@NRCAEOF
 if [ "$(uname -s)" = "Darwin" ]; then

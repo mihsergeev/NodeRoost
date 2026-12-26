@@ -163,7 +163,7 @@ def test_certificates_do_not_enter_the_state_hash():
     strip = "grep -v -e '^cert=' -e '^script='"
     assert strip in setup
     # состояние обрезается ДО сравнения, иначе выпуск выглядел бы как правка
-    assert setup.index(strip) < setup.index(r'cmp -s "\$TMPD/core"')
+    assert setup.index(strip) < setup.index(r'"\$(cat "\$TMPD/core")" =')
 
 
 def test_agent_installs_only_a_signed_update():

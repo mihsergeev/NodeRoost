@@ -158,10 +158,10 @@ def test_exit_is_not_enabled_when_the_server_would_stop_answering(node):
 def test_reboot_while_panel_is_down_keeps_the_server_reachable(node):
     first = node()
     assert first.rc == 0 and any("--exit-node=100.64.0.9" in c for c in first.tailscale), first.err
-    assert len(first.rules) == 3
+    assert len(first.rules) == 4
     for http in ("502", "404"):
         (node.box / "rules").unlink()  # перезагрузка: правил ядра больше нет
-        assert len(node(HTTP=http).rules) == 3
+        assert len(node(HTTP=http).rules) == 4
 
 
 @needs_sh

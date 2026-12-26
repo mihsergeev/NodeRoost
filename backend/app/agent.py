@@ -81,8 +81,10 @@ AUTH="X-NodeRoost-Agent: \$TOK"
 agent_curl() {
   # Потолок и на размер файла: curl до 8.4 не считает --max-filesize, пока ответ
   # идет без длины, и диск заполнялся бы до конца таймаута.
-  printf 'header = "%s"\\n' "\$AUTH" | (ulimit -c 0; ulimit -f 4200; curl -K - "\$@")
+  printf 'header = "%s"\\n' "\$AUTH" | (ulimit -c 0; ulimit -f 4200; curl -K - \${PCONN:+--resolve "\$PCONN"} "\$@")
 }
+# Адреса панели, когда имя не разрешается (см. panel_route): хост:порт:адрес,адрес
+PCONN=""
 # Публичный ключ подписи релизов и номер установленного релиза. Ключ вшивается
 # ОДИН РАЗ — сейчас, когда установку запустил человек. Дальше нода принимает
 # обновление, только если оно подписано этим ключом: захваченная панель своего
@@ -176,7 +178,8 @@ panel_route() {
   fi
   # Не разрешилось имя (DNS тоже мог уйти в мертвый шлюз) - берем адреса,
   # записанные в прошлый раз: после перезагрузки правил нет, и без них опрос
-  # так и шел бы в шлюз. Старый адрес лучше, чем никакого.
+  # так и шел бы в шлюз. Старый адрес лучше, чем никакого. Те же адреса отдаем
+  # curl: маршрута мало, имя он разрешал бы сам, через тот же мертвый шлюз.
   PSTALE=""
   if [ -z "\$PADDR" ] && [ "\$PMESH" != 1 ] && [ -s "$DIR/panel-addrs" ]; then
     PADDR=\$(cat "$DIR/panel-addrs"); PSTALE=1
@@ -190,10 +193,16 @@ panel_route() {
         *:*) ip -6 rule add to "\$A/128" lookup main priority \$PANEL_PRIO 2>/dev/null && N=\$((N + 1));;
         *) ip -4 rule add to "\$A/32" lookup main priority \$PANEL_PRIO 2>/dev/null && N=\$((N + 1));;
       esac
+      case "\$A" in *:*) A="[\$A]";; esac
+      PCONN="\${PCONN:+\$PCONN,}\$A"
     done
     if [ -n "\$PSTALE" ]; then
+      PP=\${API#*://}; PP=\${PP%%/*}
+      case "\$PP" in *:*) PP=\${PP##*:};; *) PP=443; case "\$API" in http:*) PP=80;; esac;; esac
+      PCONN="\$PH:\$PP:\$PCONN"
       PNOTE="адрес панели не определен - оставлен прежний маршрут мимо выхода (адресов: \$N)"
     else
+      PCONN=""
       printf '%s\\n' \$PADDR > "$DIR/panel-addrs"
       PNOTE="панель доступна мимо принудительного выхода (адресов: \$N)"
     fi
@@ -217,6 +226,10 @@ panel_route() {
 # и ДО опроса: после перезагрузки выход Tailscale помнит сам, а панель может не
 # отвечать, и сервер иначе молчал бы снаружи, пока она не вернется.
 MARK=0x1
+# Соединения к самому серверу не из туннеля: и с других интерфейсов ответ идет
+# обычным маршрутом. Tailscale оставляет мимо выхода только подсети интерфейсов, и
+# сеть за вторым роутером теряла сервер. Транзит не трогаем: он идет через выход.
+TO_US="! -i tailscale0 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK"
 # Снять свои правила разметки одного семейства: \$1 - iptables или ip6tables,
 # \$2 - WAN, чье правило оставить (пусто - снять все, вместе с OUTPUT).
 # Интерфейсы берем из самих правил, а не из текущего маршрута по умолчанию: WAN
@@ -233,6 +246,7 @@ connmark_clear() {
     while "\$1" -t mangle -D PREROUTING ! -i "\$IF" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
   done
   [ -z "\$2" ] || return 0
+  while "\$1" -t mangle -D PREROUTING \$TO_US 2>/dev/null; do :; done
   while "\$1" -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
 }
 # Поставить правила разметки: \$1 - iptables или ip6tables, \$2 - WAN. OUTPUT - ответы
@@ -242,17 +256,20 @@ connmark_set() {
   # OUTPUT первым: без iptables Tailscale создает эту таблицу сам, и цепочку OUTPUT
   # поставленный позже iptables в ней не понимает. PREROUTING при этом добавлялось,
   # но не читалось обратно, и каждый прогон оставлял еще одно правило.
-  { "\$1" -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
+  { "\$1" -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK >/dev/null 2>&1 \
     || "\$1" -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; } \
-  && { "\$1" -t mangle -C PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null \
+  && { "\$1" -t mangle -C PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK >/dev/null 2>&1 \
     || "\$1" -t mangle -A PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; } \
-  && { "\$1" -t mangle -C PREROUTING ! -i "\$2" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
-    || "\$1" -t mangle -A PREROUTING ! -i "\$2" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; }
+  && { "\$1" -t mangle -C PREROUTING ! -i "\$2" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK >/dev/null 2>&1 \
+    || "\$1" -t mangle -A PREROUTING ! -i "\$2" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; } || return 1
+  # Без этого правила (нет модуля addrtype) работает все, кроме сетей за вторым роутером.
+  "\$1" -t mangle -C PREROUTING \$TO_US >/dev/null 2>&1 || "\$1" -t mangle -A PREROUTING \$TO_US 2>/dev/null || true
 }
 # Строгая проверка обратного пути (rp_filter=1, так настроен RHEL и его клоны): с
 # выходом через шлюз маршрут к клиенту ведет в туннель, и ядро выбрасывает входящий
 # пакет раньше наших правил. Действует большее из значений all и интерфейса,
-# поэтому ослабляем только WAN, а прежнее запоминаем. \$1 - WAN.
+# поэтому ослабляем только WAN и интерфейсы, за которыми есть другие сети, а
+# прежнее запоминаем. \$1 - интерфейс.
 rp_loose() {
   RPF=/proc/sys/net/ipv4/conf/\$1/rp_filter
   RP=\$(cat "\$RPF" 2>/dev/null) || return 0
@@ -279,6 +296,9 @@ inbound_rules() {
     ip rule add fwmark \$MARK/\$MARK table main priority 5200 || INBOUND_BAD=1
     if connmark_set iptables "\$WAN"; then connmark_clear iptables "\$WAN"; else INBOUND_BAD=1; fi
     rp_loose "\$WAN" || INBOUND_BAD=rp
+    for IF in \$(ip -4 route show table main 2>/dev/null | awk '/ via / {for(i=1;i<NF;i++)if(\$i=="dev")print \$(i+1)}' | sort -u); do
+      [ "\$IF" = "\$WAN" ] || rp_loose "\$IF" || true
+    done
   else
     connmark_clear iptables ""
   fi
@@ -862,7 +882,8 @@ report_release() {
 # tailscale set дёргаем ТОЛЬКО при изменении состояния, а состояние сохраняем лишь
 # после успеха: сбойный set (напр. exit-нода ещё не видна в netmap) не «замораживает»
 # повтор. connmark выше применяется каждый запуск независимо от этого.
-if cmp -s "\$TMPD/core" "$DIR/state"; then report; rm -f "\$TMP" "\$TMPD/core"; exit 0; fi
+# Сравнивает сам sh: cmp в урезанных образах RHEL нет.
+if [ -f "$DIR/state" ] && [ "\$(cat "\$TMPD/core")" = "\$(cat "$DIR/state")" ]; then report; rm -f "\$TMP" "\$TMPD/core"; exit 0; fi
 # Дальше настройки меняются по частям. Прервись прогон посередине, прежняя отметка
 # врала бы: вернули в панели старое задание - и агент счел бы его уже примененным,
 # оставив на ноде лишний маршрут.
@@ -892,6 +913,7 @@ if [ "\$WANT_EXIT" = "true" ] || [ -n "\$ROUTES" ]; then
   done > "\$TMPD/ra"
   grep -s '/accept_ra = 2\$' "\$FWD" >> "\$TMPD/ra" || true
   { printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n'; sort -u "\$TMPD/ra"; } > "\$TMPD/fwd"
+  mkdir -p /etc/sysctl.d
   cat "\$TMPD/fwd" > "\$FWD"
   sysctl -p /etc/sysctl.d/99-noderoost-exit.conf >/dev/null 2>&1 || true
 elif [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
@@ -978,6 +1000,9 @@ Description=NodeRoost agent timer
 [Timer]
 OnBootSec=20
 OnUnitActiveSec=60
+# По умолчанию systemd сдвигает запуск до минуты: после перезагрузки сервер с
+# выходом через шлюз столько же не отвечал снаружи.
+AccuracySec=1s
 [Install]
 WantedBy=timers.target
 EOF
@@ -1045,6 +1070,7 @@ for T in iptables ip6tables; do
     while $T -t mangle -D PREROUTING -i "$IF" -m conntrack --ctstate NEW -j CONNMARK --set-mark $MARK/$MARK 2>/dev/null; do :; done
     while $T -t mangle -D PREROUTING ! -i "$IF" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
   done
+  while $T -t mangle -D PREROUTING ! -i tailscale0 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j CONNMARK --set-mark $MARK/$MARK 2>/dev/null; do :; done
   while $T -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
 done
 if [ -f /lib65/noderoost-agent/rp-filter ]; then
