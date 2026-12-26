@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AccessCheckModal } from './AccessCheckModal'
-import { ApiError, listNodes, type AclRule, type AclSelector, type Node } from './api'
+import { ApiError, getDirections, listNodes, type AclRule, type AclSelector, type Node } from './api'
 import { selKey, toggleRule } from './aclrules'
 import { groupGrants, portLabel, selLabel } from './aclui'
 import { BulkGrantModal } from './BulkGrantModal'
@@ -33,7 +33,13 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [checkOpen, setCheckOpen] = useState(false)
   const [editRule, setEditRule] = useState<AclRule | null>(null)
 
+  // Направления открывают доступ сами, в этом списке их нет
+  const [directions, setDirections] = useState(0)
+
   const loadNodes = useCallback(() => {
+    getDirections()
+      .then((r) => setDirections(r.directions.filter((d) => d.ips.length).length))
+      .catch(() => {})
     listNodes()
       .then((next) => {
         setNodes(next)
@@ -92,6 +98,12 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
         </p>
       )}
 
+      {directions > 0 && (
+        <p className="muted small access-hint">
+          {t('Кроме этого списка, доступ к внешним адресам дают направления ({n}) - они в разделе «Маршрутизация».', { n: directions })}
+        </p>
+      )}
+
       {rules === null ? (
         loading && <p className="muted">{t('загрузка…')}</p>
       ) : grants.length === 0 ? (
@@ -99,7 +111,11 @@ export function AccessPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           <div className="empty-state">
             <span className="empty-emoji">🔒</span>
             <h3>{t('Доступов пока нет')}</h3>
-            <p>{t('Всё запрещено. Нажмите «Выдать доступ», чтобы разрешить первую связь.')}</p>
+            <p>
+              {directions > 0
+                ? t('Между нодами всё запрещено. Нажмите «Выдать доступ», чтобы разрешить первую связь.')
+                : t('Всё запрещено. Нажмите «Выдать доступ», чтобы разрешить первую связь.')}
+            </p>
             <button disabled={busy} onClick={() => setAddOpen(true)}>{t('+ Выдать доступ')}</button>
           </div>
         </div>

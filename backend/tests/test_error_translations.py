@@ -55,5 +55,12 @@ def test_every_refusal_has_an_english_text():
     }
     texts = _server_texts()
     assert len(texts) > 100  # разбор не сломался
+    # причины self-теста бэкапа уходят в ответ панели целиком
+    tree = ast.parse((ROOT / "backend" / "app" / "backup.py").read_text(encoding="utf-8"))
+    for func in (n for n in tree.body if getattr(n, "name", "") in ("verify_archive", "_verify_sqlite")):
+        for arg in (a for call in ast.walk(func) if isinstance(call, ast.Call) for a in call.args):
+            text = _text(getattr(arg, "elt", arg))
+            if re.search("[а-яё]", text, re.I):
+                texts[text] = "backup.py"
     missing = {t: where for t, where in texts.items() if t not in known and t not in AGENT_ONLY}
     assert not missing, "\n".join(f"{where}: {t}" for t, where in sorted(missing.items()))

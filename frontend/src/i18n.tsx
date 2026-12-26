@@ -439,10 +439,10 @@ const EN: Record<string, string> = {
   'Сохранённый адрес показывается хвостом. Оставьте как есть - останется прежний, очистите - вебхук выключится.':
     'A saved address is shown by its tail only. Leave it as is to keep it, clear it to turn the webhook off.',
   'Короткие сбои': 'Short outages',
-  'Не дойдут до цели, если берут DNS из меша: {nodes}. Имя ведет на устройство, а доступ к устройствам правилами не выдается. Переведите цель в серверы или выключите этим нодам DNS из меша.':
-    'They will not reach the target if they use mesh DNS: {nodes}. The name leads to a device, and access rules cannot grant access to devices. Make the target a server or turn mesh DNS off for these nodes.',
-  'Имена {names} ведут на устройства, а доступ к устройствам правилами не выдается. Переведите цель в серверы или выключите этой ноде DNS из меша.':
-    'The names {names} lead to devices, and access rules cannot grant access to devices. Make the target a server or turn mesh DNS off for this node.',
+  'Не дойдут до цели: {nodes}. Имя ведет на устройство, а доступ к устройствам правилами не выдается. Переведите цель в серверы.':
+    'They will not reach the target: {nodes}. The name leads to a device, and access rules cannot grant access to devices. Make the target a server.',
+  'Имена {names} ведут на устройства, а доступ к устройствам правилами не выдается. Переведите цель в серверы.':
+    'The names {names} lead to devices, and access rules cannot grant access to devices. Make the target a server.',
   'Сообщать о падении сервера или панели': 'Report a server or the panel going down',
   'сразу': 'right away',
   'если лежит дольше {time}': 'if it is down for more than {time}',
@@ -662,6 +662,11 @@ const EN: Record<string, string> = {
   'По кому': 'By principal',
   'По серверам': 'By server',
   'Доступов пока нет': 'No access granted yet',
+  'направление через «{name}», раздел «Маршрутизация»': 'direction via “{name}”, see Routing',
+  'Кроме этого списка, доступ к внешним адресам дают направления ({n}) - они в разделе «Маршрутизация».':
+    'Besides this list, directions ({n}) also grant access to external addresses - see Routing.',
+  'Между нодами всё запрещено. Нажмите «Выдать доступ», чтобы разрешить первую связь.':
+    'Everything between nodes is denied. Click “Grant access” to allow the first connection.',
   'Всё запрещено. Нажмите «Выдать доступ», чтобы разрешить первую связь.':
     'Everything is denied. Click “Grant access” to allow the first connection.',
   '+ Выдать доступ': '+ Grant access',
@@ -787,10 +792,10 @@ const EN: Record<string, string> = {
     'any internal name except {n} public domain|any internal name except {n} public domains',
   'только {zones} (CA старого образца)': 'only {zones} (CA of the older kind)',
   'что угодно (ограничений нет)': 'anything (no constraints)',
-  'Не дойдут до цели, если берут DNS из меша (нет правила доступа): {nodes}. Выдайте им доступ в «Доступах» или выключите им DNS из меша — иначе имя заменит им внешний адрес на недоступный.':
-    'Will not reach the target if they use mesh DNS (no access rule): {nodes}. Grant them access under Access or turn off mesh DNS for them — otherwise the name replaces its public address with one they cannot reach.',
-  'Имена внутри сети, до цели которых эта нода не дойдет: {names}. Если она берет DNS из меша, имя заменит ей внешний адрес на недоступный, и сервис пропадет. Разрешите доступ к цели или выключите ей DNS из меша.':
-    'Internal names whose target this node cannot reach: {names}. If it uses mesh DNS, the name replaces the public address with one it cannot reach, and the service disappears for it. Allow access to the target or turn off mesh DNS for it.',
+  'Не дойдут до цели (нет правила доступа): {nodes}. Выдайте им доступ в «Доступах» — иначе имя заменит им внешний адрес на недоступный.':
+    'Will not reach the target (no access rule): {nodes}. Grant them access under Access — otherwise the name replaces its public address with one they cannot reach.',
+  'Имена внутри сети, до цели которых эта нода не дойдет: {names}. Имя заменит ей внешний адрес на недоступный, и сервис пропадет. Разрешите доступ к цели.':
+    'Internal names whose target this node cannot reach: {names}. The name replaces the public address with one it cannot reach, and the service disappears for it. Allow access to the target.',
   'Назначение': 'Purpose',
   'только TLS-серверы': 'TLS servers only',
   'любое: корень выпущен до 0.25.19, подпись кода и почты ему не запрещена':

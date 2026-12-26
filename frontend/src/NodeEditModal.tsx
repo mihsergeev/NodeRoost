@@ -296,6 +296,8 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
           </button>
         </div>
 
+        {/* Набранное, пока запрос идет, никуда не сохранялось: окно закрывалось */}
+        <fieldset className="modal-fields" disabled={busy}>
         <label className="field">
           <span>{t('Имя')}</span>
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
@@ -585,6 +587,8 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
             {t('Роль = группа серверов. Доступ выдаётся на роль сразу для всех её серверов.')}
           </span>
         </div>
+
+        </fieldset>
 
         {error && <p className="form-error">{error}</p>}
         {partial && (

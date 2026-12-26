@@ -78,14 +78,20 @@ function App() {
     setNavSeq((s) => s + 1)
   }
 
-  useEffect(() => {
-    function onHashChange() {
-      const id = linkedNodeId()
-      if (!id) return
-      setDeepNodeId(id)
-      setView('servers')
-      setNavSeq((s) => s + 1)
+  const openLinked = useEffectEvent(() => {
+    const id = linkedNodeId()
+    if (!id) return
+    if (!mayLeave(t('Изменения не сохранены и пропадут. Уйти со страницы?'))) {
+      clearNodeLink()
+      return
     }
+    setDeepNodeId(id)
+    setView('servers')
+    setNavSeq((s) => s + 1)
+  })
+
+  useEffect(() => {
+    const onHashChange = () => openLinked()
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])

@@ -224,7 +224,7 @@ export function BackupsModal({ onClose, onUnauthorized }: Props) {
             <p className="muted small">{t('Копий пока нет.')}</p>
           ) : (
             <div className="table-scroll">
-              <table className="keys-table">
+              <table className="keys-table backup-files">
                 <thead>
                   <tr>
                     <th>{t('Файл')}</th>

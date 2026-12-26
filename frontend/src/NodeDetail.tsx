@@ -3,16 +3,18 @@ import {
   ApiError,
   expireNode,
   getAgent,
+  getDirections,
   getDnsRecords,
   updateAgent,
   type AclRule,
   type AgentCfg,
+  type Direction,
   type DnsRecord,
   type Node,
 } from './api'
 import { ReusedBanner } from './AcceptMachine'
 import { AccessCheckModal } from './AccessCheckModal'
-import { selKey, sharedRules, toggleRule } from './aclrules'
+import { nodeDirections, selKey, sharedRules, toggleRule } from './aclrules'
 import { dnsGrantTarget, dnsTargetIsDevice, groupGrants, portLabel, selLabel } from './aclui'
 import { RuleChip } from './RuleChip'
 import { TermModal } from './TermModal'
@@ -151,6 +153,18 @@ export function NodeDetail({
     }
   }, [node.id, rules])
 
+  // Направления дают доступ к внешним адресам, хотя среди правил их нет.
+  const [directions, setDirections] = useState<Direction[]>([])
+  useEffect(() => {
+    let alive = true
+    getDirections()
+      .then((r) => alive && setDirections(r.directions))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [node.id, rules])
+
   async function upgradeAgent() {
     setAgentBusy(true)
     setAgentMsg(null)
@@ -196,6 +210,7 @@ export function NodeDetail({
 
   const sharedIn = useMemo(() => sharedRules(rules ?? [], node, nodes, 'target'), [rules, node, nodes])
   const sharedOut = useMemo(() => sharedRules(rules ?? [], node, nodes, 'source'), [rules, node, nodes])
+  const directionsOut = useMemo(() => nodeDirections(directions, node), [directions, node])
   const admins = node.kind === 'server' ? nodes.filter((n) => n.admin && n.id !== node.id) : []
 
   function handle(err: unknown) {
@@ -586,23 +601,37 @@ export function NodeDetail({
                   <span className="ent-chip ent-chip-ro">{t('все серверы (админ)')}</span>
                 </div>
               )}
-              {rules !== null && outRows.length + sharedOut.length === 0 && !node.admin && (
+              {rules !== null && outRows.length + sharedOut.length + directionsOut.length === 0 && !node.admin && (
                 <p className="muted small">{t('никуда (всё запрещено)')}</p>
               )}
               {renderRows(outRows, 'source')}
               {renderShared(sharedOut, 'source')}
+              {directionsOut.map((d) => (
+                <div key={d.id} className="grant-row">
+                  <span className="port-badge">{portLabel(d.ports, t)}</span>
+                  <span className="grant-arrow">→</span>
+                  <span className="ent-chips">
+                    <span className="ent-chip ent-chip-ro">{d.dst}</span>
+                    <span className="muted small">
+                      {t('направление через «{name}», раздел «Маршрутизация»', {
+                        name: nodes.find((n) => n.id === d.via)?.name ?? d.via,
+                      })}
+                    </span>
+                  </span>
+                </div>
+              ))}
               {dnsLost.length > 0 && (
                 <div className="dns-lost">
                   <p className="small">
                     {t(
-                      'Имена внутри сети, до цели которых эта нода не дойдет: {names}. Если она берет DNS из меша, имя заменит ей внешний адрес на недоступный, и сервис пропадет. Разрешите доступ к цели или выключите ей DNS из меша.',
+                      'Имена внутри сети, до цели которых эта нода не дойдет: {names}. Имя заменит ей внешний адрес на недоступный, и сервис пропадет. Разрешите доступ к цели.',
                       { names: dnsLost.map((d) => `${d.name} → ${d.node_name || d.ip}`).join(', ') },
                     )}
                   </p>
                   {dnsLost.some((d) => dnsTargetIsDevice(d, nodes)) && (
                     <p className="small">
                       {t(
-                        'Имена {names} ведут на устройства, а доступ к устройствам правилами не выдается. Переведите цель в серверы или выключите этой ноде DNS из меша.',
+                        'Имена {names} ведут на устройства, а доступ к устройствам правилами не выдается. Переведите цель в серверы.',
                         {
                           names: dnsLost
                             .filter((d) => dnsTargetIsDevice(d, nodes))

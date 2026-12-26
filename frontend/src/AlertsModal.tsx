@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useId, useState } from 'react'
-import { ApiError, getAlerts, getToken, putAlerts, testAlerts, type AlertConfig } from './api'
+import { ApiError, getAlerts, getToken, isNoAnswer, putAlerts, testAlerts, type AlertConfig } from './api'
 import { useI18n } from './i18n'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
 import { useModalDismiss } from './useModalDismiss'
@@ -24,7 +24,20 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
         hint: t('Алерты предупреждают о входах и падениях. Чтобы изменить их, подтвердите паролем.'),
         action: t('Сохранить'),
       },
-      () => putAlerts(cfg),
+      () => putAlerts(cfg).catch(async (err) => {
+        // Ответ потерялся, а сервер мог сохранить: без свежей отметки следующая
+        // правка получила бы «изменили в другом окне». Чужую правку не прячем.
+        if (isNoAnswer(err)) {
+          const now = await getAlerts(new AbortController().signal).catch(() => null)
+          if (
+            now &&
+            now.telegram_chat === cfg.telegram_chat.trim() &&
+            now.telegram_api === cfg.telegram_api.trim().replace(/\/+$/, '') &&
+            now.down_delay_minutes === cfg.down_delay_minutes
+          ) setRevision(now.revision)
+        }
+        throw err
+      }),
     )
   const [token, setToken] = useState('')
   const [chat, setChat] = useState('')
@@ -118,7 +131,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
       applyConfig(config)
       const r = await testAlerts()
       if (r.sent) setMsg(t('Сохранено, тестовый алерт отправлен — проверьте канал.'))
-      else setError(t('Настройки сохранены, но сообщение не отправлено: {err}', { err: r.errors.join('; ') }))
+      else setError(t('Настройки сохранены, но сообщение не отправлено: {err}', { err: r.errors.map((e) => t(e)).join('; ') }))
     } catch (err) {
       handleError(err)
     } finally {

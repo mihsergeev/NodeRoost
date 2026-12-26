@@ -1828,6 +1828,8 @@ body {
   border-radius: 999px;
   background: transparent;
   color: var(--text);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .role-chip-on {
@@ -2185,6 +2187,38 @@ button.small {
 .keys-table td button {
   padding: 0.25rem 0.6rem;
   font-size: 0.78rem;
+}
+
+/* имя архива длинное: без переноса кнопка «Скачать» уезжала за край окна */
+.backup-files td.mono {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 620px) {
+  .backup-files thead {
+    display: none;
+  }
+
+  .backup-files tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .backup-files td {
+    border: 0;
+  }
+
+  .backup-files td.mono {
+    flex-basis: 100%;
+  }
+}
+
+/* отключает поля разом на время запроса, сам в раскладке не участвует */
+.modal-fields {
+  display: contents;
 }
 
 .settings-grid {

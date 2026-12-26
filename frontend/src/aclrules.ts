@@ -1,6 +1,6 @@
 // Правка набора правил доступа и их сроков. Без React и JSX: этот файл грузят
 // node-тесты (tests/aclrules.test.mjs).
-import type { AclRule, AclSelector, Node } from './api'
+import type { AclRule, AclSelector, Direction, Node } from './api'
 
 type Tr = (s: string, p?: Record<string, string | number>) => string
 
@@ -224,5 +224,16 @@ export function sharedRules(rules: AclRule[], node: Node, nodes: Node[], side: '
     }
     if (own.kind === 'cidr') return node.ip_addresses.includes(own.value.replace(/\/32$/, ''))
     return false
+  })
+}
+
+// Направления из «Маршрутизации», по которым нода ходит на внешние адреса: доступ
+// дают и они, а карточка писала «никуда». Кто источник - как в backend/app/routing.py.
+export function nodeDirections(directions: Direction[], node: Node): Direction[] {
+  return directions.filter((d) => {
+    if (!d.ips.length || d.via === node.id) return false
+    if (d.src_kind === 'devices') return node.kind !== 'server'
+    if (d.src_kind === 'servers') return node.kind === 'server'
+    return d.src.includes(node.id)
   })
 }

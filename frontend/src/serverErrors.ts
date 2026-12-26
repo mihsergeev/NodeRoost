@@ -468,6 +468,20 @@ export const SERVER_EN: [string, string][] = [
     'public suffix: it holds domains of different owners',
   ],
   ['зона внутри базового домена MagicDNS', 'zone inside the MagicDNS base domain'],
+  // проверка алертов: канал и вид ошибки - по-английски, причина - наша
+  ['Webhook: {a}', 'Webhook: {a}'],
+  ['Telegram: {a}', 'Telegram: {a}'],
+  ['UrlNotAllowed: {a}', 'UrlNotAllowed: {a}'],
+  // self-тест бэкапа
+  ['архив не читается: {a}', 'the archive cannot be read: {a}'],
+  // несколько причин подряд; выше одиночных, иначе «нет {a}» забрал бы весь список
+  ['{a}; {b}', '{a}; {b}'],
+  ['нет {a}', 'no {a}'],
+  ['{a} не является обычным файлом', '{a} is not a regular file'],
+  ['panel.json не парсится как объект', 'panel.json does not parse as an object'],
+  ['непригодный db.sqlite: {a}', 'unusable db.sqlite: {a}'],
+  ['db.sqlite не похож на базу sqlite', 'db.sqlite does not look like an SQLite database'],
+  ['db.sqlite не прошёл SQLite quick_check', 'db.sqlite failed the SQLite quick_check'],
 ]
 
 const EXACT = new Map(SERVER_EN)

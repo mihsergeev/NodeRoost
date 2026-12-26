@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   expandRules,
-  packRules, hasRule, leftText, parsePorts, replacedTerms, sessionsOutlive, setRuleTerm, sharedRules, termExpiry, toggleRule, toLocalInput,
+  packRules, hasRule, leftText, nodeDirections, parsePorts, replacedTerms, sessionsOutlive, setRuleTerm, sharedRules, termExpiry, toggleRule, toLocalInput,
 } from '../src/aclrules.ts'
+import { serverEn } from '../src/serverErrors.ts'
 
 const node = (value) => ({ kind: 'node', value })
 const rule = (ports, extra = {}) => ({ src: node('1'), dst: node('2'), ports, ...extra })
@@ -174,4 +175,24 @@ test('the node card sees access given through a role, all servers or anyone', ()
   assert.deepEqual(sharedRules([{ src: node('9'), dst: any, ports: '*' }], device, nodes, 'target'), [])
   const tagged = { ...device, tags: ['tag:web'] }
   assert.deepEqual(sharedRules(rules, server, [server, tagged], 'target').map((r) => r.ports), ['22'])
+})
+
+test('directions of a node: by name, for all devices, for all servers', () => {
+  const dir = (id, extra) => ({ id, src: [], via: '9', ips: ['203.0.113.7/32'], ports: '443', ...extra })
+  const all = [
+    dir('a', { src_kind: 'node', src: ['1'] }), dir('b', { src_kind: 'devices' }), dir('c', { src_kind: 'servers' }),
+    dir('d', { src_kind: 'node', src: ['1'], ips: [] }),
+  ]
+  const ids = (id, kind) => nodeDirections(all, { id, kind }).map((d) => d.id)
+  assert.deepEqual(ids('1', 'device'), ['a', 'b'])
+  assert.deepEqual(ids('2', 'server'), ['c'])
+  assert.deepEqual(ids('9', 'server'), [])
+})
+
+test('reasons inside a failed check are translated', () => {
+  assert.equal(serverEn('Webhook: UrlNotAllowed: Имя не резолвится'), 'Webhook: UrlNotAllowed: The name does not resolve')
+  assert.equal(
+    serverEn('Бэкап не сохранён, self-тест не пройден: нет headscale/db.sqlite; нет panel.json'),
+    'The backup was not saved, the self-test failed: no headscale/db.sqlite; no panel.json',
+  )
 })
