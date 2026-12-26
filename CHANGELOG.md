@@ -5,6 +5,52 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.41.0] - 2026-12-26
+
+### Security
+
+- A CA switched off in the panel stayed trusted on a node if updating its trust store failed once (a full disk, a restart). The agent now repeats it until it succeeds.
+- Routes of the agent removed in one window came back when an older window was saved. Only what was changed in this window is applied, as for approvals since 0.40.0.
+- The frontend image has 22 Alpine packages instead of 65: curl and unused nginx modules are gone.
+
+### Fixed
+
+- Alerts:
+  - An alert was lost if a channel did not answer for three minutes, for example a Bot API mirror with Telegram down behind it (a regression of 0.40.0). It is now repeated ever more rarely, up to four more times, until the channel answers.
+  - After a database outage longer than the delay the panel reported that agents were silent, although they were working.
+  - "Back to normal" about an agent or a backup did not come if the panel was restarted in between.
+  - The warning about an expiring node key was lost if channels were set up later than it was due.
+  - An older alerts window replaced the token changed in another one. The same for DNS settings: the panel now asks to reload.
+  - The host watchdog kept silent when the disk was completely full.
+- Restore:
+  - A connection lost during `ops/restore.sh` could leave new panel settings with the old Headscale database, or hang the restore. It now works apart from the terminal, as the update does.
+  - On a server with another address the nodes lost the relay (DERP), and nothing said so. The script prints the command that fixes the address and the name.
+- "Reconnect" stopped the node's own agent if the control server had been renamed (a regression of 0.40.0).
+- Agent, release 22:
+  - A node whose internet access goes through a gateway could not become a gateway itself: the task failed every minute.
+  - With such access, connections from outside to the public address of RHEL, AlmaLinux and Rocky servers and to ports published by Docker did not work.
+  - A node that serves networks lost IPv6 received from the router automatically.
+  - The agent does not run while the machine moves to another network. It could announce the old routes in the new network. After the move back it is started again, and traces of another panel's agent are removed.
+  - An update ordered while the node was off installs the current release even if the panel was updated meanwhile.
+  - An agent installed again tells the panel its release at once.
+- Backups work when `data/backups` is a separate disk, and killed backups leave no copies of the database in the container.
+- `ops/update.sh`: if the disk filled up while the code was being updated, the next run refused because of changes nobody made. The directory is now returned to the previous version.
+- `ops/install.sh`: Ctrl+C stops it, and an installation interrupted while fetching the code can be repeated.
+- Interface:
+  - A server card shows access from shared rules ("all devices", roles, "any"), not only personal ones.
+  - An error of reissuing the agent token was not shown.
+  - Leaving a page with unsaved DNS or access changes asks first.
+  - Unsaved DNS changes are not lost after a conflict with another window.
+
+### Changed
+
+- "Test" in the alert settings saves them first: it used to test the previous ones.
+- FastAPI 0.168.5.
+
+### Upgrade notes
+
+- Agents can be updated to release 22 from the node cards.
+
 ## [0.40.0] - 2026-12-25
 
 ### Security
