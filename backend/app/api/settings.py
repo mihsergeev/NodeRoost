@@ -340,7 +340,6 @@ def _write_network_config(config_path: str, v4: str, allocation: str) -> None:
             data["prefixes"] = pref
         if v4:
             pref["v4"] = v4
-        pref.pop("v6", None)  # тайлнет только IPv4 — v6 не используется
         if allocation:
             pref["allocation"] = allocation
 
@@ -547,6 +546,7 @@ async def _records_out(
     if nodes:
         policy = await policy_apply.build_policy(session, get_client(settings), settings, nodes=nodes)
         lost = dnsreach.unreachable(policy, stored, nodes)
+    agents = await settings_store.get_agent_all(session)
     out: list[DnsRecordOut] = []
     base = str((cfg.get("dns") or {}).get("base_domain") or "").lower()
     magic = {f"{str(n.get('givenName') or '').lower()}.{base}" for n in nodes if base}
@@ -580,7 +580,13 @@ async def _records_out(
                 ip=str(rec.get("ip") or ""),
                 enabled=bool(rec.get("enabled", True)),
                 cert=bool(rec.get("cert", False)),
-                cert_status=(cert.status if cert else ("issuing" if rec.get("cert") else "")),
+                # без агента за сертификатом никто не придет, и «заказан» было неправдой
+                cert_status=(
+                    cert.status if cert
+                    else "" if not rec.get("cert")
+                    else "issuing" if (agents.get(node_id) or {}).get("last_poll")
+                    else "no_agent"
+                ),
                 cert_until=(
                     cert.not_after.date().isoformat() if cert and cert.not_after else ""
                 ),
@@ -973,7 +979,7 @@ async def ts_check(version: str, _: CurrentUser) -> TsCheckOut:
     """Проверяет, что версия реально скачивается (amd64-тарбол) — т.е. enroll-скрипт
     с ней сработает."""
     v = version.strip()
-    if not re.match(r"^\d+\.\d+\.\d+$", v):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v):
         return TsCheckOut(ok=False, version=v, note="Некорректный формат версии (X.Y.Z)")
     url = f"{TS_PKG_BASE}/tailscale_{v}_amd64.tgz"
     try:

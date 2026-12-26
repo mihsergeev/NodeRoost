@@ -38,6 +38,8 @@ function hintText(h: AccessCheckHint, t: Tr, port: string, open: string): string
       return t('Адрес публичный, и ни одна нода его не раздает: соединение идет мимо сети, правила на него не действуют.')
     case 'exit_choice':
       return t('Если в клиенте выбран выход через шлюз ({name}), соединение идет через него.', { name })
+    case 'exit_opens':
+      return t('Адрес раздает «{name}», а это разрешенный источнику шлюз выхода: через него открыты все порты, даже без правила.', { name })
     case 'exit_forced':
       return t('Весь интернет этой ноды идет через шлюз «{name}».', { name })
     case 'exit_closed':

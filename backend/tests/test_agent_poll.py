@@ -63,7 +63,7 @@ def run_poll(script, *, rc=0, meta="200 0.125000", body=None, active=True):
             **os.environ,
             "MOCK_RC": str(rc), "MOCK_META": meta,
             "MOCK_BODY": body if body is not None else (
-                "routes=\nexit=false\nuse_exit=\nmesh_dns=false\nsensitive-body-canary\n"
+                "routes=\nexit=false\nuse_exit=\nmesh_dns=false\nscript=x\nsensitive-body-canary\n"
             ),
             "MOCK_SYSTEMCTL_RC": "0" if active else "3",
             "TMPDIR": script.parent.as_posix(),

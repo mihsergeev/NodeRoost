@@ -10,12 +10,13 @@ services:
     restart: always
     environment:
       # Прокси видит контейнеры ТОЛЬКО в перечисленных сетях. Отдельная сеть под
-      # NodeRoost нужна, чтобы соседи по общей сети не доставали API панели в
-      # обход IP-вайтлиста (см. SECURITY.md, «Изоляция сети»).
+      # NodeRoost нужна, чтобы соседей по общей сети от API панели отделял не один
+      # только NODEROOST_EDGE_SECRET (см. SECURITY.md, «Network isolation»).
       CADDY_INGRESS_NETWORKS: caddy,noderoost-edge
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp"  # HTTP/3: прокси объявляет его браузерам
     volumes:
       - ./data:/data
       # Осторожно: :ro на сокете НЕ ограничивает API Docker - через него можно и

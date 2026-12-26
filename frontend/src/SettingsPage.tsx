@@ -25,6 +25,7 @@ import {
 } from './api'
 import { useI18n } from './i18n'
 import { StepUpModal } from './StepUpModal'
+import { setUnsaved } from './unsaved'
 import { useHeadscaleRestart } from './useHeadscaleRestart'
 
 function fmtDate(iso: string | null, lang: string): string {
@@ -204,6 +205,11 @@ export function SettingsPage({
   const netDirty =
     !!info &&
     (netV4.trim() !== info.ipv4_prefix || netAlloc !== (info.allocation || 'sequential'))
+  const leaving = companyDirty || (!netLocked && netDirty)
+  useEffect(() => {
+    setUnsaved(leaving)
+    return () => setUnsaved(false)
+  }, [leaving])
 
   async function applyNet() {
     if (

@@ -41,7 +41,9 @@ services:
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U noderoost -d noderoost"]
+      # По TCP: при первом запуске образ на миг поднимает временный сервер только на
+      # сокете, и установка обрывалась, приняв его за готовую базу.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U noderoost -d noderoost"]
       interval: 5s
       timeout: 3s
       retries: 12

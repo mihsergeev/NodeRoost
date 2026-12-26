@@ -98,7 +98,11 @@ set -e
 # секунду поднимает второй, и оба правили маршруты и состояние одновременно.
 # Второй ждет первого. Дескриптор 9 не должен утечь в процессы, которые живут
 # дольше прогона (хук сертификатов, самообновление): они держали бы замок.
-exec 9> "$DIR/.lock"
+# Каталог агента доступен только для чтения (сбой диска): замок в /run, иначе прогон
+# обрывался здесь, до правил для входящих, и сервер с выходом молчал снаружи.
+LOCK="$DIR/.lock"
+( : >> "\$LOCK" ) 2>/dev/null || LOCK=/run/noderoost-agent.lock
+exec 9>> "\$LOCK"
 # Установка ждет дольше любого прогона (TimeoutStartSec) и о неудаче говорит:
 # иначе она отчиталась бы об успехе, ничего не применив.
 LOCK_WAIT=60
@@ -119,7 +123,8 @@ done
 # замком: прогон, шедший в этот момент, иначе успел бы записать прежнее.
 # И отчитаться заново: токен могли сменить, и панель о прежних отчетах забыла.
 [ "\${1:-}" != force ] || rm -f "$DIR/state" "$DIR/reported" "$DIR/reported-release"
-TMPD=\$(mktemp -d)
+# Диск полон - systemd дает службе пустой /tmp только для чтения. /run в памяти.
+TMPD=\$(mktemp -d 2>/dev/null || mktemp -d -p /run)
 # Каталог, а не одиночный файл: производные имена (\$TMP.ca, \$TMP.crt) mktemp
 # не защищает - они предсказуемы, общий /tmp читаем всем, а между созданием
 # и записью стоят сетевые запросы. В своём каталоге подменять нечего.
@@ -203,7 +208,9 @@ panel_route() {
       PNOTE="адрес панели не определен - оставлен прежний маршрут мимо выхода (адресов: \$N)"
     else
       PCONN=""
-      printf '%s\\n' \$PADDR > "$DIR/panel-addrs"
+      # Только перемену: на полном диске запись стерла бы и прежние адреса.
+      [ "\$(printf '%s\\n' \$PADDR)" = "\$(cat "$DIR/panel-addrs" 2>/dev/null)" ] \
+        || printf '%s\\n' \$PADDR > "$DIR/panel-addrs"
       PNOTE="панель доступна мимо принудительного выхода (адресов: \$N)"
     fi
   elif [ "\$PMESH" = 1 ]; then
@@ -347,15 +354,35 @@ fi
 # Временный сбой не прерывает установку под set -e и не отключает таймер:
 # следующая попытка придёт по OnUnitActiveSec. HTTP-ошибки тоже повторяем.
 [ "\$CURL_RC" = 0 ] || { rm -f "\$TMP"; exit 0; }
+# Потолок на каждый вызов tailscale: зависший демон держал бы прогон агента
+# бесконечно, и таймер (OnUnitActiveSec считает от конца прогона) больше его не
+# запускал. Сорвался по таймауту - set -e прерывает прогон, состояние не
+# сохраняется, и следующий запуск повторит. Нет timeout - зовем как раньше:
+# прогон целиком все равно ограничен TimeoutStartSec юнита.
+TS_LIMIT=""
+command -v timeout >/dev/null 2>&1 && TS_LIMIT="timeout 60"
 # 404: такого узла панель больше не знает (его удалили).
 if [ "\$CODE" = 404 ]; then
   rm -f "\$TMP"
+  # Удаленную ноду сеть отключила, а выход через шлюз Tailscale держит и дальше: сервер
+  # оставался без интернета. По одному 404 не снимаем: так же панель отвечает и на
+  # перевыпущенный токен, а нода при этом в сети.
+  if [ -f "$DIR/panel-route" ] \
+    && \$TS_LIMIT tailscale status --json --peers=false 2>/dev/null | grep -q '"BackendState": *"NeedsLogin"' \
+    && \$TS_LIMIT tailscale set --exit-node=; then
+    set +e
+    inbound_rules ""
+    panel_route_clear
+    rm -f "$DIR/panel-route" "$DIR/panel-addrs" "$DIR/state"
+    echo "NodeRoost: узел удален из сети - выход в интернет через шлюз снят" >&2
+  fi
   echo "NodeRoost: панель больше не знает этот узел — агент можно удалить:" >&2
   echo "  Остановить опрос: systemctl disable --now noderoost-agent.timer" >&2
   exit 0
 fi
 [ "\$CODE" = 200 ] || { rm -f "\$TMP"; exit 0; }
-grep -q '^routes=' "\$TMP" || { rm -f "\$TMP"; exit 0; }   # мусор вместо ответа
+# Мусор или оборванный ответ (без длины curl обрыва не видит): в целом есть обе строки.
+grep -q '^routes=' "\$TMP" && grep -q '^script=' "\$TMP" || { rm -f "\$TMP"; exit 0; }
 
 # --- обновление агента: ставим ТОЛЬКО подписанное ---
 # Обновление запрашивает администратор в панели (update=<номер релиза> в
@@ -372,10 +399,11 @@ case "\$WANT_REL" in ''|*[!0-9]*) WANT_REL="";; esac
 [ -z "\$WANT_REL" ] || [ "\$WANT_REL" -gt "\$AGENT_RELEASE" ] || rm -f "$DIR/reported" "$DIR/reported-release"
 # Провалившееся обновление не повторяем чаще раза в час: причина (не сошлась
 # подпись или sha) сама собой не исчезнет, а качать манифест каждую минуту незачем.
+# Отметка из будущего (часы спешили) не в счет.
 STAMP="$DIR/.update-try"
 LAST=\$(cat "\$STAMP" 2>/dev/null || echo 0)
 NOW=\$(date +%s)
-if [ -n "\$WANT_REL" ] && [ -n "\$AGENT_PUB_B64" ] && [ "\$WANT_REL" -gt "\$AGENT_RELEASE" ]    && { [ "\$(cat "$DIR/.update-rel" 2>/dev/null || echo 0)" != "\$WANT_REL" ] || [ \$((NOW - LAST)) -gt 3600 ]; }; then
+if [ -n "\$WANT_REL" ] && [ -n "\$AGENT_PUB_B64" ] && [ "\$WANT_REL" -gt "\$AGENT_RELEASE" ]    && { [ "\$(cat "$DIR/.update-rel" 2>/dev/null || echo 0)" != "\$WANT_REL" ] || [ \$((NOW - LAST)) -gt 3600 ] || [ "\$NOW" -lt "\$LAST" ]; }; then
   set +e
   echo "\$NOW" > "\$STAMP"; echo "\$WANT_REL" > "$DIR/.update-rel"
   # Свой каталог 0700: в нем окажется setup.sh с адресом состояния, а в адресе
@@ -470,14 +498,6 @@ elif [ ! -f "$DIR/panel-route" ] || grep -qx 'use_exit=' "$DIR/state" 2>/dev/nul
   [ ! -f "$DIR/panel-route" ] || { panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"; }
 fi
 set -e
-
-# Потолок на каждый вызов tailscale: зависший демон держал бы прогон агента
-# бесконечно, и таймер (OnUnitActiveSec считает от конца прогона) больше его не
-# запускал. Сорвался по таймауту - set -e прерывает прогон, состояние не
-# сохраняется, и следующий запуск повторит. Нет timeout - зовем как раньше:
-# прогон целиком все равно ограничен TimeoutStartSec юнита.
-TS_LIMIT=""
-command -v timeout >/dev/null 2>&1 && TS_LIMIT="timeout 60"
 
 # --- обрыв соединений, которые правила больше не разрешают ---
 # Tailscale сверяется с правилами в начале соединения: снятый или истекший доступ

@@ -5,6 +5,53 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.43.0] - 2026-12-27
+
+### Security
+
+- When the panel database failed in the middle of a query, the backend log got the values of the query too: the CA key, 2FA secrets, agent tokens. They are no longer written. If you had such failures, look for `[parameters:` in old backend logs, and delete or restrict them.
+- `ops/restore.sh`: an archive with an impossible file date passed the size limit on unpacking.
+- Images are published only from a tag that carries the version of the code and points to a commit in `main`.
+- Database image: BusyBox with a fix for CVE-2026-124747.
+
+### Fixed
+
+- Agent, release 24:
+  - A server with forced internet access through a gateway did not answer at its public address after a reboot with a full disk, or with a disk that had become read-only.
+  - A node with such access, once deleted in the panel, was left without internet. The agent now takes the access off when the network has disconnected the node.
+  - An answer of the panel cut short was applied as a complete one.
+  - If the clock had been ahead during a failed update, the update was not tried again until that time came.
+- Joining a machine whose node had just been deleted in the panel hung, although the node was already on the network.
+- Large networks:
+  - A direction for all devices made the policy grow past 4 MB, and Headscale stopped accepting any, including the ones that remove expired access. Rules are now merged, and the refusal is explained.
+  - An edit that took longer than a minute showed an error although it was applied.
+- Restore and update:
+  - If `ops/restore.sh` was killed before the end of the import, the next run deleted the previous Headscale database. It is now returned, or kept in `data/headscale/before-restore-<date>`.
+  - Ctrl+C after the import left the panel without a working Headscale key. The script now finishes the work.
+  - After an interrupted move to a new Postgres, a rollback of `ops/update.sh` could take the wrong database image.
+  - The first installation sometimes failed because the database was considered ready too early.
+- Alerts: if a channel accepted "offline" but answered too late, "online again" about this node, agent or Headscale never came.
+- Changing the address range of the network in the settings no longer removes IPv6 from it.
+- "Check access" takes into account that a node serving an address may also be an exit gateway the source is allowed to use, and chooses among several networks the way Headscale does.
+- Invalid characters in the login, password, numbers and versions gave a server error instead of an explanation.
+- Interface:
+  - When the type of an open node changed, the card of another node took its place. The panel now follows the node, and waits if a window with unsaved text is open.
+  - A wrong role name in "Edit node" was refused after the other changes had been saved.
+  - Leaving with unsaved DNS servers, company name or address range did not ask.
+  - DNS: a long address covered the certificate checkbox, and it is now said when nobody can pick up a certificate because the node has no agent.
+  - The Routes window explains how to allow a node that offers itself as an exit, and that a device with an approved route becomes a server.
+  - The "Android" button did not fit on a phone.
+- Your own build: the agent could not be signed with your own key if its script had not changed.
+
+### Changed
+
+- Country table: December 2026.
+- The documentation is corrected: manual installation, your own build, network isolation, two-factor sign-in, and Java, which ignores the constraints of the CA root.
+
+### Upgrade notes
+
+- Agents can be updated to release 24 from the node cards.
+
 ## [0.42.0] - 2026-12-26
 
 ### Fixed

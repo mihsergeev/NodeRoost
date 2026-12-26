@@ -279,7 +279,7 @@ def agent_run(tmp_path):
 
 
 def _want(routes="", use_exit="", update="") -> str:
-    return f"routes={routes}\nexit=false\nuse_exit={use_exit}\nmesh_dns=\nupdate={update}\n"
+    return f"routes={routes}\nexit=false\nuse_exit={use_exit}\nmesh_dns=\nupdate={update}\nscript=x\n"
 
 
 @needs_sh
@@ -786,5 +786,7 @@ def test_the_import_of_settings_is_not_interrupted():
     """Контейнер импорта доводит запись до конца, и откат файлов headscale в этот
     момент оставлял новые настройки со старой базой."""
     text = (OPS / "restore.sh").read_text(encoding="utf-8")
-    block = _between(text, "trap '' HUP INT TERM PIPE\ndocker compose run", "\ncatch_signals")
+    block = _between(text, "trap '' HUP INT TERM PIPE\ndocker compose run", "\necho \">> ГОТОВО")
     assert "app.restore_panel - <" in block and "\nREPLACED=0" in block
+    # и дальше: без нового ключа headscale панель после прерывания не работала
+    assert "catch_signals" not in block and "apikeys create" in block

@@ -1,4 +1,4 @@
 FROM postgres:19.0-alpine3.25@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
 # Нижняя граница, а не точная версия: Alpine держит в репозитории только
 # последнюю сборку пакета, и точная версия ломала сборку после каждого его обновления.
-RUN apk add --no-cache 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'libxml2>=2.13.9-r5'
+RUN apk add --no-cache 'busybox>=1.38.0-r12' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'libxml2>=2.13.9-r5'

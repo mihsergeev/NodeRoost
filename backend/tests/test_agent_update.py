@@ -65,7 +65,7 @@ def _release_files(served, key, release, template):
 
 def _run(apply_sh, tmp_path, served, want_release):
     (served / "state").write_text(
-        f"routes=\nexit=false\nuse_exit=\nmesh_dns=\nupdate={want_release}\n", encoding="utf-8"
+        f"routes=\nexit=false\nuse_exit=\nmesh_dns=\nscript=x\nupdate={want_release}\n", encoding="utf-8"
     )
     argv_log = tmp_path / "argv.log"
     temp = tmp_path / "temp"

@@ -26,6 +26,31 @@ class RequestModel(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _encodable(cls, data):
+        """Половина суррогатной пары не кодируется в UTF-8: ответ, куда попадало
+        такое значение, обрывался с 500."""
+        stack = [data]
+        while stack:
+            v = stack.pop()
+            if isinstance(v, str):
+                if any("\ud800" <= ch <= "\udfff" for ch in v):
+                    raise ValueError("Недопустимые символы")
+            elif isinstance(v, dict):
+                stack += [*v, *v.values()]
+            elif isinstance(v, list):
+                stack += v
+        return data
+
+
+def _no_nul(v: str | None) -> str | None:
+    """NUL не доходит ни до хеша, ни до базы: вход без учетки отвечал 500, а пароль
+    с ним сохранялся, но войти с таким паролем было нельзя."""
+    if v and "\x00" in v:
+        raise ValueError("Недопустимые символы")
+    return v
+
 
 class StepUpFields(RequestModel):
     """Необязательное подтверждение в теле запроса: текущий пароль и код 2FA.
@@ -73,14 +98,7 @@ class LoginRequest(RequestModel):
     # кодом, то есть запомнить машину можно лишь пройдя 2FA целиком
     remember: bool = False
 
-    @field_validator("username", "password", "otp")
-    @classmethod
-    def _storable(cls, v: str | None) -> str | None:
-        """Половина суррогатной пары и NUL не доходят ни до хеша, ни до базы:
-        вход без учетки отвечал 500 с трассировкой в журнале."""
-        if v and ("\x00" in v or any("\ud800" <= ch <= "\udfff" for ch in v)):
-            raise ValueError("Недопустимые символы")
-        return v
+    _storable = field_validator("username", "password", "otp")(_no_nul)
 
 
 class TwoFAStatusOut(BaseModel):
@@ -123,6 +141,8 @@ class PasswordChangeRequest(RequestModel):
     # Без него угнанный токен вместе с подсмотренным паролем менял пароль и
     # выбрасывал владельца из всех сессий.
     otp: str | None = Field(None, max_length=16)
+
+    _storable = field_validator("new_password")(_no_nul)
 
 
 class TokenResponse(BaseModel):
@@ -313,14 +333,14 @@ class NodeMetaIn(StepUpFields):
     # Идентификаторы шлюзов: только цифры. Раньше сюда принималась любая строка,
     # и «выход через шлюз 999999» сохранялся, отдавался в карточке и выглядел
     # рабочим, хотя в политику не попадал вовсе.
-    exit_via: list[Annotated[str, Field(pattern=r"^\d+$", max_length=32)]] | None = Field(
+    exit_via: list[Annotated[str, Field(pattern=r"^[0-9]+$", max_length=32)]] | None = Field(
         default=None, max_length=64
     )
     # Шлюзы, которые видел человек, открывая окно (как base у ролей): отозванный за
     # это время в другом окне выход не возвращается.
     exit_via_base: list[str] | None = Field(default=None, max_length=64)
     # id шлюза, через который принудительно гнать весь трафик этой ноды (exit-node)
-    force_exit: str | None = Field(default=None, max_length=32, pattern=r"^\d*$")
+    force_exit: str | None = Field(default=None, max_length=32, pattern=r"^[0-9]*$")
     # группировка в списках: группа → подгруппа (напр. организация → проект).
     # Свободный текст, пусто = «без группы».
     # None = поле не передано, как и у соседей. С дефолтом "" любой частичный
@@ -479,7 +499,7 @@ class TsVersionOut(BaseModel):
 
 
 class TsVersionIn(RequestModel):
-    version: str = Field(pattern=r"^\d+\.\d+\.\d+$", max_length=20)
+    version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$", max_length=20)
 
 
 class TsCheckOut(BaseModel):
@@ -1239,7 +1259,7 @@ class DirectionIn(StepUpFields):
     # выхода»). Поле оставлено для совместимости входа, но игнорируется.
     full: bool = False
     dst: str = Field(default="", max_length=253)  # домен, IP или подсеть
-    via: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")  # id ноды-выхода
+    via: str = Field(min_length=1, max_length=32, pattern=r"^[0-9]+$")  # id ноды-выхода
     # Тот же формат, что у AclRule.ports, и по той же причине: значение попадает
     # прямо в HuJSON-политику. Непроходной порт headscale отвергает целиком —
     # а поскольку направление уже сохранено, отвергаться начнут ВСЕ последующие

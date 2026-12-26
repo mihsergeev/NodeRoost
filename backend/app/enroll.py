@@ -146,7 +146,13 @@ if [ -f "$AGENT_SH" ]; then
     systemctl stop noderoost-agent.service >/dev/null 2>&1 || true
 fi
 rm -f "$AGENT_STATE"
-if ! tailscale up --reset --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
+# Машину удалили из панели, а клиент на ней работал: обычный up тогда не завершался,
+# хотя нода уже была в сети.
+REAUTH=""
+case "$(tailscale status --json --peers=false 2>/dev/null || true)" in
+  *'"BackendState": "NeedsLogin"'*'"HaveNodeKey": true'*) REAUTH=--force-reauth ;;
+esac
+if ! tailscale up --reset --login-server="$LOGIN" $REAUTH --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
     if grep -q "force-reauth" "$NRTMP/nr-up.err"; then
         echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
         tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@
@@ -345,7 +351,11 @@ if (-not $ts) {
 # Со Stop PowerShell 5.1 считает ошибкой любую строку в stderr и обрывал скрипт
 # раньше проверки кода возврата, даже на предупреждении удачного подключения.
 $ErrorActionPreference = 'Continue'
-$err = & $ts up --reset --login-server=$login --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
+# Машину удалили из панели, а клиент на ней работал: обычный up тогда не завершался.
+$reauth = @()
+$before = "$(& $ts status --json --peers=false 2>$null)"
+if ($before -match '"BackendState":\s*"NeedsLogin"' -and $before -match '"HaveNodeKey":\s*true') { $reauth = @('--force-reauth') }
+$err = & $ts up --reset --login-server=$login @reauth --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
 if ($LASTEXITCODE -ne 0) {
   if ("$err" -match "force-reauth") {
     Write-Host "NodeRoost: машина была подключена к другому control-серверу — переключаю."
@@ -442,7 +452,13 @@ fi
 # или из чужого тайлнета). Tailscale в этом случае отказывается менять сервер и
 # просит --force-reauth — раньше скрипт просто падал с его английской строкой.
 # Пробуем как обычно, а на этом отказе переспрашиваем с force-reauth, сказав почему.
-if ! tailscale up --reset --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
+# Машину удалили из панели, а клиент на ней работал: обычный up тогда не завершался,
+# хотя нода уже была в сети.
+REAUTH=""
+case "$(tailscale status --json --peers=false 2>/dev/null || true)" in
+  *'"BackendState": "NeedsLogin"'*'"HaveNodeKey": true'*) REAUTH=--force-reauth ;;
+esac
+if ! tailscale up --reset --login-server="$LOGIN" $REAUTH --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
     if grep -q "force-reauth" "$NRTMP/nr-up.err"; then
         echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
         tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@

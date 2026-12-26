@@ -254,7 +254,7 @@ export function LogsModal({
               <button className="ghost small" onClick={() => load('hs')} disabled={busy}>
                 {busy ? t('Собираю…') : t('Обновить')}
               </button>
-              {hs?.note && <span className="muted small">{t(hs.note)}</span>}
+              {hs?.available && hs.note && <span className="muted small">{t(hs.note)}</span>}
             </div>
             {busy && !hs ? (
               <p className="muted small">{t('Собираю логи headscale (до ~5 c)…')}</p>

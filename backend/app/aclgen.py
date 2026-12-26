@@ -248,6 +248,18 @@ class RuleResolver:
         return srcs, dsts
 
 
+def _merged(rows: list[dict], same: str, joined: str) -> list[dict]:
+    """Записи с одинаковым `same` - одной записью, `joined` вместе. Права те же:
+    {A→X, B→X} и {A,B→X} разрешают одно и то же."""
+    out: dict[tuple, dict] = {}
+    for row in rows:
+        key = tuple(sorted(row[same]))
+        if key not in out:
+            out[key] = {**row, joined: []}
+        out[key][joined] += row[joined]
+    return [{**row, joined: list(dict.fromkeys(row[joined]))} for row in out.values()]
+
+
 def generate_policy(
     rules: list[dict],
     nodes: list[dict],
@@ -336,7 +348,10 @@ def generate_policy(
         # который принадлежность к владельцу не проверяет (проверено на 0.29.2).
         policy["groups"] = {TAG_OWNER_GROUP: []}
         policy["tagOwners"] = {t: [TAG_OWNER_GROUP] for t in sorted(used_tags)}
-    policy["acls"] = acls
+    # Направление «все устройства» дает запись на каждую пару «источник x адрес». В
+    # большой сети политика вырастала за 4 МБ, и headscale не принимал уже никакую:
+    # ни новые правила, ни снятие истекших.
+    policy["acls"] = _merged(_merged(acls, "dst", "src"), "src", "dst")
     if grants:
-        policy["grants"] = grants
+        policy["grants"] = _merged(grants, "via", "src")
     return json.dumps(policy, indent=2, ensure_ascii=False)

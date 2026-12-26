@@ -179,8 +179,8 @@ the subnets you approved are used.
 Everything below works from the first start — nothing to switch on or configure
 separately.
 
-- **Two-factor sign-in and an audit log.** A password plus TOTP, brute-force limits,
-  and a record of who changed what. With a default admin password the panel will not
+- **Sign-in protection and an audit log.** Brute-force limits and a record of who
+  changed what; a second factor (TOTP) is switched on in the settings. With a default admin password the panel will not
   start at all.
 - **Personal devices are protected on their own.** Laptops and phones reach servers
   but never each other. That lives in how the policy is built, not in a checkbox

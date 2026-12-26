@@ -202,6 +202,13 @@ if ! awk -v maxdb="${NODEROOST_RESTORE_MAX_DB_MB:-2048}" -v free_kb="${_free_kb:
     BEGIN { mib = 1024 * 1024; total = 0; bad = 0 }
     {
         # GNU tar: права владелец размер дата время имя
+        # Дата за пределами календаря печатается одним числом, и имя съезжает в $5:
+        # файл проходил мимо предела. У настоящего бэкапа таких дат не бывает.
+        if ($4 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) {
+            print "в архиве неверная дата файла: " $0 > "/dev/stderr"
+            bad = 1
+            next
+        }
         name = $6; size = $3 + 0
         if (name == "panel.json") limit = 64 * mib
         else if (name == "headscale/db.sqlite") limit = maxdb * mib
@@ -359,6 +366,8 @@ if ! docker compose ps --status running --services </dev/null 2>/dev/null | grep
     fi
 fi
 
+HS_RAN=0
+! docker compose ps --status running --services </dev/null 2>/dev/null | grep -qx headscale || HS_RAN=1
 echo ">> останавливаю backend + headscale (db оставляю для импорта)…"
 STOPPED=1
 quiet docker compose stop backend headscale
@@ -380,8 +389,31 @@ if [ ! -e "$HS_DATA/lib/db.sqlite" ] && [ -e "$HS_DATA/lib/db.sqlite$OLD" ]; the
     headscale_files | while IFS= read -r name; do
         [ -e "$HS_DATA/$name" ] || [ ! -e "$HS_DATA/$name$OLD" ] || mv "$HS_DATA/$name$OLD" "$HS_DATA/$name" || exit 1
     done
+elif [ -e "$HS_DATA/lib/db.sqlite$OLD" ]; then
+    # Убили позже, до конца импорта: есть и прежняя база, и база из того архива.
+    # Headscale так и стоит - прежняя возвращается, иначе при новом сбое откатываться
+    # было бы не к чему. Headscale работает - нынешней базой уже пользуются. Вторую
+    # не стираем: единственной копией может оказаться любая.
+    KEEP="$HS_DATA/before-restore-$(date +%Y%m%d-%H%M%S)"
+    mkdir -m 0700 "$KEEP" "$KEEP/lib" "$KEEP/config"
+    trap '' HUP INT TERM PIPE
+    headscale_files | while IFS= read -r name; do
+        if [ "$HS_RAN" = 1 ]; then
+            [ ! -e "$HS_DATA/$name$OLD" ] || mv "$HS_DATA/$name$OLD" "$KEEP/$name" || exit 1
+        else
+            [ ! -e "$HS_DATA/$name" ] || mv "$HS_DATA/$name" "$KEEP/$name" || exit 1
+            [ ! -e "$HS_DATA/$name$OLD" ] || mv "$HS_DATA/$name$OLD" "$HS_DATA/$name" || exit 1
+        fi
+    done
+    catch_signals
+    if [ "$HS_RAN" = 1 ]; then
+        echo "   прошлое восстановление оборвалось; база headscale, что была до него, сохранена в $KEEP"
+    else
+        echo "   прошлое восстановление оборвалось; вернул базу headscale, что была до него, файлы из того архива - в $KEEP"
+    fi
+    echo "   Когда эта копия станет не нужна, удалите каталог."
 fi
-# Иначе остатки не нужны: они старше нынешних файлов.
+# Остальные остатки не нужны: они старше нынешних файлов.
 headscale_files | while IFS= read -r name; do rm -f "$HS_DATA/$name$OLD"; done
 REPLACED=1
 headscale_files | while IFS= read -r name; do
@@ -445,7 +477,8 @@ docker compose run -T --rm --no-deps backend python -m app.restore_panel - < "$T
 # запуска cleanup повторит start, не возвращая только половину состояния.
 REPLACED=0
 headscale_files | while IFS= read -r name; do rm -f "$HS_DATA/$name$OLD"; done
-catch_signals
+# Ловушки не возвращаем: данные уже из архива, и прерывание здесь оставляло панель без
+# рабочего ключа headscale, а выглядело отменой. Осталось немного, доводим до конца.
 
 echo ">> поднимаю стек…"
 docker compose up -d

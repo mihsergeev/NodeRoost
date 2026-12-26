@@ -193,7 +193,10 @@ function App() {
       setDeepNodeId(null)
       clearNodeLink()
     },
-    onOpenOtherKind: (kind: Node['kind']) => setView(kind === 'server' ? 'servers' : 'devices'),
+    onOpenOtherKind: (kind: Node['kind'], id?: string) => {
+      if (id) setDeepNodeId(id)
+      setView(kind === 'server' ? 'servers' : 'devices')
+    },
     deletions,
   }
 

@@ -127,7 +127,8 @@ leaves it — only a request to sign goes up. No domain, no DNS record, no open 
 and no internet: the name can be anything, `nas.mesh` included. The panel hands the
 root out to the nodes itself, and that root can only sign invented internal domains:
 every real one is forbidden to it, so the panel cannot impersonate someone else's
-site to your machines — and a new project needs no reissuing. Renewal takes care of
+site to your machines (Java is an exception, see
+[SECURITY.md](SECURITY.md)) — and a new project needs no reissuing. Renewal takes care of
 itself.
 
 **Internet egress through gateways.** Mark a server as an exit gateway and pick

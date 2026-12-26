@@ -344,6 +344,17 @@ input:is([type='checkbox'], [type='radio']):focus-visible {
   font-size: 0.82rem;
 }
 
+/* полный IPv6 длиннее колонки: переносим, иначе он ложился на галку сертификата */
+.dns-rec-row .dns-rec-addr {
+  min-width: 0;
+}
+
+.dns-rec-addr .chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .dns-rec-arrow {
   text-align: center;
 }
@@ -478,7 +489,8 @@ input:is([type='checkbox'], [type='radio']):focus-visible {
   gap: 0 1.25rem;
 }
 
-@media (max-width: 760px) {
+/* до 900px: на планшете галка сертификата ложилась поверх адреса */
+@media (max-width: 900px) {
   .dns-rec-head {
     display: none;
   }
@@ -486,13 +498,6 @@ input:is([type='checkbox'], [type='radio']):focus-visible {
   .dns-rec-row {
     grid-template-columns: 1.4rem minmax(0, 1fr) auto;
     row-gap: 0.4rem;
-  }
-  .dns-rec-row .dns-rec-addr {
-    min-width: 0;
-  }
-  .dns-rec-addr .chip {
-    max-width: 100%;
-    white-space: normal;
   }
   .dns-rec-row > .field-checkbox {
     grid-column: 1;
@@ -1230,6 +1235,7 @@ body {
 /* --- добавление ноды (enroll) --- */
 .os-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
 }
 

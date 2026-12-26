@@ -42,7 +42,8 @@ def test_write_network_config(tmp_path):
     _write_network_config(str(cfg), "100.100.0.0/16", "random")
     data = _read_hs_config(str(cfg))
     assert data["prefixes"]["v4"] == "100.100.0.0/16"
-    assert "v6" not in data["prefixes"]  # v6 всегда вычищается — тайлнет только IPv4
+    # v6 не трогаем: без него новые ноды оставались без IPv6-адреса, а о нем не спрашивали
+    assert data["prefixes"]["v6"] == "fd7a:115c:a1e0::/48"
     assert data["prefixes"]["allocation"] == "random"
     assert data["dns"]["magic_dns"] is True  # прочее сохранено
     assert "# коммент" in cfg.read_text(encoding="utf-8")

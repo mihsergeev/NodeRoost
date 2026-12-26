@@ -350,7 +350,7 @@ def test_agent_without_connections_is_quiet(node):
 @pytest.mark.skipif(not shutil.which("flock"), reason="нужен flock")
 def test_second_run_waits_for_the_first(tmp_path):
     text = _apply_sh(tmp_path)
-    head = _between(text, "# Прогоны не пересекаются", "TMPD=$(mktemp -d)")
+    head = _between(text, "# Прогоны не пересекаются", "# Диск полон")
     script = tmp_path / "locked.sh"
     script.write_text(
         "set -e\n" + head + 'echo "start $1" >> "$LOG"; sleep 1; echo "end $1" >> "$LOG"\n',
@@ -371,7 +371,7 @@ def test_second_run_waits_for_the_first(tmp_path):
 
 
 def _lock_run(tmp_path, flock: str, *args):
-    head = _between(_apply_sh(tmp_path), "# Прогоны не пересекаются", "TMPD=$(mktemp -d)")
+    head = _between(_apply_sh(tmp_path), "# Прогоны не пересекаются", "# Диск полон")
     script = tmp_path / "lock.sh"
     script.write_text(
         f"flock() {{ return {flock}; }}\nsleep() {{ :; }}\nset -e\n{head}echo ran\n",

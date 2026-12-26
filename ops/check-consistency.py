@@ -6,6 +6,11 @@
 
     python ops/check-consistency.py
 
+Перед публикацией образов (release.yml) - с тегом: он должен называть эту версию, а
+коммит входить в main:
+
+    python ops/check-consistency.py --tag v1.2.3
+
 1. Версия. Она лежит в четырёх местах - backend/app/config.py, pyproject.toml,
    frontend/package.json и .env.example. Разъехавшись, они дают самый неприятный
    вид поломки: панель внизу страницы показывает одно, compose тянет образ другой
@@ -22,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,7 +74,20 @@ def check_versions() -> None:
             + ", ".join(f"{k} = {v}" for k, v in found.items())
         )
     else:
-        print("версия:", next(iter(set(found.values()))), "- во всех файлах версии")
+        version = next(iter(found.values()))
+        print("версия:", version, "- во всех файлах версии")
+        for log in ("CHANGELOG.md", "CHANGELOG.ru.md"):
+            if f"\n## [{version}] - " not in read(log):
+                problems.append(f"в {log} нет раздела версии {version}")
+        if "--tag" in sys.argv:
+            check_tag(sys.argv[-1], str(version))
+
+
+def check_tag(tag: str, version: str) -> None:
+    if tag.removeprefix("v") != version:
+        problems.append(f"тег {tag} не про эту версию ({version})")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"], cwd=ROOT).returncode:
+        problems.append(f"коммита тега {tag} нет в main")
 
 
 def check_agent_release() -> None:

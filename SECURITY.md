@@ -68,7 +68,9 @@ top-level domain that exists on the internet (the IANA root zone) and every IP a
 are forbidden to it. So the panel is as trusted inside your invented internal domains
 as it already is for routing, and it can sign nothing at all for a real site: a leaf
 for `www.google.com` fails validation with "excluded subtree violation" in every
-client that enforces constraints. Roots issued by earlier versions carry a permit-list
+client that enforces constraints. Java does not: it ignores the constraints of a root,
+and on Debian and Ubuntu with Java installed the root reaches its trust store as well.
+Where that matters, keep the root off such nodes. Roots issued by earlier versions carry a permit-list
 instead; reissue such a root (DNS → "Configure") to get the exclusions. The
 certificates' own private keys are not affected either way: those are generated on the
 nodes and never sent to the panel.
@@ -98,17 +100,15 @@ access to the network the panel governs.
 reach NodeRoost. **Give NodeRoost a network of its own and attach the proxy to
 it. Do not reuse one shared network for unrelated apps.**
 
-Everything on that network can talk to the panel's frontend container directly,
-which means it reaches the panel API *without passing the IP allow-list* — that
-list is enforced by the proxy, and a container next to it is already past the
-proxy. The same goes for headscale's ports on that network: its metrics are
-unauthenticated, and its management API answers there even though the edge
-returns 404 for it. So a compromise of any unrelated container on a shared
-network turns into direct reach of the panel's login endpoint and of headscale's
-internals. We verified this on a real deployment; it is not theoretical.
+The IP allow-list is enforced by the proxy, and a container next to the proxy is
+already past it. Two things stand in the way of such a neighbour. The frontend
+drops every request on this network that does not carry `NODEROOST_EDGE_SECRET`,
+which only the proxy adds. Headscale and the backend are not on this network at
+all; they are reached through the frontend.
 
-Keeping the network dedicated means the only things on it are the proxy and
-NodeRoost, and the allow-list is again the single front door. As a second layer,
+A dedicated network is the layer under that: the only things on it are the proxy
+and NodeRoost, so a leaked secret or a mistake in the proxy's labels does not
+open the panel's login endpoint to unrelated containers. As one more layer,
 `metrics_listen_addr` in the headscale config binds to `127.0.0.1` so metrics
 never leave the container.
 

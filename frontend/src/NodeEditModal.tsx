@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ApiError,
   getAgentSetup,
@@ -13,6 +13,7 @@ import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 import { NODE_NAME_RE, suggestNodeName } from './nodename'
 import { StepUpCancelled, agentSetupTexts, useStepUp } from './StepUpModal'
+import { setUnsaved } from './unsaved'
 
 type Props = {
   node: Node
@@ -31,6 +32,7 @@ const bare = (t: string) => t.replace(/^tag:/, '')
 // Те же правила, что у бэкенда (_ROLE_RE в api/nodes.py): регистр он приводит
 // к нижнему, точку и подчеркивание принимает.
 const ROLE_RE = /^[a-z][a-z0-9._-]*$/
+const ROLE_HINT = 'Имя роли: латиница, цифры, точка, дефис и _, начинается с буквы'
 
 export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }: Props) {
   const { t } = useI18n()
@@ -57,6 +59,17 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
   const [subgroup, setSubgroup] = useState(node.subgroup ?? '')
   const [roles, setRoles] = useState<Set<string>>(() => new Set(node.forced_tags.map(bare)))
   const [newRole, setNewRole] = useState('')
+  // Ссылка на другую ноду закрывала окно вместе с набранным, без вопроса.
+  const form = JSON.stringify([
+    name, kind, admin, muted, hidden, exitGateway, [...exitVia].sort(), forceExit,
+    [...exitClients].sort(), description, group, subgroup, [...roles].sort(), newRole,
+  ])
+  const [opened] = useState(form)
+  const edited = form !== opened
+  useEffect(() => {
+    setUnsaved(edited)
+    return () => setUnsaved(false)
+  }, [edited])
   const [roleErr, setRoleErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -149,7 +162,7 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
     const r = bare(newRole.trim()).toLowerCase()
     if (!r) return
     if (!ROLE_RE.test(r)) {
-      setRoleErr(t('Имя роли: латиница, цифры, точка, дефис и _, начинается с буквы'))
+      setRoleErr(t(ROLE_HINT))
       return
     }
     setRoleErr(null)
@@ -164,6 +177,17 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
     if (busy) return
     if (!name.trim() && node.name) {
       setError(t('Введите имя ноды'))
+      return
+    }
+    // Роль, набранная в поле и НЕ подтверждённая кнопкой «+ роль», всё равно
+    // сохраняется: человек напечатал её и нажал «Сохранить» — это и есть
+    // намерение. Заставлять нажимать лишнюю кнопку, а иначе молча терять ввод,
+    // — верный способ потерять работу пользователя. Проверяем ее до первого
+    // запроса: от негодной роли отказывал последний, а остальное уже записалось.
+    const pending = bare(newRole.trim()).toLowerCase()
+    if (pending && !ROLE_RE.test(pending)) {
+      setRoleErr(t(ROLE_HINT))
+      setError(t(ROLE_HINT))
       return
     }
     setBusy(true)
@@ -198,11 +222,6 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
       if (description.trim() !== (before.description ?? '').trim()) patch.description = description.trim()
       if (group.trim() !== (before.group ?? '').trim()) patch.group = group.trim()
       if (subgroup.trim() !== (before.subgroup ?? '').trim()) patch.subgroup = subgroup.trim()
-      // Роль, набранная в поле и НЕ подтверждённая кнопкой «+ роль», всё равно
-      // сохраняется: человек напечатал её и нажал «Сохранить» — это и есть
-      // намерение. Заставлять нажимать лишнюю кнопку, а иначе молча терять ввод,
-      // — верный способ потерять работу пользователя.
-      const pending = bare(newRole.trim())
       const effRoles = pending ? new Set(roles).add(pending) : roles
       const newTags = [...effRoles].map((r) => `tag:${r}`)
       const oldClients = appliedClients.current.split(',')

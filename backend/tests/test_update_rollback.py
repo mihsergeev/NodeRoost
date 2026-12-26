@@ -33,9 +33,12 @@ case "$*" in
     "compose config --services") printf 'db\nheadscale\nbackend\nfrontend\n'; exit 0 ;;
     "compose config --images "*) echo "app-${!#}"; exit 0 ;;
     "compose ps -aq") echo ct-all; exit 0 ;;
+    "inspect -f {{index .Config.Labels \"com.docker.compose.oneoff\"}} ct-leftover") echo True; exit 0 ;;
+    "inspect -f {{index .Config.Labels \"com.docker.compose.oneoff\"}} "*) echo False; exit 0 ;;
     "inspect -f {{index .Config.Labels"*)
         n=0; if bad flap; then n=$(($(cat "$S/flap" 2>/dev/null || echo 0) + 1)); echo "$n" > "$S/flap"; fi
         printf 'db 0\nfrontend %s\n' "$n"; exit 0 ;;
+    "compose ps -aq db") printf 'ct-leftover\nct-db\n'; exit 0 ;;  # первым - от убитого переноса базы
     "compose ps -aq "*) echo "ct-${!#}"; exit 0 ;;
     "inspect -f {{.Image}} ct-headscale") echo sha256:hs-old; exit 0 ;;
     "inspect -f {{.Config.Image}} ct-backend") echo "app-backend:$up"; exit 0 ;;
@@ -205,6 +208,7 @@ class TestUpdateRollback(unittest.TestCase):
                 self.assert_rolled_back(result)
                 self.assertFalse((self.state / "sql").exists())
                 # прежний образ базы - по метке, без пересборки
+                self.assertIn("tag sha256:db-old app-db-rollback", " | ".join(calls))
                 self.assertTrue([c for c in calls if c.startswith("tag app-db-rollback app-db ")], calls)
                 log = self.app / "data" / "pre-update" / "failed-update.log"
                 self.assertEqual(log.stat().st_mode & 0o777, 0o600)

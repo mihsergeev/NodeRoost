@@ -163,8 +163,6 @@ export function DnsPage({ onUnauthorized }: Props) {
   const dirtyNow = useRef(false)
   useEffect(() => {
     dirtyNow.current = dirty
-    setUnsaved(dirty)
-    return () => setUnsaved(false)
   }, [dirty])
 
   function accept(next: DnsRecords, edited?: RecRow[]) {
@@ -205,6 +203,8 @@ export function DnsPage({ onUnauthorized }: Props) {
       return rec.cert_until ? t('сертификат до {date}', { date: rec.cert_until }) : ''
     if (rec.cert_status === 'error')
       return t('сертификат не выдан: {err}', { err: t(rec.cert_error) })
+    if (rec.cert_status === 'no_agent')
+      return t('сертификат некому забрать: на ноде нет агента. Поставьте его из карточки ноды, «Маршруты».')
     return t('сертификат заказан — нода заберёт его в течение минуты')
   }
 
@@ -323,13 +323,19 @@ export function DnsPage({ onUnauthorized }: Props) {
     .split(/[\s,]+/)
     .map((s) => s.trim())
     .filter(Boolean)
-  const srvDirty =
+  const srvEdited =
     !!info &&
-    (info.dns.split_repair_required ||
-      magic !== info.dns.magic_dns ||
+    (magic !== info.dns.magic_dns ||
       override !== info.dns.override_local_dns ||
       domain.trim() !== info.dns.base_domain ||
       parsedServers.join(',') !== info.dns.nameservers.join(','))
+  const srvDirty = srvEdited || !!info?.dns.split_repair_required
+
+  const leaving = dirty || (!srvLocked && srvEdited)
+  useEffect(() => {
+    setUnsaved(leaving)
+    return () => setUnsaved(false)
+  }, [leaving])
 
   async function saveServers() {
     if (busy || srvBusy) return

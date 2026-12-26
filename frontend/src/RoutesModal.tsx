@@ -420,11 +420,24 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
           </>
         )}
 
+        {node.advertises_exit_node && !node.is_exit_node && (
+          <p className="muted small route-section">
+            {node.kind === 'server'
+              ? t('Нода предлагает себя как выход в интернет. Чтобы разрешить, откройте «Изменить» и отметьте «Шлюз выхода в интернет».')
+              : t('Нода предлагает себя как выход в интернет, но шлюзом бывает только сервер. Чтобы разрешить, откройте «Изменить», выберите тип «Сервер» и отметьте «Шлюз выхода в интернет».')}
+          </p>
+        )}
+
         {manual.length > 0 && (
           <>
             <p className="muted small route-section">
               {t('Нода анонсирует сама (не из панели) — одобрить:')}
             </p>
+            {node.kind === 'device' && (
+              <p className="muted small">
+                {t('Если тип ноды не выбран вручную, с одобренным маршрутом она станет сервером: на нее начнут действовать правила для «всех серверов». Тип меняется в «Изменить».')}
+              </p>
+            )}
             {manual.map((r) => (
               <label key={r} className="route-row">
                 <input

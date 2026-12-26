@@ -293,8 +293,8 @@ def test_agent_run_and_tailscale_calls_are_time_limited():
         line.strip() for line in setup.splitlines()
         if re.search(r"\btailscale (set|up)\b", line) and not line.lstrip().startswith("#")
     ]
-    assert len(calls) == 5
-    assert all(c.startswith("\\$TS_LIMIT tailscale ") for c in calls), calls
+    assert len(calls) == 6
+    assert all(c.removeprefix("&& ").startswith("\\$TS_LIMIT tailscale ") for c in calls), calls
     assert 'TS_LIMIT="timeout 60"' in setup
 
 

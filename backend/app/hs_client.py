@@ -246,7 +246,8 @@ def _v1_policy(p: dict, *, require: bool = True) -> dict:
 
 # Прием политики headscale считает сам, и со шлюзом выхода в сети на сотни нод это
 # занимает секунды: общий срок обрывал запрос, headscale политику применял, а
-# панель откатывала правку. Правка с откатом должна уложиться в 60 с nginx.
+# панель откатывала правку. Все отправки одной правки должны уложиться в
+# proxy_read_timeout (frontend/nginx.conf).
 POLICY_TIMEOUT = 25.0
 
 
@@ -686,13 +687,21 @@ class HeadscaleClient:
         )
 
     async def set_policy(self, policy: str) -> dict:
-        return await self._dual(
-            lambda: self._request(
-                "PUT", f"{V1}/policy", json={"policy": policy},
-                limit=max(self._timeout, POLICY_TIMEOUT),
-            ),
-            lambda: self._v0_policy("PUT", policy),
-        )
+        try:
+            return await self._dual(
+                lambda: self._request(
+                    "PUT", f"{V1}/policy", json={"policy": policy},
+                    limit=max(self._timeout, POLICY_TIMEOUT),
+                ),
+                lambda: self._v0_policy("PUT", policy),
+            )
+        except HeadscaleError as exc:
+            if "larger than max" not in str(exc):
+                raise
+            raise HeadscaleError(
+                "политика доступа больше, чем принимает headscale (4 МБ): сократите число правил и направлений",
+                status_code=exc.status_code,
+            ) from exc
 
     async def _v0_policy(self, method: str, policy: str | None = None) -> dict:
         kwargs: dict = {}

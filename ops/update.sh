@@ -265,9 +265,19 @@ compose_running() { docker compose ps --status running --services </dev/null 2>/
 backend_ok() {
     docker compose exec -T backend python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)" >/dev/null 2>&1 </dev/null
 }
+# Контейнер сервиса, но не одноразовый (compose run): перенос базы, убитый kill -9,
+# оставляет свой, и откат брал образ нового Postgres вместо образа настоящей базы.
+service_ctr() {
+    local id
+    for id in $(docker compose ps -aq "$1" </dev/null 2>/dev/null || true); do
+        [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$id" </dev/null 2>/dev/null || true)" != True ] || continue
+        echo "$id"
+        return 0
+    done
+}
 service_image() {  # образ, на котором стоит контейнер сервиса; второй аргумент - поле
     local id
-    id="$(docker compose ps -aq "$1" </dev/null 2>/dev/null | head -1 || true)"
+    id="$(service_ctr "$1")"
     [ -z "$id" ] || docker inspect -f "{{${2:-.Image}}}" "$id" </dev/null 2>/dev/null || true
 }
 service_restarts() {  # "сервис число_рестартов" по контейнерам панели
@@ -711,7 +721,7 @@ wait_backend() {
             WHY="backend не ответил на /api/health за 5 минут"
             return 1
         fi
-        id="$(docker compose ps -aq backend </dev/null 2>/dev/null | head -1 || true)"
+        id="$(service_ctr backend)"
         state="$([ -z "$id" ] || docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$id" </dev/null 2>/dev/null || true)"
         case "$state" in
             ""|created*|exited*|dead*) WHY="$NOT_STARTED"; return 1 ;;

@@ -270,6 +270,7 @@ export const SERVER_EN: [string, string][] = [
   ['Недействительный или отсутствующий токен', 'Invalid or missing token'],
   // hs_client.py
   ['headscale отдал слишком много страниц', 'headscale returned too many pages'],
+  ['политика доступа больше, чем принимает headscale (4 МБ): сократите число правил и направлений', 'the access policy is larger than headscale accepts (4 MB): reduce the number of rules and directions'],
   ['headscale вернул JSON не-объект', 'headscale returned JSON that is not an object'],
   ['headscale недоступен: не ответил за {a} с', 'headscale is unavailable: no reply within {a} s'],
   ['headscale недоступен: {a}', 'headscale is unavailable: {a}'],

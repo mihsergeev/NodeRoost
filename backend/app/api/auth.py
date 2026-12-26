@@ -2,10 +2,10 @@ import asyncio
 import hmac
 import time
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
+from typing import Annotated, TypeVar
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Path, Request, Response, status
 from fastapi.security.utils import get_authorization_scheme_param
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -581,7 +581,7 @@ async def set_trust_days(
 
 @router.delete("/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def forget_device(
-    device_id: int, user: CurrentUser, session: SessionDep
+    device_id: Annotated[int, Path(ge=1, le=2**31 - 1)], user: CurrentUser, session: SessionDep
 ) -> None:
     if not await devices.forget(session, user.username, device_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Устройство не найдено")

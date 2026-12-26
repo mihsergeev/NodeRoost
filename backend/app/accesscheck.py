@@ -40,10 +40,11 @@ def _networks(node: dict, field: str) -> set:
     return out
 
 
-def _route_for(nodes: list[dict], ip) -> tuple[list[dict], list[dict]]:
+def _route_for(nodes: list[dict], ip, reach: list[str] | None = None) -> tuple[list[dict], list[dict]]:
     """(раздают адрес, предлагают без одобрения). headscale раздает сеть, только
     если анонс и одобрение совпали точно, а нод не на связи в маршрутах нет:
-    самую точную сеть ищем среди нод на связи, остальные - если других нет."""
+    самую точную сеть ищем среди нод на связи, остальные - если других нет.
+    reach - только сети, которые задевают правила источника: остальные ему не отданы."""
     active: list[tuple[bool, int, dict]] = []
     pending: list[dict] = []
     for n in nodes:
@@ -51,6 +52,8 @@ def _route_for(nodes: list[dict], ip) -> tuple[list[dict], list[dict]]:
             net for net in _networks(n, "availableRoutes") if net.prefixlen and ip in net
         }
         served = offered & _networks(n, "approvedRoutes")
+        if reach is not None:
+            served = {net for net in served if _overlaps(net, reach)}
         if served:
             active.append((is_online(n), max(net.prefixlen for net in served), n))
         elif offered:
@@ -59,18 +62,14 @@ def _route_for(nodes: list[dict], ip) -> tuple[list[dict], list[dict]]:
     return [n for online, size, n in active if (online, size) == top], pending
 
 
-def _given(router: dict, ip, reach: list[str]) -> bool:
-    """Отдает ли headscale маршрут `router` к ip тому, чьи правила ведут в reach."""
-    nets = [
-        net for net in _networks(router, "availableRoutes") & _networks(router, "approvedRoutes")
-        if net.prefixlen and ip in net
-    ]
+def _overlaps(net, reach: list[str]) -> bool:
+    """Отдает ли headscale маршрут в эту сеть тому, чьи правила ведут в reach."""
     for raw in reach:
         try:
             target = ipaddress.ip_network(raw, strict=False)
         except ValueError:
             continue
-        if any(target.version == net.version and target.overlaps(net) for net in nets):
+        if target.version == net.version and target.overlaps(net):
             return True
     return False
 
@@ -180,6 +179,7 @@ async def check(
                 "covers": _covers(ports, port),
             })
     matched.sort(key=lambda m: not m["covers"])
+    open_exit = False
 
     # --- адрес за нодой: кто его раздает
     via = ""
@@ -199,12 +199,14 @@ async def check(
             # Маршрут headscale отдает, только если раздающая нода на связи, а
             # правило источника задевает ее сеть. Иначе публичный адрес для него
             # обычный: он ходит туда мимо сети, и «не дойдет» было бы неправдой.
-            active = [n for n in active if is_online(n) and _given(n, addr, reach)]
+            # Точную сеть, которую ему не отдали, заменяет более широкая отданная.
+            active, _ = _route_for([n for n in inp.nodes if is_online(n)], addr, reach)
             pending = []
         # Одну сеть раздают несколько нод: headscale ведет через одну из них
         # (subnetRoutes). Смотрим самую точную сеть: более широкую может раздавать другая.
         size = max((net.prefixlen for n in active for net in
-                    _networks(n, "availableRoutes") & _networks(n, "approvedRoutes") if addr in net), default=0)
+                    _networks(n, "availableRoutes") & _networks(n, "approvedRoutes")
+                    if addr in net and (not addr.is_global or _overlaps(net, reach))), default=0)
         active.sort(key=lambda n: not any(
             addr in net and net.prefixlen == size for net in _networks(n, "subnetRoutes") if net.prefixlen))
         if active:
@@ -212,6 +214,15 @@ async def check(
             if not is_online(active[0]):
                 problem("router_offline", via)
             note("accept_routes")
+            # Раздающая нода - еще и разрешенный источнику шлюз выхода: там ему
+            # открыты все порты публичных адресов, что бы ни говорило правило.
+            open_exit = _internet(addr) and _gives_exit(active[0], addr) and any(
+                set(g["src"]) & set(sources)
+                and {aclgen._tag(v) for v in g["via"]} & set(node_tags(active[0]))
+                for g in inp.exit_via
+            )
+            if open_exit and not any(m["covers"] for m in matched):
+                note("exit_opens", via)
         elif pending:
             problem("route_pending", _name(pending[0]))
         elif addr.is_global:
@@ -252,7 +263,7 @@ async def check(
             problem("dst_device", _name(dst))
         if not is_online(dst):
             problem("dst_offline", _name(dst))
-    if not any(m["covers"] for m in matched) and not any(p["code"] == "dst_device" for p in problems):
+    if not open_exit and not any(m["covers"] for m in matched) and not any(p["code"] == "dst_device" for p in problems):
         problem("port_closed" if matched else "no_rule")
 
     # Политика в headscale могла отстать (он был недоступен, ее поменяли в обход

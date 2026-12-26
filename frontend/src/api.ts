@@ -769,7 +769,7 @@ export type DnsRecord = {
   enabled: boolean
   // сертификат для этого имени (выпускает панель, ключ генерится на ноде)
   cert: boolean
-  cert_status: string // ok | issuing | error | ''
+  cert_status: string // ok | issuing | error | no_agent | ''
   cert_until: string
   cert_error: string
   addresses: string[]

@@ -327,6 +327,7 @@ the storage side — the script never deletes anything.
 Nothing magic happens in it — the same steps by hand:
 
 ```bash
+sudo install -d -o "$USER" /opt/noderoost
 git clone https://github.com/mihsergeev/NodeRoost.git /opt/noderoost
 cd /opt/noderoost
 install -m 600 .env.example .env
@@ -403,7 +404,7 @@ cannot hand out a script of its own.
 ```bash
 python agent-signing/keygen.py            # once; the private key stays out of git
 python agent-signing/protect_key.py       # close it with a passphrase
-python agent-signing/release.py 2         # sign the current script (number only goes up)
+python agent-signing/release.py N         # sign; N is above "release" in backend/app/agent_dist/manifest.json
 ```
 
 `release.py` signs exactly the script text the panel hands to nodes and puts the

@@ -388,8 +388,8 @@ async def test_policy_gets_more_time_than_other_requests(monkeypatch):
 
 
 @needs_sh
-@pytest.mark.parametrize("base_in_place", [False, True])
-def test_restore_after_a_killed_one_takes_back_the_only_copies(tmp_path, base_in_place):
+@pytest.mark.parametrize("ran", [None, 0, 1])
+def test_restore_after_a_killed_one_takes_back_the_only_copies(tmp_path, ran):
     """kill -9 посреди переноса: прежние файлы лежат только рядом, под чужим именем."""
     from tests.test_audit_1221_r3 import _between
     text = _ops("restore.sh")
@@ -399,13 +399,16 @@ def test_restore_after_a_killed_one_takes_back_the_only_copies(tmp_path, base_in
     (tmp / "headscale/lib/noise_private.key").write_text("new")
     (hs / "lib/db.sqlite.before-restore").write_text("old base")
     (hs / "lib/noise_private.key.before-restore").write_text("old key")
-    if base_in_place:  # остатки давнего восстановления рядом с рабочими файлами
+    if ran is not None:  # база из прошлого архива уже на месте
         (hs / "lib/db.sqlite").write_text("base")
         (hs / "lib/noise_private.key").write_text("key")
-    script = (f'set -eu\nTMP="{tmp.as_posix()}"\nHS_DATA="{hs.as_posix()}"\nOLD=.before-restore\n'
+    script = (f'set -eu\ncatch_signals() {{ :; }}\nHS_RAN={ran or 0}\nTMP="{tmp.as_posix()}"\nHS_DATA="{hs.as_posix()}"\nOLD=.before-restore\n'
               + _between(text, "headscale_files() {", "\n}\n")
               + _between(text, "# Прошлое восстановление убили", "REPLACED=1"))
     subprocess.run([SH, "-c", script], check=True, capture_output=True, text=True, encoding="utf-8")
-    want = ("base", "key") if base_in_place else ("old base", "old key")
+    # headscale работал - нынешней базой уже пользуются, иначе нужна прежняя
+    want = ("base", "key") if ran else ("old base", "old key")
     assert ((hs / "lib/db.sqlite").read_text(), (hs / "lib/noise_private.key").read_text()) == want
     assert not list(hs.rglob("*.before-restore"))
+    kept = [(d / "lib/db.sqlite").read_text() for d in hs.glob("before-restore-*")]
+    assert kept == ([] if ran is None else ["old base"] if ran else ["base"])

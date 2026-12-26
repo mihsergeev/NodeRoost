@@ -191,6 +191,12 @@ const EN: Record<string, string> = {
   'Нода применит изменения в течение минуты, одобрение произойдёт само.':
     'The node applies changes within a minute; approval happens on its own.',
   'Снять агента с ноды': 'Remove the agent from the node',
+  'Нода предлагает себя как выход в интернет. Чтобы разрешить, откройте «Изменить» и отметьте «Шлюз выхода в интернет».':
+    'The node offers itself as an internet exit. To allow it, open “Edit” and tick “Internet exit gateway”.',
+  'Нода предлагает себя как выход в интернет, но шлюзом бывает только сервер. Чтобы разрешить, откройте «Изменить», выберите тип «Сервер» и отметьте «Шлюз выхода в интернет».':
+    'The node offers itself as an internet exit, but only a server can be a gateway. To allow it, open “Edit”, choose the “Server” type and tick “Internet exit gateway”.',
+  'Если тип ноды не выбран вручную, с одобренным маршрутом она станет сервером: на нее начнут действовать правила для «всех серверов». Тип меняется в «Изменить».':
+    'If the node type was not chosen by hand, an approved route makes the node a server: rules for “all servers” will start to apply to it. The type is changed in “Edit”.',
   'Нода анонсирует сама (не из панели) — одобрить:':
     'Advertised by the node itself (not from the panel) — approve:',
   'не удалось определить адрес': 'could not resolve an address',
@@ -553,6 +559,8 @@ const EN: Record<string, string> = {
     '“{name}” got the id of another machine: rules for the node itself do not apply to it. Accept the machine in the node card.',
   'Если в клиенте выбран выход через шлюз ({name}), соединение идет через него.':
     'If the client uses a gateway ({name}) for the internet, the connection goes through it.',
+  'Адрес раздает «{name}», а это разрешенный источнику шлюз выхода: через него открыты все порты, даже без правила.':
+    '“{name}” routes this address and is also an exit gateway the source may use: all ports are open through it, even without a rule.',
   'Весь интернет этой ноды идет через шлюз «{name}».': 'All internet traffic of this node goes through the gateway “{name}”.',
   'Интернет этой ноды идет через шлюз «{name}», а он сейчас не раздает выход: не в сети или выход не одобрен.':
     'The internet of this node goes through the gateway “{name}”, which gives no exit now: it is offline or the exit is not approved.',
@@ -822,6 +830,8 @@ const EN: Record<string, string> = {
     'A certificate is only possible for a name that points at a node',
   'сертификат до {date}': 'certificate until {date}',
   'сертификат не выдан: {err}': 'certificate not issued: {err}',
+  'сертификат некому забрать: на ноде нет агента. Поставьте его из карточки ноды, «Маршруты».':
+    'nobody to pick up the certificate: the node has no agent. Install it from the node card, “Routes”.',
   'сертификат заказан — нода заберёт его в течение минуты':
     'certificate ordered — the node will pick it up within a minute',
   'нода не найдена': 'node not found',

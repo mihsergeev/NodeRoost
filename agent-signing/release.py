@@ -24,6 +24,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -38,6 +39,17 @@ from _signing import (  # noqa: E402
     sha256,
     sign,
 )
+
+
+def signed_by(public) -> bool:
+    """Подписан ли нынешний манифест этим ключом."""
+    try:
+        with open(os.path.join(DIST, "manifest.json"), "rb") as blob, \
+                open(os.path.join(DIST, "manifest.sig"), "rb") as sig:
+            public.verify(sig.read(), blob.read(), ec.ECDSA(hashes.SHA256()))
+    except (OSError, InvalidSignature):
+        return False
+    return True
 
 
 def main() -> None:
@@ -62,7 +74,8 @@ def main() -> None:
                 f"Прошлый релиз {old['release']}, а этот {release}. "
                 "Номер должен расти: агенты не принимают релиз не новее своего."
             )
-        if old.get("script_sha256") == digest:
+        # Своя сборка: ключ сменили, а скрипт прежний - подпись нужна новая.
+        if old.get("script_sha256") == digest and signed_by(key.public_key()):
             sys.exit("Скрипт агента не менялся — подписывать нечего.")
 
     manifest = {

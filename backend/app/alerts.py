@@ -29,6 +29,7 @@ _down_streak: dict[str, int] = {}
 _hs_up: bool | None = None
 _hs_fail_streak = 0
 _hs_down_since: datetime | None = None  # начало текущей недоступности
+_hs_maybe = False  # о падении отправили, а ответа канала не дождались
 
 # Старт процесса панели. Пока панель лежала, агенты не могли отметиться, и
 # молчание считаем не раньше этого момента: иначе после любого простоя панели
@@ -58,6 +59,8 @@ MAX_NAMES = 30
 
 # Ноды, о молчащем агенте которых уже отчитались. Копия лежит в базе.
 _agent_silent: set[str] = set()
+# «Молчит» отправили, а ответа канала не дождались: могло дойти.
+_agent_maybe: set[str] = set()
 _silent_loaded = False
 
 
@@ -109,6 +112,11 @@ def _err_text(exc: Exception, *secrets: str) -> str:
 
 class Unconfirmed(str):
     """Запрос ушел, а ответа не дождались: канал мог принять сообщение."""
+
+
+class Maybe(str):
+    """То же, но попытки еще не кончились: цикл повторит. О возвращении при этом
+    говорим: «офлайн», возможно, уже прочитали."""
 
 
 # Сколько раз канал принял это сообщение и не ответил вовремя: (канал, ключ текста).
@@ -195,7 +203,7 @@ async def send_alert(
             continue
         _silent[known] = _silent.get(known, 0) + 1
         if _silent[known] < SILENT_TRIES:
-            errors.append(error)
+            errors.append(Maybe(error))
             continue
         del _silent[known]
         errors.append(Unconfirmed(error))
@@ -260,6 +268,10 @@ def _names(node_names: list[str]) -> str:
     shown = ", ".join(node_names[:MAX_NAMES])
     rest = len(node_names) - MAX_NAMES
     return shown + (f" и еще {rest}" if rest > 0 else "")
+
+
+def _maybe_seen(errors: list[str]) -> bool:
+    return any(isinstance(e, Maybe) for e in errors)
 
 
 def all_failed(cfg: dict, errors: list[str]) -> bool:
@@ -335,7 +347,7 @@ async def reconcile_selfcheck(
     повод будить. Восстановление сообщаем сразу. Возвращает текст отправленного
     алерта или None.
     """
-    global _hs_up, _hs_fail_streak, _hs_down_since
+    global _hs_up, _hs_fail_streak, _hs_down_since, _hs_maybe
     misses = max(1, settings.node_down_misses)
     if _hs_up is None and await settings_store.get_hs_down_sent(session):
         _hs_up = False  # о падении сообщили до перезапуска панели
@@ -343,7 +355,7 @@ async def reconcile_selfcheck(
     if ok:
         _hs_fail_streak = 0
         _hs_down_since = None
-        if _hs_up is not False:
+        if _hs_up is not False and not _hs_maybe:
             _hs_up = True
             return None
         # был упавшим → восстановился
@@ -353,7 +365,7 @@ async def reconcile_selfcheck(
             errors = await send_alert(cfg, text, settings.panel_url or None)
             if all_failed(cfg, errors):
                 return None  # ни один канал не принял - повторим на следующем цикле
-        _hs_up = True
+        _hs_up, _hs_maybe = True, False
         await settings_store.set_hs_down_sent(session, False)
         return text if alerts_enabled(cfg) else None
     else:
@@ -386,6 +398,7 @@ async def reconcile_selfcheck(
                 # следующий цикл повторит. Иначе о самом важном падении никто
                 # не узнавал, пока headscale не поднимется и не упадет снова.
                 _hs_up = was_up
+                _hs_maybe = _hs_maybe or _maybe_seen(errors)
                 return None
         await settings_store.set_hs_down_sent(session, True)
         return text if alerts_enabled(cfg) else None
@@ -437,6 +450,11 @@ async def reconcile_agents(
             await settings_store.set_agents_silent_sent(session, sorted(_agent_silent))
 
 
+def _forget(nid: str) -> None:
+    _agent_silent.discard(nid)
+    _agent_maybe.discard(nid)
+
+
 async def _reconcile_agents(
     session: AsyncSession,
     settings: Settings,
@@ -462,16 +480,16 @@ async def _reconcile_agents(
     for nid, cfg in (agents or {}).items():
         last = _parse_ts(cfg.get("last_poll"))
         if last is None:  # ни разу не отзывался — агента просто не ставили
-            _agent_silent.discard(nid)
+            _forget(nid)
             continue
         if not cfg.get("last_applied"):  # по токену ходили, но состояние не применяли
-            _agent_silent.discard(nid)
+            _forget(nid)
             continue
         if nid in (muted or set()):  # «не беспокоить» по этой ноде
-            _agent_silent.discard(nid)
+            _forget(nid)
             continue
         if nid not in names:  # ноду удалили (в т.ч. мимо панели) — молчать не о ком
-            _agent_silent.discard(nid)
+            _forget(nid)
             continue
         if not online.get(nid, True):  # нода лежит — про это уже отчитались
             continue
@@ -485,10 +503,10 @@ async def _reconcile_agents(
             if nid not in _agent_silent:
                 _agent_silent.add(nid)
                 silent.append((nid, names.get(nid, nid), quiet_min))
-        elif nid in _agent_silent and not ahead and (now - last).total_seconds() // 60 <= minutes:
+        elif nid in _agent_silent | _agent_maybe and not ahead and (now - last).total_seconds() // 60 <= minutes:
             # Свежим должен быть сам опрос: нода, вернувшаяся из офлайна, тоже
             # сдвигает since, но агент на ней от этого не ожил.
-            _agent_silent.discard(nid)
+            _forget(nid)
             back.append((nid, names.get(nid, nid)))
 
     if not silent and not back:
@@ -516,6 +534,8 @@ async def _reconcile_agents(
             # Ни один канал не принял: отметку снимаем, следующий цикл повторит
             # (как у падений серверов). Иначе алерт терялся насовсем.
             _agent_silent.difference_update(nid for nid, _, _ in silent)
+            if _maybe_seen(errors):
+                _agent_maybe.update(nid for nid, _, _ in silent)
         silent_each = []
     if len(back) > 1:
         errors = await send_alert(
@@ -544,6 +564,8 @@ async def _reconcile_agents(
         )
         if all_failed(cfg_alerts, errors):
             _agent_silent.discard(nid)
+            if _maybe_seen(errors):
+                _agent_maybe.add(nid)
     for nid, name in back_each:
         what = "устройство" if (meta.get(nid) or {}).get("kind") == "device" else "сервер"
         errors = await send_alert(
@@ -695,12 +717,15 @@ async def reconcile_nodes(
         )
         # Ни один канал не принял: снимаем отметку, и следующий цикл повторит.
         # Иначе «офлайн» терялся, а «снова онлайн» потом приходило без него.
-        failed = all_failed(cfg, errors)
+        # Не дождались ответа - могло и дойти: "sending" повторит и скажет о возвращении.
+        failed, maybe = all_failed(cfg, errors), _maybe_seen(errors)
         for nid in down_ids:
-            if failed:
-                handled.pop(nid, None)
-            else:
+            if not failed:
                 handled[nid] = "sent"
+            elif maybe or before.get(nid) == "sending":
+                handled[nid] = "sending"
+            else:
+                handled.pop(nid, None)
         await settings_store.set_alerted_down(session, handled)
         await session.commit()
     if up_ids:

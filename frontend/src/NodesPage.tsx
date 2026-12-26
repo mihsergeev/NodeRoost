@@ -51,7 +51,7 @@ export function NodesPage({
   // id ноды из ссылки в алерте — открыть её карточку сразу при загрузке
   openNodeId?: string | null
   onOpened?: () => void
-  onOpenOtherKind: (kind: Node['kind']) => void
+  onOpenOtherKind: (kind: Node['kind'], id?: string) => void
   deletions: ReturnType<typeof useNodeDeletion>
 }) {
   const { t } = useI18n()
@@ -327,7 +327,13 @@ export function NodesPage({
   // pinnedNode для «Переподключить» - его проверяем следом).
   const selectedNode = all.find((n) => n.id === detailNodeId)
     ?? (pinnedNode && pinnedNode.id === detailNodeId ? pinnedNode : undefined)
-  const detailNode = selectedNode ?? (!narrow && !openingLink && !missingNodeId ? listed[0] : undefined)
+  // Открытой ноде сменили тип: она в другом разделе, идем за ней. Иначе на месте ее
+  // карточки молча оказывалась чужая, и следующее действие доставалось не той ноде.
+  const movedKind = selectedNode || openingLink || (narrow && !mobileDetailOpen)
+    ? undefined
+    : nodes?.find((n) => n.id === detailNodeId && n.kind !== kind)?.kind
+  const detailNode = selectedNode
+    ?? (!narrow && !openingLink && !missingNodeId && !movedKind ? listed[0] : undefined)
 
   useEffect(() => {
     if (error || nodes === null || !requestedOpen.current) return
@@ -357,9 +363,14 @@ export function NodesPage({
   useEffect(() => {
     if (nodes === null || openingLink || missingNodeId) return
     if (selectedNode) return
+    if (movedKind && detailNodeId) {
+      if (editNode || routesNode) return // уйдем, когда закроют окно: в нем введенное
+      onOpenOtherKind(movedKind, detailNodeId)
+      return
+    }
     setDetailNodeId(narrow ? null : (listed[0]?.id ?? null))
     setMobileDetailOpen(false)
-  }, [nodes, listed, selectedNode, narrow, openingLink, missingNodeId])
+  }, [nodes, listed, selectedNode, narrow, openingLink, missingNodeId, movedKind, detailNodeId, editNode, routesNode, onOpenOtherKind])
 
   useEffect(() => {
     if (narrow && mobileDetailOpen && detailNode) {

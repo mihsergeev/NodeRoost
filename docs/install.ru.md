@@ -320,6 +320,7 @@ cd /opt/noderoost && sudo ops/restore.sh /root/nr/ПУТЬ/К/АРХИВУ.tar.g
 Скрипт ничего волшебного не делает, всё то же руками:
 
 ```bash
+sudo install -d -o "$USER" /opt/noderoost
 git clone https://github.com/mihsergeev/NodeRoost.git /opt/noderoost
 cd /opt/noderoost
 install -m 600 .env.example .env
@@ -395,7 +396,7 @@ noderoost-edge`), иначе прокси видит любого клиента
 ```bash
 python agent-signing/keygen.py            # один раз; приватный ключ в git не попадает
 python agent-signing/protect_key.py       # закрыть его пасфразой
-python agent-signing/release.py 2         # подписать текущий скрипт (номер только вверх)
+python agent-signing/release.py N         # подписать; N больше release из backend/app/agent_dist/manifest.json
 ```
 
 `release.py` подписывает ровно тот текст скрипта, который панель раздаёт нодам, и
