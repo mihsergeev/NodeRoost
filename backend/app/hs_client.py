@@ -244,6 +244,12 @@ def _v1_policy(p: dict, *, require: bool = True) -> dict:
     return {"policy": policy, "updatedAt": p.get("updated")}
 
 
+# Прием политики headscale считает сам, и со шлюзом выхода в сети на сотни нод это
+# занимает секунды: общий срок обрывал запрос, headscale политику применял, а
+# панель откатывала правку. Правка с откатом должна уложиться в 60 с nginx.
+POLICY_TIMEOUT = 25.0
+
+
 class HeadscaleClient:
     def __init__(
         self,
@@ -275,23 +281,27 @@ class HeadscaleClient:
             headers["Authorization"] = f"Bearer {self._key}"
         return headers
 
-    async def _send(self, method: str, url: str, **kwargs) -> httpx.Response:
+    async def _send(
+        self, method: str, url: str, *, limit: float | None = None, **kwargs
+    ) -> httpx.Response:
         """Один HTTP-запрос с общим сроком на ВЕСЬ запрос.
 
         Таймаут httpx действует на каждую фазу отдельно (соединение, запись,
         каждое чтение), и сервер, отдающий ответ по капле, держал бы запрос
         сколь угодно долго. А вызывающий часто держит замок политики, и
         подвисший headscale останавливал бы все правки панели.
+        limit - свой срок для запроса, который сам по себе долгий.
         """
+        limit = limit or self._timeout
         try:
-            async with asyncio.timeout(self._timeout):
-                async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with asyncio.timeout(limit):
+                async with httpx.AsyncClient(timeout=limit) as client:
                     return await client.request(
                         method, url, headers=self._headers(), **kwargs
                     )
         except TimeoutError as exc:
             raise HeadscaleError(
-                f"headscale недоступен: не ответил за {self._timeout:g} с"
+                f"headscale недоступен: не ответил за {limit:g} с"
             ) from exc
         except httpx.HTTPError as exc:  # сеть/таймаут/DNS
             # У таймаутов httpx текст пустой, и сообщение обрывалось на
@@ -299,7 +309,7 @@ class HeadscaleClient:
             # долго ждали. Зависший control-сервер выглядит именно так, и это
             # самый частый его отказ: не упал, а перестал отвечать.
             reason = str(exc) or (
-                f"не ответил за {self._timeout:g} с"
+                f"не ответил за {limit:g} с"
                 if isinstance(exc, httpx.TimeoutException)
                 else type(exc).__name__
             )
@@ -677,12 +687,17 @@ class HeadscaleClient:
 
     async def set_policy(self, policy: str) -> dict:
         return await self._dual(
-            lambda: self._request("PUT", f"{V1}/policy", json={"policy": policy}),
+            lambda: self._request(
+                "PUT", f"{V1}/policy", json={"policy": policy},
+                limit=max(self._timeout, POLICY_TIMEOUT),
+            ),
             lambda: self._v0_policy("PUT", policy),
         )
 
     async def _v0_policy(self, method: str, policy: str | None = None) -> dict:
-        kwargs = {"json": {"policy": policy}} if policy is not None else {}
+        kwargs: dict = {}
+        if policy is not None:
+            kwargs = {"json": {"policy": policy}, "limit": max(self._timeout, POLICY_TIMEOUT)}
         data = await self._request(method, f"{V0}/policy", **kwargs)
         return _v1_policy(data, require=policy is None)
 

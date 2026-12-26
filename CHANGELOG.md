@@ -17,6 +17,10 @@ project follows [semantic versioning](https://semver.org/).
 - Joining a node:
   - A hung Tailscale mirror stopped joining forever. After half a minute without data the script now takes the client from the official site.
   - If the trust store was not updated when a node reconnected, the agent did not repeat it, and the CA root of the panel stayed untrusted.
+- If the name of a node was given to another one while the first was reconnecting, and that one was reconnected too, the settings, rules and agent access of the first were lost.
+- Large networks:
+  - With an exit gateway and hundreds of nodes, Headscale takes more than 10 seconds to accept a policy. The panel took it for a refusal and rolled the edit back; it now waits up to 25 seconds.
+  - Checking connections and building the policy take about half the CPU time.
 - Alerts:
   - The host watchdog kept silent if the root file system became read-only after a disk failure.
   - A repeated alert now starts with a mark that it is a repeat: "offline" repeated after "online again" read as a new outage.
@@ -42,6 +46,7 @@ project follows [semantic versioning](https://semver.org/).
   - Following a link to a node dropped unsaved DNS names without asking.
   - Text typed in the "Edit node" window while it was being saved was lost. The fields are now disabled for that time.
   - The reasons of a failed alert or backup check were not translated into English.
+  - A long role stuck out of the "Edit node" window.
 
 ### Changed
 

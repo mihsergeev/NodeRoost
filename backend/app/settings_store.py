@@ -306,7 +306,9 @@ async def stash_node_meta(
 ) -> None:
     """Отложить заметку до регистрации одноразовым ключом переподключения.
 
-    Имя остаётся ключом записи для совместимости с сохранёнными заметками.
+    Имя остаётся ключом записи для совместимости с сохранёнными заметками. Если под
+    ним ждёт другая машина (её запись удалена, имя освободилось и досталось этой
+    ноде), ключ получает номер ключа подключения: иначе настройки первой пропали бы.
     Старый id нужен для перевода ссылок на новую ноду. until - срок ключа: после
     него вернуться по этой записи уже некому (см. waiting_ids). roles - роли
     ноды: повтору переподключения взять их больше неоткуда, ноды уже нет.
@@ -317,8 +319,17 @@ async def stash_node_meta(
         return
     raw = await _get_raw(session, PENDING_META_KEY)
     pending = json.loads(raw) if raw else {}
-    pending[name] = {
-        "meta": entry, "old_id": str(old_id), "key_id": str(key_id), "until": until,
+    # Повтор для той же ноды заменяет её прежнюю запись, под каким бы ключом та ни лежала.
+    if old_id:
+        pending = {
+            k: e for k, e in pending.items()
+            if not (isinstance(e, dict) and str(e.get("old_id") or "") == str(old_id))
+        }
+    slot = name
+    if key_id and _waits(pending.get(name), datetime.now(timezone.utc)):
+        slot = f"{name}#{key_id}"
+    pending[slot] = {
+        "name": name, "meta": entry, "old_id": str(old_id), "key_id": str(key_id), "until": until,
         "roles": list(roles or []), "key_created": key_created,
     }
     await _set_raw(session, PENDING_META_KEY, json.dumps(pending, ensure_ascii=False))
@@ -341,12 +352,23 @@ async def pending_reconnect(session: AsyncSession, old_id: str) -> tuple[str, di
     raw = await _get_raw(session, PENDING_META_KEY)
     for name, entry in (json.loads(raw) if raw else {}).items():
         if isinstance(entry, dict) and entry.get("old_id") == str(old_id) and "roles" in entry:
-            return name, entry
+            return str(entry.get("name") or name), entry
     return None
 
 
 # Нода могла подключиться в последний момент, а перенос ждать headscale.
 _PENDING_SLACK = timedelta(days=1)
+
+
+def _waits(entry: object, now: datetime) -> bool:
+    """Запись еще ждет свою машину: старый id известен, ключ не истек."""
+    if not isinstance(entry, dict) or not entry.get("old_id"):
+        return False
+    try:
+        until = datetime.fromisoformat(str(entry.get("until") or ""))
+    except ValueError:
+        return True  # запись до 0.37: срок неизвестен
+    return until > now - _PENDING_SLACK
 
 
 async def waiting_ids(session: AsyncSession, now: datetime | None = None) -> set[str]:
@@ -360,18 +382,8 @@ async def waiting_ids(session: AsyncSession, now: datetime | None = None) -> set
         pending = {}
     if not isinstance(pending, dict):
         return set()
-    limit = (now or datetime.now(timezone.utc)) - _PENDING_SLACK
-    out: set[str] = set()
-    for entry in pending.values():
-        if not isinstance(entry, dict):
-            continue
-        try:
-            until = datetime.fromisoformat(str(entry.get("until") or ""))
-        except ValueError:
-            until = None  # запись до 0.37: срок неизвестен
-        if until is None or until > limit:
-            out.add(str(entry.get("old_id") or ""))
-    return out - {""}
+    now = now or datetime.now(timezone.utc)
+    return {str(entry["old_id"]) for entry in pending.values() if _waits(entry, now)}
 
 
 # {id ключа: {name, until}} - под каким именем подключали машину этим ключом

@@ -312,3 +312,76 @@ def test_interrupted_offsite_backup_does_not_go_on():
     line = next(x for x in _ops("backup-offsite.sh").splitlines() if x.startswith("trap ") and "TERM" in x)
     done = subprocess.run([SH, "-c", f"{line}\nkill -TERM $$\necho дальше"], capture_output=True, text=True)
     assert done.returncode == 143 and not done.stdout
+
+
+async def test_two_reconnects_under_one_name_keep_both_settings(session):
+    """Имя удаленной ноды досталось другой, и ее переподключение затирало чужую запись."""
+    from app import settings_store as store
+    until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    for nid, note in (("500", "первая"), ("501", "вторая")):
+        await store.set_node_meta(session, nid, description=note)
+        meta = await store.get_node_meta(session)
+        await store.stash_node_meta(session, "srv-a", meta[nid], old_id=nid, key_id=f"k{nid}",
+                                    until=until, roles=["db"])
+    await store.set_acl_rules(session, [
+        {"id": n, "src": {"kind": "node", "value": "9"}, "dst": {"kind": "node", "value": n}, "ports": "22"}
+        for n in ("500", "501")])
+    assert await store.waiting_ids(session) == {"500", "501"}
+    for nid in ("500", "501"):  # повтор выдает скрипт с именем без служебной приписки
+        name, entry = await store.pending_reconnect(session, nid)
+        assert (name, entry["key_id"]) == ("srv-a", f"k{nid}")
+    # повтор второй заменяет только свою запись
+    await store.stash_node_meta(session, "srv-a", {"description": "вторая"}, old_id="501",
+                                key_id="k502", until=until, roles=["db"])
+    back = [{"id": "601", "givenName": "srv-a", "preAuthKey": {"id": "k500"}},
+            {"id": "602", "givenName": "srv-a-1", "preAuthKey": {"id": "k502"}}]
+    assert await store.claim_pending_meta(session, back) == 2
+    meta = await store.get_node_meta(session)
+    assert (meta["601"]["description"], meta["602"]["description"]) == ("первая", "вторая")
+    assert {r["dst"]["value"] for r in await store.get_acl_rules(session)} == {"601", "602"}
+    assert not await store.waiting_ids(session)
+
+
+async def test_expired_reconnect_gives_its_name_back(session):
+    from app import settings_store as store
+    old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    await store.stash_node_meta(session, "pc", {"description": "a"}, old_id="1", key_id="1", until=old)
+    await store.stash_node_meta(session, "pc", {"description": "b"}, old_id="2", key_id="2")
+    assert await store.waiting_ids(session) == {"2"}
+
+
+def test_single_address_is_checked_without_walking_all_devices(monkeypatch):
+    from app import aclgen
+    devices = {"100.64.0.3", "fd7a:115c:a1e0::3"}
+    monkeypatch.setattr(aclgen, "_address", lambda _ip: pytest.fail("перебор устройств"))
+    for dst in ("100.64.0.3", "100.64.0.3/32", "fd7a:115c:a1e0::3", "fd7a:115c:a1e0:0::3/128"):
+        assert aclgen.covers_mesh(dst, devices), dst
+    for dst in ("100.64.0.4", "8.8.8.8/32", "fd7a:115c:a1e0::4", "tag:db"):
+        assert not aclgen.covers_mesh(dst, devices), dst
+
+
+async def test_policy_gets_more_time_than_other_requests(monkeypatch):
+    """headscale считает политику со шлюзом в большой сети дольше общего срока."""
+    from app import hs_client
+
+    class Slow:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def request(self, method, url, **kw):
+            await asyncio.sleep(0.3)
+            return hs_client.httpx.Response(200, json={"policy": "{}", "nodes": []})
+
+    monkeypatch.setattr(hs_client.httpx, "AsyncClient", Slow)
+    monkeypatch.setattr(hs_client, "POLICY_TIMEOUT", 5)
+    for api in ("v1", "v0"):
+        client = hs_client.HeadscaleClient("http://hs-slow:8080", "k", timeout=0.05, api=api)
+        await client.set_policy("{}")
+        with pytest.raises(hs_client.HeadscaleError):
+            await client.get_policy()

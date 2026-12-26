@@ -155,7 +155,7 @@ async def to_cut(
                     log.info("политика в headscale другая, соединения не обрываем")
                     return []
     except (HeadscaleError, TimeoutError) as exc:
-        log.warning("соединения ноды не проверены: %s", exc or "таймаут")
+        log.warning("соединения ноды не проверены: %s", str(exc) or "таймаут")
         return []
     owner = {ip: str(n.get("id", "")) for n in inp.nodes for ip in aclgen._ips(n)}
     # Полная порция - не все соединения ноды: остальные придут в следующих.

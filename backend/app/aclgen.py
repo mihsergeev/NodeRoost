@@ -117,6 +117,11 @@ def covers_mesh(dst: str, devices: set[str] | None = None) -> bool:
         net = ipaddress.ip_network(dst, strict=False)
     except ValueError:
         return False
+    if net.prefixlen == net.max_prefixlen:
+        # Обычный случай, без перебора: проверка идет на каждое назначение каждого
+        # правила, и перебор всех устройств занимал процессор в больших сетях.
+        # Адреса устройств уже в каноническом виде (_ips).
+        return str(net.network_address) in (devices or set())
     # Обе версии адресов: устройство с IPv6 в тайлнете так же нельзя открыть
     # сетью «fd7a:115c:a1e0::/64», как IPv4-сетью.
     if any(_address(d) in net for d in (devices or set()) if "/" not in d):
