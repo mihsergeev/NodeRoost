@@ -82,6 +82,19 @@ def _gives_exit(node: dict, ip) -> bool:
     )
 
 
+# Чего нет в autogroup:internet у headscale 0.29 (снято с фильтра шлюза). С
+# is_global не совпадает: лабораторная 198.18.0.0/15 для правил - интернет.
+_NOT_INTERNET = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"))
+_INTERNET6 = ipaddress.ip_network("2000::/3")
+
+
+def _internet(addr) -> bool:
+    if addr.version == 6:
+        return addr in _INTERNET6
+    return not any(addr in net for net in _NOT_INTERNET)
+
+
 async def check(
     session,
     client: HeadscaleClient,
@@ -138,7 +151,7 @@ async def check(
     def hits(selectors: list[str], ips: list[str], tags: list[str]) -> bool:
         return any(
             aclgen.selector_matches(s, ip, tags)
-            or (s == "autogroup:internet" and dst is None and addr.is_global)
+            or (s == "autogroup:internet" and dst is None and _internet(addr))
             for s in selectors for ip in ips
         )
 
@@ -189,7 +202,11 @@ async def check(
             active = [n for n in active if is_online(n) and _given(n, addr, reach)]
             pending = []
         # Одну сеть раздают несколько нод: headscale ведет через одну из них
-        active.sort(key=lambda n: not any(addr in net for net in _networks(n, "subnetRoutes") if net.prefixlen))
+        # (subnetRoutes). Смотрим самую точную сеть: более широкую может раздавать другая.
+        size = max((net.prefixlen for n in active for net in
+                    _networks(n, "availableRoutes") & _networks(n, "approvedRoutes") if addr in net), default=0)
+        active.sort(key=lambda n: not any(
+            addr in net and net.prefixlen == size for net in _networks(n, "subnetRoutes") if net.prefixlen))
         if active:
             via = _name(active[0])
             if not is_online(active[0]):

@@ -337,8 +337,8 @@ async def test_message_without_an_answer_is_repeated_rarely_until_confirmed(hook
     hook.error = None
     assert await hook.send("web-3 офлайн") is False
     again = await hook.resend(1)
-    assert [t.split("\n")[0] for t in again] == ["web-1 офлайн уже 2 мин", "web-2 офлайн"]
-    assert all("повтор" in t for t in again)
+    assert [t.split("\n", 1)[1] for t in again] == ["web-1 офлайн уже 2 мин", "web-2 офлайн"]
+    assert all(t.startswith("🔁 Повтор") for t in again)
     assert await hook.resend(10**6) == []
 
 

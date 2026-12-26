@@ -715,7 +715,8 @@ async def _set_exit_clients(
         if not node:
             raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         nodes = await hs_call(client.get_nodes()) or []
-        # Мета меняется только под замком политики - до записи она не устареет.
+        await settings_store.claim_pending_meta(
+            session, [n for n in nodes if str(n.get("id", "")) in {node_id, *body.devices}])
         meta = await settings_store.get_node_meta(session)
         if node_id not in exitvia.gateways(meta):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Сервер не помечен шлюзом выхода")

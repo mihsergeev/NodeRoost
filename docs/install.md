@@ -227,19 +227,23 @@ force your own resolver onto the nodes: the Tailscale client takes those servers
 the primary ones for EVERY name, and then a server with its own resolver stops
 seeing the company's internal names - see the next section.
 
-### DNS: the mesh does not take it from servers
+### DNS: what nodes ask the mesh for
 
-The join dialog has a **"Mesh DNS"** tick. For Linux it is off by default, for
-personal machines it is on, and here is why.
+There has been no "Mesh DNS" tick since 0.17.0: every node takes mesh DNS, and on a
+node with the agent the panel turns it on by itself within a minute. By default this
+is harmless: a node asks the mesh only for the names of the network
+(`*.<base domain>` and the "names inside the network" from the DNS section) and its
+own resolver for everything else.
 
-With DNS servers set and **Use only these servers** enabled, a node with mesh DNS hands over **all**
-of its DNS, not just the network names: on Linux that is `~.`
+It is different when DNS servers are set and **Use only these servers** is on: nodes
+then hand over **all** of their DNS, not just the network names. On Linux that is `~.`
 on the tailscale0 interface, on Windows an NRPT rule for every name. A server
 with its own resolver (corporate split-horizon, cloud, local) then quietly stops
 seeing internal names and starts getting the public addresses of the same
 services. If the panel's resolvers are unreachable from its network at all, it
 loses resolution completely. The server keeps running, so this gets noticed late
-and by accident.
+and by accident. Turn this mode on only if every node can reach those servers and
+they know all the names the nodes need.
 
 A public name overridden in the mesh keeps its private answer. For other names
 below that exact name, Tailscale queries the DNS servers configured in the panel,
@@ -249,32 +253,6 @@ private zones stay in the mesh.
 
 After upgrading from 0.25.4 or earlier, click **Apply** in the DNS settings once to
 refresh the existing routes. This applies the new configuration by restarting Headscale.
-
-With the tick cleared the script passes `--accept-dns=false` to the client. The
-cost: `*.<base domain>` (MagicDNS) and the "names inside the network" from the
-DNS section no longer resolve on that machine; reaching the mesh by address is
-unaffected. If you do need the names, tick the box when joining or run on the
-node:
-
-```
-tailscale set --accept-dns=true
-```
-
-Back again with `--accept-dns=false`. Note that the join and reconnect scripts
-call `tailscale up --reset`, which returns the client to its defaults, so
-anything set by hand is wiped on reconnect. The panel remembers the choice and
-puts it back into the script.
-
-**On a node with the agent there is nothing to do by hand.** The choice travels in
-the node state next to the routes, and the agent brings the client in line by
-itself within a minute. Change it with the "Use mesh DNS" tick in the node card.
-If the panel knows nothing about a node (joined before the setting existed), it
-leaves it alone and so does the agent - the value in the state is empty.
-
-Nodes joined before this setting existed are not polled: headscale does not hand
-out client settings. Instead the panel flags them in the server's card while
-DNS servers are set, and offers the command. Once a server is fixed,
-press "already done" there.
 
 ## Next
 

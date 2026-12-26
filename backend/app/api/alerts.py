@@ -142,14 +142,18 @@ async def _put_alerts(
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, f"{field}: {exc}"
             ) from exc
-    await settings_store.set_alert_config(
-        session,
-        token,
-        body.telegram_chat,
-        webhook,
-        telegram_api=body.telegram_api,
-        down_delay_minutes=body.down_delay_minutes,
-    )
+    async with settings_store.write_lock():
+        # Пока проверяли адреса, настройки могли сохранить из другого окна.
+        if await settings_store.get_alert_config(session, get_settings()) != cur:
+            raise HTTPException(status.HTTP_409_CONFLICT, _STALE)
+        await settings_store.set_alert_config(
+            session,
+            token,
+            body.telegram_chat,
+            webhook,
+            telegram_api=body.telegram_api,
+            down_delay_minutes=body.down_delay_minutes,
+        )
     cfg = await settings_store.get_alert_config(session, get_settings())
     channels = []
     if cfg["telegram_token"] and cfg["telegram_chat"]:

@@ -217,7 +217,8 @@ async def resend_unsure(cfg: dict) -> None:
                 continue
             ago = _fmt_minutes(int((now - item["sent"]) // 60))
             error, _ = await _post(
-                channel, cfg, item["text"] + NL + f"(повтор: впервые отправлено {ago} назад, канал не ответил)",
+                # Пометка - первой строкой: повтор «офлайн» приходит и после «снова онлайн».
+                channel, cfg, f"🔁 Повтор, впервые отправлено {ago} назад:" + NL + item["text"],
                 item["link"],
             )
             if error:
@@ -234,11 +235,11 @@ async def resend_unsure(cfg: dict) -> None:
 async def maybe_alert(session_factory, settings: Settings, text: str) -> bool:
     """Разовый алерт: открывает свою сессию, шлёт если каналы настроены. Best-effort.
 
-    False - сообщение не принял ни один канал, есть смысл повторить."""
+    False - сообщение не принял ни один канал или каналов нет, есть смысл повторить."""
     try:
         async with session_factory() as session:
             cfg = await settings_store.get_alert_config(session, settings)
-        return not alerts_enabled(cfg) or not all_failed(cfg, await send_alert(cfg, text))
+        return alerts_enabled(cfg) and not all_failed(cfg, await send_alert(cfg, text))
     except Exception:  # noqa: BLE001 — алерт не должен ронять вызывающий цикл
         log.warning("разовый алерт не отправлен", exc_info=True)
         return False
@@ -417,7 +418,7 @@ async def reconcile_agents(
         return []
     global _STARTED
     now = datetime.now(timezone.utc)
-    if _lost_track(now, max(3 * settings.metrics_interval, 30)) or _STARTED > now:
+    if _lost_track(now, max(3 * (settings.metrics_interval if settings.metrics_interval > 0 else 60), 30)) or _STARTED > now:
         _STARTED = now  # прежние отметки агентов несравнимы, отсчет с этого момента
     global _silent_loaded
     if not _silent_loaded:
@@ -427,6 +428,10 @@ async def reconcile_agents(
     told = set(_agent_silent)
     try:
         return await _reconcile_agents(session, settings, agents, names, online, muted, now)
+    except BaseException:  # панель остановили посреди отправки: лучше повтор, чем потеря
+        _agent_silent.clear()
+        _agent_silent.update(told)
+        raise
     finally:
         if _agent_silent != told:
             await settings_store.set_agents_silent_sent(session, sorted(_agent_silent))
@@ -470,7 +475,8 @@ async def _reconcile_agents(
             continue
         if not online.get(nid, True):  # нода лежит — про это уже отчитались
             continue
-        if last > now:  # отметка из будущего: часы перевели назад
+        ahead = last > now  # отметка из будущего: часы перевели назад
+        if ahead:
             last = _STARTED
         # пока панель не работала, отметиться было негде - это не молчание агента
         since = max(last, _STARTED, returned.get(nid, _STARTED))
@@ -479,7 +485,7 @@ async def _reconcile_agents(
             if nid not in _agent_silent:
                 _agent_silent.add(nid)
                 silent.append((nid, names.get(nid, nid), quiet_min))
-        elif nid in _agent_silent and (now - last).total_seconds() // 60 <= minutes:
+        elif nid in _agent_silent and not ahead and (now - last).total_seconds() // 60 <= minutes:
             # Свежим должен быть сам опрос: нода, вернувшаяся из офлайна, тоже
             # сдвигает since, но агент на ней от этого не ожил.
             _agent_silent.discard(nid)
@@ -488,6 +494,8 @@ async def _reconcile_agents(
     if not silent and not back:
         return []
     if not alerts_enabled(cfg_alerts):
+        # Сообщать некуда: скажем, когда появится канал.
+        _agent_silent.difference_update(nid for nid, _, _ in silent)
         return []
     link = settings.panel_url or None
     # Несколько нод сразу - одно сообщение, как у падений серверов: общая причина

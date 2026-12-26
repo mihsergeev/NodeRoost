@@ -546,7 +546,7 @@ async def _records_out(
     lost: dict[str, list[dict]] = {}
     if nodes:
         policy = await policy_apply.build_policy(session, get_client(settings), settings, nodes=nodes)
-        lost = dnsreach.unreachable(policy, stored, nodes, await settings_store.get_node_meta(session))
+        lost = dnsreach.unreachable(policy, stored, nodes)
     out: list[DnsRecordOut] = []
     base = str((cfg.get("dns") or {}).get("base_domain") or "").lower()
     magic = {f"{str(n.get('givenName') or '').lower()}.{base}" for n in nodes if base}

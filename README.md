@@ -131,8 +131,10 @@ site to your machines — and a new project needs no reissuing. Renewal takes ca
 itself.
 
 **Internet egress through gateways.** Mark a server as an exit gateway and pick
-which devices may use it. In the Tailscale tray each user sees only the exits you
-allowed — the choice is theirs, the set is yours. A node's whole outbound traffic can
+which devices may use it. In the Tailscale tray each user picks from the exits you
+allowed — the choice is theirs, the set is yours. A device with no exit allowed may
+still see a gateway there if it has access to the server itself, but gets no internet
+through it. A node's whole outbound traffic can
 also be forced through a gateway while the node stays reachable on its public IP.
 
 **An agent on the node.** headscale can approve routes but has no channel to *tell* a

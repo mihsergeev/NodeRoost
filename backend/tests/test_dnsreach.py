@@ -39,32 +39,29 @@ def _policy():
     )
 
 
-META = {"5": {"mesh_dns": False}, "2": {"mesh_dns": True}}
-
-
 def _names(lost, name):
     return [n["name"] for n in lost.get(name, [])]
 
 
 def test_a_node_without_a_rule_to_the_target_is_reported():
-    lost = dnsreach.unreachable(_policy(), [{"name": "mon.example.com", "node_id": "1"}], NODES, META)
+    lost = dnsreach.unreachable(_policy(), [{"name": "mon.example.com", "node_id": "1"}], NODES)
     got = _names(lost, "mon.example.com")
     assert "newcomer" in got  # тот самый новый сервер
     assert "agent-ok" not in got  # правило до цели на 443 есть
     assert "admin-laptop" not in got  # админ ходит на все серверы
-    assert "no-mesh-dns" not in got  # имя ему не раздается
+    assert "no-mesh-dns" in got  # галки «DNS из меша» нет с 0.17.0, имена получают все
     assert "mon" not in got  # цель сама себе
 
 
 def test_gateway_visibility_is_not_access():
     """Правило на «глухой» порт 9 только показывает шлюз в карте, сервисы шлюза
     оно не открывает: имя, ведущее на шлюз, устройству все равно недоступно."""
-    lost = dnsreach.unreachable(_policy(), [{"name": "nas.mesh", "node_id": "6"}], NODES, META)
+    lost = dnsreach.unreachable(_policy(), [{"name": "nas.mesh", "node_id": "6"}], NODES)
     assert "phone" in _names(lost, "nas.mesh")
 
 
 def test_a_manual_address_of_a_mesh_node_counts_as_that_node():
-    lost = dnsreach.unreachable(_policy(), [{"name": "mon.example.com", "ip": "100.100.0.16"}], NODES, META)
+    lost = dnsreach.unreachable(_policy(), [{"name": "mon.example.com", "ip": "100.100.0.16"}], NODES)
     assert "newcomer" in _names(lost, "mon.example.com")
 
 
@@ -74,14 +71,14 @@ def test_what_cannot_be_judged_or_is_not_handed_out_is_quiet():
         {"name": "off.example.com", "node_id": "1", "enabled": False},  # выключено
         {"name": "gone.example.com", "node_id": "99"},  # нода удалена
     ]
-    assert dnsreach.unreachable(_policy(), recs, NODES, META) == {}
-    assert dnsreach.unreachable(None, [{"name": "x", "node_id": "1"}], NODES, META) == {}
+    assert dnsreach.unreachable(_policy(), recs, NODES) == {}
+    assert dnsreach.unreachable(None, [{"name": "x", "node_id": "1"}], NODES) == {}
 
 
 def test_a_rule_to_all_servers_counts():
     rules = [{"src": {"kind": "servers", "value": ""}, "dst": {"kind": "node", "value": "1"}, "ports": "443"}]
     policy = aclgen.generate_policy(rules, NODES, server_ips=SERVERS, device_ips=DEVICES)
-    lost = dnsreach.unreachable(policy, [{"name": "mon.example.com", "node_id": "1"}], NODES, META)
+    lost = dnsreach.unreachable(policy, [{"name": "mon.example.com", "node_id": "1"}], NODES)
     got = _names(lost, "mon.example.com")
     assert "newcomer" not in got and "agent-ok" not in got
     assert "phone" in got and "admin-laptop" in got  # устройства в «все серверы» не входят

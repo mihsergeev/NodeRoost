@@ -5,6 +5,53 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.42.0] - 2026-12-26
+
+### Fixed
+
+- Agent, release 23:
+  - When the gateway a node is forced to use for internet access stopped working, this access could not be taken off from the panel: the node lost DNS along with the internet and could not find the panel. The agent now remembers the addresses of the panel and does without DNS.
+  - A server with such access did not answer networks behind a second router, for example an office subnet with a static route through another interface.
+  - After a reboot such a server could stay unreachable at its public address for more than a minute.
+  - On minimal systems without `cmp` the agent applied the same task every minute, and without `/etc/sysctl.d` it did not enable forwarding.
+- Joining a node:
+  - A hung Tailscale mirror stopped joining forever. After half a minute without data the script now takes the client from the official site.
+  - If the trust store was not updated when a node reconnected, the agent did not repeat it, and the CA root of the panel stayed untrusted.
+- Alerts:
+  - The host watchdog kept silent if the root file system became read-only after a disk failure.
+  - A repeated alert now starts with a mark that it is a repeat: "offline" repeated after "online again" read as a new outage.
+  - "The agent is silent" and a failed backup were lost if no channel was set up at that moment or the panel was stopped while sending.
+  - With metrics collection off, messages about silent agents did not come.
+  - A clock set back was taken for the return of an agent.
+  - Two windows saved at the same time could replace each other's settings.
+  - If the answer to saving was lost, the next edit was refused as "changed in another window".
+- Restore:
+  - A disk that filled up during `ops/restore.sh` left Headscale with an empty key, and it did not start again. Free space is checked first, and returning the previous files no longer needs any.
+  - Restoring with the panel database stopped failed with an unclear error. The script now starts it.
+  - Marks "this failure has been reported" came from the archive with the settings, and the next such failure passed silently.
+- `ops/restore.sh` and `ops/update.sh`: Ctrl+C with the output piped to `tee` sometimes did not stop the work although the prompt was back.
+- `ops/update.sh`: if moving to a new Postgres version failed for lack of disk space, the script said that the previous version of the panel was running while it was stopped.
+- `ops/backup-offsite.sh`: an interrupted upload went on and sent a false alarm.
+- `ops/install.sh`: an installation interrupted while writing `.env` no longer leaves it incomplete.
+- "Check access": the "internet" rule is evaluated the way Headscale does it, and if several nodes serve a network and one of them a more specific one, the node that will carry the traffic is named.
+- Devices allowed to use a gateway right after they reconnected lost this permission.
+- DNS: the warning about nodes that cannot reach the target of a name skipped nodes where "DNS from the mesh" had once been switched off. This setting is long gone, and the hints no longer advise changing it.
+- Interface:
+  - The "Download" button in the Backups window did not fit and was cut off.
+  - The node card and the Access page said "all denied" although a direction from Routing grants access to an external address. Directions are now shown there too.
+  - Following a link to a node dropped unsaved DNS names without asking.
+  - Text typed in the "Edit node" window while it was being saved was lost. The fields are now disabled for that time.
+  - The reasons of a failed alert or backup check were not translated into English.
+
+### Changed
+
+- The DNS section of the installation guide describes the current behaviour.
+- python-dotenv 1.2.5.
+
+### Upgrade notes
+
+- Agents can be updated to release 23 from the node cards.
+
 ## [0.41.0] - 2026-12-26
 
 ### Security

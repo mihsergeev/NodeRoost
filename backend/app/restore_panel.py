@@ -40,7 +40,11 @@ _ALERT_TEXT_FIELDS = ("telegram_token", "telegram_chat", "telegram_api", "webhoo
 # Ссылки подключения живут не дольше часа, а внутри лежит готовый shell-скрипт,
 # который нода выполняет от root. Из архива их не берем: к моменту
 # восстановления они все равно протухли, а подложенная запись была бы кодом.
-_SKIPPED_KEYS = frozenset({"join_scripts"})
+# Отметки «об этом уже сообщили» - о той машине и том дне: в первом удачном после
+# сбоя архиве лежит «о сбое сообщили», и следующий сбой прошел бы молча.
+_SKIPPED_KEYS = frozenset({
+    "join_scripts", "alerts_backup_failed", "alerts_agents_silent", "alerts_hs_down",
+})
 
 
 def _sanitize_setting(key: str, value: str) -> str | None:

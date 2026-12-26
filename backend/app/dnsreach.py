@@ -36,13 +36,12 @@ def _reachable(acls: list[dict], src_ip: str, src_tags: list[str], dst_ip: str, 
     return False
 
 
-def unreachable(policy: str | None, records: list[dict], nodes: list[dict], meta: dict) -> dict[str, list[dict]]:
+def unreachable(policy: str | None, records: list[dict], nodes: list[dict]) -> dict[str, list[dict]]:
     """{имя: [{id, name}]} - ноды, которые получают имя и не дойдут до цели.
 
-    Получает имя нода, у которой DNS из меша не выключен явно (mesh_dns=False):
-    по умолчанию tailscale DNS из меша берет. Цель - нода записи или нода с
-    адресом из записи; адрес вне меша (сеть за роутером) так не оценить -
-    пропускаем. Выключенные имена нодам не раздаются - тоже пропускаем.
+    Имена получают все ноды: DNS из меша панель включает каждой. Цель - нода
+    записи или нода с адресом из записи; адрес вне меша (сеть за роутером) так
+    не оценить - пропускаем. Выключенные имена нодам не раздаются - тоже пропускаем.
     """
     if not policy:
         return {}
@@ -68,8 +67,6 @@ def unreachable(policy: str | None, records: list[dict], nodes: list[dict], meta
         lost = []
         for nid, (ip, tags, name) in info.items():
             if nid == target or not ip:
-                continue
-            if (meta.get(nid) or {}).get("mesh_dns") is False:
                 continue
             if not _reachable(acls, ip, tags, t_ip, t_tags):
                 lost.append({"id": nid, "name": name})
