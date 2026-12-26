@@ -30,7 +30,7 @@ project follows [semantic versioning](https://semver.org/).
 - Agent, release 22:
   - A node whose internet access goes through a gateway could not become a gateway itself: the task failed every minute.
   - With such access, connections from outside to the public address of RHEL, AlmaLinux and Rocky servers and to ports published by Docker did not work.
-  - A node that serves networks lost IPv6 received from the router automatically.
+  - A node that serves networks lost IPv6 received from the router automatically. Nodes that have already lost it get it back.
   - The agent does not run while the machine moves to another network. It could announce the old routes in the new network. After the move back it is started again, and traces of another panel's agent are removed.
   - An update ordered while the node was off installs the current release even if the panel was updated meanwhile.
   - An agent installed again tells the panel its release at once.

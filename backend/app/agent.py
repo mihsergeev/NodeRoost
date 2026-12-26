@@ -587,6 +587,9 @@ ca_store() {
 }
 if [ -n "\$CA_DST" ] && command -v openssl >/dev/null 2>&1; then
   set +e
+  # До релиза 22 отметки не было, а скрипт подключения ее не ставит: в первый прогон
+  # обновляем хранилище сами, иначе прежний срыв так и остался бы.
+  if [ ! -f "$DIR/ca-checked" ] && \$CA_UPD >/dev/null 2>&1; then touch "$DIR/ca-checked"; fi
   HAVE=""
   [ -f "\$CA_DST" ] && HAVE=\$(openssl x509 -in "\$CA_DST" -noout -fingerprint -sha256 2>/dev/null \\
     | tr -d ':' | cut -d= -f2 | tr 'A-Z' 'a-z')
@@ -878,9 +881,11 @@ if [ "\$WANT_EXIT" = "true" ] || [ -n "\$ROUTES" ]; then
   # С включенным форвардингом ядро само забывает маршрут IPv6 по умолчанию,
   # полученный от роутера (RA), если не сказать accept_ra=2. Где RA разбирает
   # networkd или NetworkManager, стоит 0, и там не трогаем ничего. Прежние строки
-  # файла сохраняем: в этот момент маршрута может и не быть.
+  # файла сохраняем: в этот момент маршрута может и не быть. Нода, потерявшая его
+  # раньше, узнается по адресу, который ядро само получило от роутера (mngtmpaddr).
   FWD=/etc/sysctl.d/99-noderoost-exit.conf
-  for IF in \$(ip -6 route show table main default 2>/dev/null | awk '/proto ra/ {for(i=1;i<NF;i++)if(\$i=="dev")print \$(i+1)}' | sort -u); do
+  for IF in \$({ ip -6 route show table main default 2>/dev/null | awk '/proto ra/ {for(i=1;i<NF;i++)if(\$i=="dev")print \$(i+1)}'
+      ip -6 -o addr show scope global 2>/dev/null | awk '/ dynamic / && / mngtmpaddr/ {sub(/@.*/, "", \$2); print \$2}'; } | sort -u); do
     [ "\$(cat "/proc/sys/net/ipv6/conf/\$IF/accept_ra" 2>/dev/null)" = 1 ] || continue
     { echo 2 > "/proc/sys/net/ipv6/conf/\$IF/accept_ra"; } 2>/dev/null || true
     echo "net/ipv6/conf/\$IF/accept_ra = 2"

@@ -125,8 +125,39 @@ def test_failed_trust_store_update_is_repeated(tmp_path):
 
 
 @needs_sh
+def test_trust_store_is_updated_once_after_an_old_release(tmp_path):
+    """Срыв на релизе до 22 или при подключении отметки не оставлял."""
+    line = next(x for x in agent.TEMPLATE.replace("\\$", "$").splitlines() if "ca-checked" in x)
+    calls = tmp_path / "calls"
+    for rc, total in ((1, 1), (0, 2), (0, 2)):
+        subprocess.run([SH, "-c", f'upd() {{ echo x >> "{calls}"; return {rc}; }}\nCA_UPD=upd\nDIR="{tmp_path}"\n{line}'],
+                       check=True)
+        assert len(calls.read_text(encoding="utf-8").split()) == total
+
+
+@needs_sh
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_agent_comes_back_after_the_ssh_session_is_gone(tmp_path, shell):
+    """dash на HUP умирает без ловушки EXIT, и агент стоял до перезагрузки."""
+    if not shutil.which(shell):
+        pytest.skip(shell)
+    text = enroll.build_script("linux", SimpleNamespace(
+        headscale_server_url="https://hs.example.test/", tailscale_version="1.2.3",
+        headscale_server_aliases=""), "k", "web-1")
+    traps = [x.strip() for x in text.splitlines() if x.strip().startswith("trap ")]
+    assert len(traps) == 3
+    done = subprocess.run(
+        ["env", "--default-signal=HUP", shell, "-c",
+         'systemctl() { echo "$*"; }\nNRTMP=/nonexistent\nAGENT_ON=1\n' + "\n".join(traps) + "\nkill -HUP $$\nsleep 1\necho late"],
+        capture_output=True, text=True)
+    assert done.returncode == 130 and done.stdout.split("\n")[0] == "start noderoost-agent.timer", done
+    assert "late" not in done.stdout
+
+
+@needs_sh
+@pytest.mark.parametrize("lost", [False, True])
 @pytest.mark.parametrize("ra, kept", [("1", True), ("0", False)])
-def test_gateway_keeps_the_ipv6_route_from_the_router(tmp_path, ra, kept):
+def test_gateway_keeps_the_ipv6_route_from_the_router(tmp_path, ra, kept, lost):
     """С форвардингом ядро забывает маршрут из RA, если не сказать accept_ra=2."""
     body = agent.TEMPLATE.replace("\\$", "$")
     part = "  FWD=" + body.split("  FWD=", 1)[1].split("  sysctl -p", 1)[0]
@@ -137,8 +168,12 @@ def test_gateway_keeps_the_ipv6_route_from_the_router(tmp_path, ra, kept):
     part = (part.replace("/etc/sysctl.d/99-noderoost-exit.conf", str(fwd))
             .replace("/proc/sys/net/ipv6", str(tmp_path / "ipv6")))
     route = "default via fe80::1 dev eth0 proto ra metric 1024"
+    addr = r"2: eth0    inet6 2001:db8::5/64 scope global dynamic mngtmpaddr \       valid_lft 86000sec"
+    if lost:  # маршрут пропал еще до релиза 22, виден только адрес от роутера
+        route = ""
     for shown in (route, ""):  # второй прогон: маршрута в этот момент нет
-        subprocess.run([SH, "-ec", f'ip() {{ echo "{shown}"; }}\nTMPD="{tmp_path}"\n{part}'], check=True)
+        subprocess.run([SH, "-ec", f"""ip() {{ case "$*" in *addr*) printf '%s\\n' '{addr if lost else ""}';; *) echo "{shown}";; esac; }}
+TMPD="{tmp_path}"\n{part}"""], check=True)
         lines = fwd.read_text(encoding="utf-8").splitlines()
         assert lines[:2] == ["net.ipv4.ip_forward = 1", "net.ipv6.conf.all.forwarding = 1"]
         assert lines[2:] == (["net/ipv6/conf/eth0/accept_ra = 2"] if kept else [])

@@ -43,7 +43,7 @@ NAME="@@NAME@@"
 # подложенный заранее под предсказуемое имя, увёл бы запись root по чужому пути.
 NRTMP=$(mktemp -d)
 trap 'rm -rf "$NRTMP"' EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 # Ключ - файлом: в аргументах команды его видел бы через ps любой пользователь
 # этой машины.
 (umask 077; printf '%s' "$KEY" > "$NRTMP/key")
@@ -178,7 +178,8 @@ set +e
 @@AGENTCLEAN@@
 rm -f /lib65/noderoost-agent/panel-route /lib65/noderoost-agent/panel-addrs \
   /lib65/noderoost-agent/forward.prev /lib65/noderoost-agent/rp-filter \
-  /lib65/noderoost-agent/ca-pending /lib65/noderoost-agent/reported \
+  /lib65/noderoost-agent/ca-pending /lib65/noderoost-agent/ca-checked \
+  /lib65/noderoost-agent/reported \
   /lib65/noderoost-agent/reported-release
     )
     echo "NodeRoost: на машине был агент другой панели - остановлен. Нужны маршруты или сертификаты - поставьте агента из карточки ноды." >&2
@@ -404,7 +405,7 @@ NAME="@@NAME@@"
 # под sudo, а предсказуемое имя в общем каталоге можно подменить симлинком.
 NRTMP=$(mktemp -d)
 trap 'rm -rf "$NRTMP"' EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 # Ключ - файлом: в аргументах команды его видел бы через ps любой пользователь
 # этой машины.
 (umask 077; printf '%s' "$KEY" > "$NRTMP/key")
@@ -728,7 +729,7 @@ fi
 # ложился в корень файловой системы
 NRTMP=$(mktemp -d)
 trap 'rm -rf "$NRTMP"' EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 @@CABLOCK@@
 [ -z "$CA_FAIL" ] || exit 1
 echo "NodeRoost: отпечаток поставленного сертификата —"
