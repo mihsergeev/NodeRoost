@@ -82,6 +82,30 @@ const EN: Record<string, string> = {
     'Delete node “{name}”? It will be removed from the tailnet.',
   'Удалить': 'Delete',
 
+  // --- выданные приглашения ---
+  'Отозвать': 'Revoke',
+  'Отзываю…': 'Revoking…',
+  'Отозвать приглашение «{name}»? Подключиться по нему будет нельзя, даже если скрипт уже скачали.':
+    'Revoke the invitation “{name}”? Nobody will be able to join with it, even if the script has already been downloaded.',
+  'Отозвать ссылку переподключения «{name}»? Прежней записи ноды уже нет: пока не выдать новую ссылку, она останется вне сети.':
+    'Revoke the reconnection link of “{name}”? The previous node record is already gone: until a new link is issued, the node stays off the network.',
+  'Приглашения, по которым еще не подключились: {count}': 'Invitations nobody has joined with yet: {count}',
+  'переподключение': 'reconnection',
+  'выдано в {time}': 'issued at {time}',
+  'действует до {time}': 'valid until {time}',
+  'скрипт уже скачан': 'script already downloaded',
+  'Приглашение отозвано': 'Invitation revoked',
+
+  // --- срок хранения журнала ---
+  'Срок хранения журнала': 'Log retention',
+  'Хранить записи': 'Keep records',
+  '{days} дней': '{days} days',
+  'всегда': 'forever',
+  'Записи старше {days} дней будут удалены без возможности вернуть. Продолжить?':
+    'Records older than {days} days will be deleted for good. Continue?',
+  'Старые записи журнала будут удалены. Подтвердите паролем.':
+    'Old log records will be deleted. Confirm with your password.',
+
   // --- добавление ноды (enroll) ---
   'Скрипт подключения готов': 'Enrollment script ready',
   'Пока создан только одноразовый ключ. Нода появится в списке, когда подключится.':
@@ -710,7 +734,6 @@ const EN: Record<string, string> = {
   'Истекает': 'Expires',
   'Использован': 'Last used',
   'панель': 'panel',
-  'Отозвать': 'Revoke',
   'Отозвать ключ {prefix}…? Приложения с ним потеряют доступ.':
     'Expire key {prefix}…? Apps using it will lose access.',
   'вкл': 'on',

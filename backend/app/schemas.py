@@ -545,6 +545,22 @@ class EnrollStatusOut(BaseModel):
     name_busy: bool = False
 
 
+class InviteOut(BaseModel):
+    """Выданное приглашение, по которому никто еще не подключился. Без ссылки и
+    ключа: они показаны один раз, под паролем."""
+
+    key_id: str
+    name: str = ""
+    os: str = ""
+    by: str = ""
+    created_at: str = ""
+    expires_at: str = ""
+    # скрипт по ссылке уже скачивали
+    opened: bool = False
+    # приглашение для ноды, которую переподключают: ее прежняя запись удалена
+    reconnect: bool = False
+
+
 # --- ACL-политика ---
 
 class PolicyOut(BaseModel):
@@ -922,6 +938,14 @@ class AuditEntryOut(BaseModel):
     action: str = ""
     target: str = ""
     detail: str = ""
+
+
+class AuditDaysOut(BaseModel):
+    days: int  # 0 - хранить всегда
+
+
+class AuditDaysIn(StepUpFields):
+    days: int = Field(ge=0, le=3650)
 
 
 class HeadscaleLogsOut(BaseModel):

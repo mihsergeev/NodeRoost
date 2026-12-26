@@ -364,6 +364,79 @@ async def test_channel_check_is_not_repeated_later(hook):
     assert not alerts._unsure
 
 
+@pytest.fixture
+def two(hook, monkeypatch):
+    """Два канала: Telegram и вебхук, у каждого свой отказ."""
+    import httpx
+
+    from app import alerts
+
+    hook.cfg = {"webhook": "https://hook.example.test/x", "telegram_token": "1:fake", "telegram_chat": "5"}
+    hook.fail, hook.got = {}, []
+
+    async def request(method, url, json=None, **k):
+        channel = "telegram" if "chat_id" in json else "webhook"
+        hook.got.append((channel, json["text"].rsplit(chr(10), 1)[-1]))
+        if hook.fail.get(channel):
+            raise hook.fail[channel]
+        return httpx.Response(200, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(alerts, "alert_request", request)
+    return hook
+
+
+@pytest.mark.parametrize("why", ["refused", "slow"])
+async def test_a_channel_that_missed_the_message_gets_it_later(two, why):
+    """Telegram принял, вебхук отказал: повтора не было, и в вебхук сообщение не
+    попадало никогда."""
+    two.fail["webhook"] = getattr(two, why)
+    assert await two.send("web-1 офлайн") is False
+    assert await two.resend(60) == []
+    assert await two.resend(300) == [("webhook", "web-1 офлайн")]
+    two.fail.clear()
+    assert await two.resend(60) == []
+    assert await two.resend(1200) == [("webhook", "web-1 офлайн")]
+    assert await two.resend(10**6) == []
+
+
+async def test_message_refused_by_every_channel_is_left_to_the_caller(two):
+    from app import alerts
+
+    two.fail = {"webhook": two.refused, "telegram": two.refused}
+    assert await two.send("web-1 офлайн") is True and not alerts._unsure
+    # проверка каналов не повторяется, даже если один принял
+    del two.fail["telegram"]
+    assert await alerts.send_alert(two.cfg, "проверка", resend=False) and not alerts._unsure
+
+
+async def test_sign_in_alert_waits_until_a_channel_comes_back(two, monkeypatch):
+    """О входе и смене пароля сообщают один раз: при недоступных каналах терялось."""
+    from app import alerts, settings_store
+
+    async def cfg(*a):
+        return two.cfg
+
+    monkeypatch.setattr(settings_store, "get_alert_config", cfg)
+    two.fail = {"webhook": two.refused, "telegram": two.slow}
+    await alerts.security_alert(None, None, "вход заблокирован")
+    two.fail.clear()
+    assert sorted(await two.resend(301)) == [("telegram", "вход заблокирован"), ("webhook", "вход заблокирован")]
+    assert await two.resend(10**6) == []
+
+
+async def test_dead_channel_does_not_push_out_messages_of_the_other(two):
+    from app import alerts
+
+    two.fail["telegram"] = two.refused
+    await two.send("важное")
+    two.fail = {"webhook": two.refused}
+    monkey = [f"n{i}" for i in range(alerts.MAX_UNSURE + 10)]
+    for text in monkey:
+        alerts._later("webhook", text, None)
+    assert len(alerts._unsure) == alerts.MAX_UNSURE + 1
+    assert ("telegram", "важное") in await two.resend(301)
+
+
 # --- то, что прежние проверки не держали ---
 
 async def test_collector_checks_the_ca_root_expiry(session_factory, monkeypatch):

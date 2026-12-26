@@ -14,6 +14,7 @@ import {
   type Node,
 } from './api'
 import { GoneBanner, ReusedBanner } from './AcceptMachine'
+import { InvitesBanner } from './Invites'
 import { AddNodeModal } from './AddNodeModal'
 import { Menu } from './Menu'
 import { NodeDetail } from './NodeDetail'
@@ -60,6 +61,8 @@ export function NodesPage({
   const stepUp = useStepUp(onUnauthorized)
   const [nodes, setNodes] = useState<Node[] | null>(null)
   const [gone, setGone] = useState<GoneNode[]>([])
+  // растет, когда закрыли окно подключения: выданных приглашений могло прибавиться
+  const [invitesRev, setInvitesRev] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
@@ -673,6 +676,7 @@ export function NodesPage({
         />
       )}
       <GoneBanner nodes={gone} onForgotten={load} onUnauthorized={onUnauthorized} />
+      <InvitesBanner reload={invitesRev} onChanged={load} onUnauthorized={onUnauthorized} />
       {missingNodeId && (
         <p className="form-error" role="alert">{t('Нода из ссылки не найдена (ID {id}).', { id: missingNodeId })}</p>
       )}
@@ -865,6 +869,7 @@ export function NodesPage({
             onChanged={() => {
               load()
               loadOutdated()
+              setInvitesRev((n) => n + 1)
             }}
             onDelete={() => doDelete(detailNode)}
             onUnauthorized={onUnauthorized}
@@ -921,6 +926,7 @@ export function NodesPage({
           // открыта — перечитываем список на закрытии, чтобы не жать F5
           onClose={() => {
             setAddOpen(false)
+            setInvitesRev((n) => n + 1)
             load()
           }}
           onEnrolled={load}

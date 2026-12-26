@@ -1164,6 +1164,22 @@ async def set_ca_expiry_sent(session: AsyncSession, until: str) -> None:
     await _set_raw(session, CA_EXPIRY_KEY, until)
 
 
+# Сколько дней хранить журнал действий (0 - всегда).
+AUDIT_DAYS_KEY = "audit_retention_days"
+# Меньше нельзя: иначе угнанная сессия одной настройкой стирала бы свои следы.
+AUDIT_DAYS_MIN = 30
+
+
+async def get_audit_days(session: AsyncSession, settings) -> int:
+    days = _config_int(
+        await _get_raw(session, AUDIT_DAYS_KEY) or settings.audit_retention_days, 0)
+    return max(days, AUDIT_DAYS_MIN) if days > 0 else 0
+
+
+async def set_audit_days(session: AsyncSession, days: int) -> None:
+    await _set_raw(session, AUDIT_DAYS_KEY, str(days))
+
+
 def _config_int(value, default) -> int:
     try:
         return int(value)
@@ -1210,17 +1226,46 @@ JOIN_KEY = "join_scripts"  # {токен: {script, os, expires_at}} — ссыл
 
 @serialized
 async def save_join_script(
-    session: AsyncSession, token: str, script: str, os_name: str, expires_at: str
+    session: AsyncSession, token: str, script: str, os_name: str, expires_at: str,
+    *, key_id: str = "", name: str = "", by: str = "", reconnect: bool = False,
 ) -> None:
     """Положить скрипт подключения под токеном, чтобы его можно было скачать одной
     командой. Живёт столько же, сколько одноразовый ключ внутри него: ссылка ровно
-    настолько же секретна, и переживать ключ ей незачем."""
+    настолько же секретна, и переживать ключ ей незачем.
+
+    key_id, name, by и reconnect - для списка выданных приглашений (list_invites)."""
     raw = await _get_raw(session, JOIN_KEY)
     data = json.loads(raw) if raw else {}
     now = datetime.now(timezone.utc).isoformat()
     data = {t: v for t, v in data.items() if str(v.get("expires_at", "")) > now}
-    data[token] = {"script": script, "os": os_name, "expires_at": expires_at}
+    data[token] = {
+        "script": script, "os": os_name, "expires_at": expires_at, "created_at": now,
+        "key_id": str(key_id), "name": name, "by": by, "reconnect": reconnect,
+    }
     await _set_raw(session, JOIN_KEY, json.dumps(data, ensure_ascii=False))
+
+
+async def list_invites(session: AsyncSession) -> list[dict]:
+    """Приглашения, срок которых не вышел, без токенов и скриптов."""
+    raw = await _get_raw(session, JOIN_KEY)
+    now = datetime.now(timezone.utc).isoformat()
+    return [
+        {k: v for k, v in item.items() if k != "script"}
+        for item in (json.loads(raw) if raw else {}).values()
+        # запись до 0.44 не помнит своего ключа, отозвать ее нечем
+        if item.get("key_id") and str(item.get("expires_at", "")) > now
+    ]
+
+
+@serialized
+async def drop_invite(session: AsyncSession, key_id: str) -> None:
+    """Закрыть ссылку с этим ключом: сам ключ удаляет вызывающий."""
+    raw = await _get_raw(session, JOIN_KEY)
+    data = json.loads(raw) if raw else {}
+    left = {t: v for t, v in data.items() if v.get("key_id") != str(key_id)}
+    if len(left) != len(data):
+        await _set_raw(session, JOIN_KEY, json.dumps(left, ensure_ascii=False))
+    await drop_enroll_name(session, key_id)
 
 
 # Сколько ссылка живет ПОСЛЕ первой выдачи. Прямая одноразовость здесь вредит:

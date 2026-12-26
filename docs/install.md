@@ -179,6 +179,9 @@ to your control server and puts the panel's root into its trust store. The link
 lives for an hour — as long as the one-time key inside it. The script itself is
 shown next to the command for anyone who wants to read it first.
 
+Sent the link to the wrong place? Until a machine has joined with it, the
+invitation is listed at the top of **Servers** and **Devices**: press "Revoke".
+
 Where to get it: **Servers → Add server** (or **Devices → Add device**), then a
 name and the OS.
 

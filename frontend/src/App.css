@@ -3397,6 +3397,43 @@ button.node-row-select {
 .reused-banner p {
   margin: 0;
 }
+.invites {
+  margin-bottom: 12px;
+}
+.invites p {
+  margin: 0 0 6px;
+}
+.invites ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.invites li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+}
+.invites li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.invites li > button {
+  flex: none;
+}
+.invites li + li {
+  border-top: 1px solid var(--line);
+}
+.audit-keep {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.audit-keep .select {
+  width: auto;
+}
 .gone-list {
   display: flex;
   flex-wrap: wrap;

@@ -5,6 +5,26 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.44.0] - 2026-12-27
+
+### Added
+
+- An issued invitation can be revoked. The Servers and Devices pages list the invitations nobody has joined with yet: who issued each one, until when it works, whether the script has already been downloaded. "Revoke" deletes the key in Headscale and closes the link, so a downloaded script no longer works either. The same button is in the windows that issue a script. If a machine has already joined with the invitation, the panel says so.
+- Retention period of the action log, in "Log and diagnostics". The log used to be kept forever, and the database kept growing. The period is a year by default. It cannot be shorter than 30 days, and shortening it requires the password: otherwise a stolen session could erase its own traces.
+
+### Fixed
+
+- Alerts:
+  - With both Telegram and a webhook set up, a message that one of them had accepted and the other had not was never repeated to the other. It is now repeated there separately, up to four times over about five hours.
+  - A message about a sign-in lockout, a password change or an issued backup was lost if no channel was available at that moment. It is now repeated too.
+- A clock that jumped ahead (a virtual machine waking up with a wrong date) erased the history of the node chart. History is now cleaned up only after the clock has been steady for an hour.
+- If reconnecting a node failed because Headscale did not delete its old record, the unused key with the roles of that node kept working for an hour.
+
+### When upgrading
+
+- Log records older than a year are deleted an hour after the upgrade. To keep them, choose another period in "Log and diagnostics" → "Action log" right after upgrading.
+- Invitations issued before the upgrade are not in the list. They expire within an hour.
+
 ## [0.43.0] - 2026-12-27
 
 ### Security

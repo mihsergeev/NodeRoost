@@ -912,6 +912,15 @@ export function getAudit(limit = 200): Promise<AuditEntry[]> {
   return api<AuditEntry[]>(`/api/logs/audit?limit=${limit}`)
 }
 
+// срок хранения журнала, дней; 0 - всегда
+export function getAuditDays(): Promise<{ days: number }> {
+  return api('/api/logs/audit/days')
+}
+
+export function setAuditDays(days: number): Promise<{ days: number }> {
+  return elevated('/api/logs/audit/days', { method: 'PUT', body: JSON.stringify({ days }) })
+}
+
 export function getHeadscaleLogs(): Promise<HeadscaleLogs> {
   return api<HeadscaleLogs>('/api/logs/headscale')
 }
@@ -1084,6 +1093,26 @@ export function reconnectNode(id: string, os: NodeOs): Promise<EnrollResult> {
     method: 'POST',
     body: JSON.stringify({ os }),
   })
+}
+
+// выданное приглашение, по которому еще никто не подключился
+export type Invite = {
+  key_id: string
+  name: string
+  os: string
+  by: string
+  created_at: string
+  expires_at: string
+  opened: boolean
+  reconnect: boolean
+}
+
+export function listInvites(): Promise<Invite[]> {
+  return api<Invite[]>('/api/enroll/invites')
+}
+
+export function revokeInvite(keyId: string): Promise<void> {
+  return api<void>(`/api/enroll/invites/${encodeURIComponent(keyId)}`, { method: 'DELETE' })
 }
 
 // --- версия клиента Tailscale ---

@@ -10,7 +10,7 @@ from app.api.auth import confirm_step_up
 from app.api.nodes import _map_node, refuse_record_name
 from app.hs_client import get_client
 from app.hs_util import hs_call, require_hs
-from app.schemas import EnrollIn, EnrollOut, EnrollStatusOut
+from app.schemas import EnrollIn, EnrollOut, EnrollStatusOut, InviteOut
 
 router = APIRouter(prefix="/enroll", tags=["enroll"])
 # Скрипт подключения по ссылке — публично, на домене control-сервера: машину как
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/enroll", tags=["enroll"])
 public_router = APIRouter(tags=["enroll-public"], dependencies=[PublicRateLimit])
 
 
-async def _join_link(session, settings, script: str, os_name: str, expires_at: str):
+async def _join_link(session, settings, script: str, os_name: str, expires_at: str, **issued):
     """Положить скрипт под случайным токеном и вернуть (ссылка, команда запуска).
 
     Зачем ссылка, если скрипт и так показан: его вставляют в консоль целиком, а
@@ -29,9 +29,11 @@ async def _join_link(session, settings, script: str, os_name: str, expires_at: s
 
     Ссылка живёт столько же, сколько одноразовый ключ внутри неё: она ровно
     настолько же секретна, и переживать его ей незачем.
+
+    issued (key_id, name, by, reconnect) - кому выдано: см. invites.
     """
     token = secrets.token_urlsafe(24)
-    await settings_store.save_join_script(session, token, script, os_name, expires_at)
+    await settings_store.save_join_script(session, token, script, os_name, expires_at, **issued)
     base = (settings.headscale_server_url or "").rstrip("/")
     url = f"{base}/join/{token}" if base else ""
     if not url:
@@ -106,7 +108,10 @@ async def enroll_node(
         body.os, settings, key_str, body.name, version=version,
         ca_pem=ca_pem,
     )
-    url, cmd = await _join_link(session, settings, script, body.os, exp_iso)
+    url, cmd = await _join_link(
+        session, settings, script, body.os, exp_iso,
+        key_id=key_id, name=body.name, by=user.username,
+    )
     await settings_store.save_enroll_name(session, key_id, body.name, exp.isoformat())
     await audit.record(session, user.username, "node_enroll", body.name)
     return EnrollOut(
@@ -119,6 +124,61 @@ async def enroll_node(
         join_url=url,
         join_cmd=cmd,
     )
+
+
+@router.get("/invites", response_model=list[InviteOut])
+async def invites(_: CurrentUser, session: SessionDep) -> list[InviteOut]:
+    """Приглашения, по которым еще можно подключиться."""
+    issued = await settings_store.list_invites(session)
+    if not issued:
+        return []
+    settings = get_settings()
+    require_hs(settings)
+    keys = {str(k.get("id", "")): k for k in await hs_call(get_client(settings).list_preauthkeys())}
+    return [
+        InviteOut(
+            key_id=i["key_id"], name=i.get("name", ""), os=i.get("os", ""), by=i.get("by", ""),
+            created_at=i.get("created_at", ""), expires_at=i["expires_at"],
+            opened=bool(i.get("first_at")), reconnect=bool(i.get("reconnect")),
+        )
+        for i in sorted(issued, key=lambda i: str(i.get("created_at", "")), reverse=True)
+        if i["key_id"] in keys and not keys[i["key_id"]].get("used")
+    ]
+
+
+_JOINED = "По этому приглашению машина уже подключилась. Если она чужая, удалите ноду."
+
+
+@router.delete("/invites/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_invite(key_id: str, user: CurrentUser, session: SessionDep) -> None:
+    """Отозвать приглашение: удалить ключ и закрыть ссылку. Пароль не нужен -
+    доступа это только убавляет.
+
+    Сначала ключ: без него скачанный скрипт уже никого не подключит. Не ответил
+    headscale - ссылка остается в списке, и отзыв можно повторить.
+    """
+    settings = get_settings()
+    require_hs(settings)
+    issued = {i["key_id"]: i for i in await settings_store.list_invites(session)}
+    if key_id not in issued:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "Приглашение не найдено: его срок вышел или его уже отозвали")
+    client = get_client(settings)
+
+    async def joined() -> bool:
+        return any(
+            str((n.get("preAuthKey") or {}).get("id", "")) == key_id
+            for n in await hs_call(client.get_nodes())
+        )
+
+    if await joined():
+        raise HTTPException(status.HTTP_409_CONFLICT, _JOINED)
+    if any(str(k.get("id", "")) == key_id for k in await hs_call(client.list_preauthkeys())):
+        await hs_call(client.delete_preauthkey(key_id))
+    await settings_store.drop_invite(session, key_id)
+    await audit.record(session, user.username, "invite_revoke", issued[key_id].get("name", ""))
+    if await joined():  # успели, пока удаляли ключ
+        raise HTTPException(status.HTTP_409_CONFLICT, _JOINED)
 
 
 @router.get("/status", response_model=EnrollStatusOut)

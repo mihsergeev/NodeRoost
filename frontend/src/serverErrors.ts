@@ -29,6 +29,16 @@ export const SERVER_EN: [string, string][] = [
     'Нода выходит в интернет через шлюз и сама выход раздавать не может. Сначала снимите принудительный выход в карточке ноды.',
     'This node goes online through a gateway and cannot be an exit itself. First remove the forced exit in the node card.',
   ],
+  // api/enroll.py, api/logs.py
+  [
+    'Приглашение не найдено: его срок вышел или его уже отозвали',
+    'Invitation not found: it has expired or has already been revoked',
+  ],
+  [
+    'По этому приглашению машина уже подключилась. Если она чужая, удалите ноду.',
+    'A machine has already joined with this invitation. If it is not yours, delete the node.',
+  ],
+  ['Журнал хранится не меньше {a} дней', 'The log is kept for at least {a} days'],
   // api/alerts.py
   [
     'Введите токен бота заново при смене адреса API',

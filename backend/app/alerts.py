@@ -122,8 +122,8 @@ class Maybe(str):
 # Сколько раз канал принял это сообщение и не ответил вовремя: (канал, ключ текста).
 _silent: dict[tuple[str, str], int] = {}
 SILENT_TRIES = 3
-# Сообщения, судьба которых так и неизвестна. Канал, который принимает, но отвечает
-# позже таймаута, и мертвый канал за своим прокси отсюда выглядят одинаково: первый
+# Сообщения, которые ждут повтора в своем канале: то, что один канал принял, а этот
+# нет, и то, судьба чего неизвестна. Канал, который принимает, но отвечает позже таймаута, и мертвый канал за своим прокси отсюда выглядят одинаково: первый
 # получал бы «офлайн» каждую минуту, во втором сообщение пропало бы совсем. Поэтому
 # после SILENT_TRIES попыток цикл идет дальше, а сообщение повторяем все реже, пока
 # канал не ответит. В памяти: перезапуск панели их забывает.
@@ -184,14 +184,34 @@ def _channels(cfg: dict) -> list[str]:
     return (["telegram"] if telegram else []) + (["webhook"] if cfg.get("webhook") else [])
 
 
+def _later(channel: str, text: str, link: str | None) -> None:
+    """Сообщение для этого канала повторит resend_unsure."""
+    now = time.monotonic()
+    _unsure.append({"channel": channel, "text": text, "link": link, "sent": now,
+                    "tries": 0, "next": now + RESEND_AFTER[0]})
+    mine = [item for item in _unsure if item["channel"] == channel]
+    if len(mine) > MAX_UNSURE:  # предел у каждого канала свой: мертвый не вытеснит чужие
+        _unsure.remove(mine[0])
+
+
+def _forget_item(item: dict) -> None:
+    """Пока ждали ответа, сообщение мог вытеснить из очереди предел MAX_UNSURE."""
+    _unsure[:] = [other for other in _unsure if other is not item]
+
+
 async def send_alert(
-    cfg: dict, text: str, link: str | None = None, *, resend: bool = True
+    cfg: dict, text: str, link: str | None = None, *, resend: bool = True, once: bool = False
 ) -> list[str]:
     """Шлёт текст во все настроенные каналы. link (URL панели) — если задан, в
     Telegram слово «NodeRoost» станет ссылкой (HTML parse mode); вебхуку уходит
     plain text + отдельное поле link. Возвращает список ошибок (пустой = ок).
-    resend=False - без повторов: проверка каналов из настроек."""
+    resend=False - без повторов: проверка каналов из настроек.
+
+    Вызывающий повторяет сообщение, только если его не принял ни один канал (см.
+    all_failed). Когда один принял, а другой отказал, отказавшему повторяем сами.
+    once=True - вызывающий не повторяет вовсе: в очередь идет любой отказ."""
     errors: list[str] = []
+    missed: list[str] = []
     for channel in _channels(cfg):
         error, timeout = await _post(channel, cfg, text, link)
         if not error:
@@ -200,22 +220,25 @@ async def send_alert(
         if not timeout or not resend:
             _silent.pop(known, None)
             errors.append(error)
+            missed.append(channel)
             continue
         _silent[known] = _silent.get(known, 0) + 1
         if _silent[known] < SILENT_TRIES:
             errors.append(Maybe(error))
+            missed.append(channel)
             continue
         del _silent[known]
         errors.append(Unconfirmed(error))
-        now = time.monotonic()
-        _unsure.append({"channel": channel, "text": text, "link": link, "sent": now,
-                        "tries": 0, "next": now + RESEND_AFTER[0]})
-        del _unsure[:-MAX_UNSURE]
+        _later(channel, text, link)
+    if resend and (once or not all_failed(cfg, errors)):
+        for channel in missed:
+            _silent.pop((channel, _key(text)), None)
+            _later(channel, text, link)
     return errors
 
 
 async def resend_unsure(cfg: dict) -> None:
-    """Повторяет сообщения, на которые канал не ответил (вызывает цикл коллектора)."""
+    """Повторяет сообщения, которые канал не подтвердил (вызывает цикл коллектора)."""
     channels = _channels(cfg)
     _unsure[:] = [item for item in _unsure if item["channel"] in channels]
     for channel in channels:
@@ -232,12 +255,12 @@ async def resend_unsure(cfg: dict) -> None:
             if error:
                 item["tries"] += 1
                 if item["tries"] >= len(RESEND_AFTER):
-                    _unsure.remove(item)
+                    _forget_item(item)
                     log.warning("алерт так и не подтвержден каналом, больше не повторяю")
                 else:
                     item["next"] = now + RESEND_AFTER[item["tries"]]
                 break  # канал молчит - остальные его сообщения ждут следующего раза
-            _unsure.remove(item)
+            _forget_item(item)
 
 
 async def maybe_alert(session_factory, settings: Settings, text: str) -> bool:
@@ -259,7 +282,7 @@ async def security_alert(session: AsyncSession, settings: Settings, text: str) -
     try:
         cfg = await settings_store.get_alert_config(session, settings)
         if alerts_enabled(cfg):
-            await send_alert(cfg, text)
+            await send_alert(cfg, text, once=True)
     except Exception:  # noqa: BLE001
         log.warning("security-алерт не отправлен", exc_info=True)
 
@@ -277,7 +300,8 @@ def _maybe_seen(errors: list[str]) -> bool:
 def all_failed(cfg: dict, errors: list[str]) -> bool:
     """Ни один настроенный канал не принял сообщение (повторять есть смысл).
 
-    Если хоть один канал принял, повтор продублировал бы сообщение в нем."""
+    Если хоть один канал принял, повтор продублировал бы сообщение в нем: остальным
+    его повторит send_alert."""
     if not errors:
         return False
     channels = int(bool(cfg.get("telegram_token") and cfg.get("telegram_chat"))) + int(

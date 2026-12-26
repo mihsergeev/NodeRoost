@@ -26,6 +26,7 @@ const DETAILS: [RegExp, string][] = [
   [/^(\d+) неудачных попыток$/, '$1 failed attempts'],
   [/^без кода, устройство запомнено$/, 'no code, remembered device'],
   [/^(\d+) дней$/, 'days: $1'],
+  [/^всегда$/, 'forever'],
   [/^выключено, устройства забыты$/, 'off, devices forgotten'],
   [/^ошибка: /, 'error: '],
   [/^машина на id принята: настройки прежней машины сняты$/, 'machine accepted: settings of the previous one removed'],

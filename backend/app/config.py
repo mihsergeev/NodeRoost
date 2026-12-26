@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     # Версия панели. Двигается вместе с pyproject.toml, frontend/package.json
     # и NODEROOST_VERSION в .env.example (последний задаёт теги образов) —
     # иначе панель показывает не ту версию, что установлена.
-    version: str = "0.43.0"
+    version: str = "0.44.0"
     debug: bool = False
 
     db_url: str = "sqlite+aiosqlite:///./data/panel.db"
@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     # означает минуту, как по умолчанию.
     metrics_interval: int = 60
     metrics_retention_days: int = 90
+    # Сколько дней хранить журнал действий (0 = всегда, иначе не меньше 30).
+    # Значение из панели важнее этого.
+    audit_retention_days: int = 365
     # За сколько дней до истечения ключа ноды слать предупреждение (0 = выключить)
     key_expiry_warn_days: int = 7
     # Через сколько дней удалять отработавшие pre-auth-ключи enroll-флоу

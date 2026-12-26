@@ -5,10 +5,11 @@ import os
 import time
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import desc, select
 
-from app import noderefs, settings_store
+from app import audit, noderefs, settings_store
+from app.api.auth import confirm_step_up
 from app.api.nodes import _map_node
 from app.api.settings import _read_hs_config
 from app.backup import list_backups
@@ -16,7 +17,7 @@ from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
 from app.hs_client import get_client
 from app.models import AuditLog
-from app.schemas import AuditEntryOut, HeadscaleLogsOut, SummaryOut
+from app.schemas import AuditDaysIn, AuditDaysOut, AuditEntryOut, HeadscaleLogsOut, SummaryOut
 
 router = APIRouter(prefix="/logs", tags=["logs"])
 
@@ -45,6 +46,31 @@ async def audit_log(
         )
         for r in rows
     ]
+
+
+@router.get("/audit/days", response_model=AuditDaysOut)
+async def audit_days(_: CurrentUser, session: SessionDep) -> AuditDaysOut:
+    return AuditDaysOut(days=await settings_store.get_audit_days(session, get_settings()))
+
+
+@router.put("/audit/days", response_model=AuditDaysOut)
+async def set_audit_days(
+    body: AuditDaysIn, request: Request, user: CurrentUser, session: SessionDep
+) -> AuditDaysOut:
+    """Срок хранения журнала. Сократить его - значит стереть старые записи, поэтому
+    нужен пароль, а меньше месяца не бывает: угнанная сессия так прятала бы следы."""
+    if 0 < body.days < settings_store.AUDIT_DAYS_MIN:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Журнал хранится не меньше {settings_store.AUDIT_DAYS_MIN} дней")
+    was = await settings_store.get_audit_days(session, get_settings())
+    if body.days and (not was or body.days < was):
+        await confirm_step_up(session, request, user, body.password, body.otp)
+    if body.days != was:
+        await settings_store.set_audit_days(session, body.days)
+        await audit.record(
+            session, user.username, "audit_days", "", f"{body.days} дней" if body.days else "всегда")
+    return AuditDaysOut(days=body.days)
 
 
 @router.get("/headscale", response_model=HeadscaleLogsOut)

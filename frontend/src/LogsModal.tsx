@@ -2,14 +2,17 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   ApiError,
   getAudit,
+  getAuditDays,
   getHeadscaleLogs,
   getSummary,
+  setAuditDays,
   type AuditEntry,
   type HeadscaleLogs,
   type Summary,
 } from './api'
 import { auditDetail } from './auditText'
 import { useI18n } from './i18n'
+import { StepUpCancelled, useStepUp } from './StepUpModal'
 import { useModalDismiss } from './useModalDismiss'
 
 type Tab = 'summary' | 'audit' | 'hs'
@@ -19,6 +22,7 @@ const ACTIONS: Record<string, string> = {
   login_blocked: 'Вход заблокирован',
   password_change: 'Смена пароля',
   node_enroll: 'Добавлена нода',
+  invite_revoke: 'Приглашение отозвано',
   node_rename: 'Переименована нода',
   node_tags: 'Роли/теги ноды',
   node_meta: 'Изменена нода',
@@ -53,6 +57,7 @@ const ACTIONS: Record<string, string> = {
   stepup_lockout: 'Подтверждение заблокировано после неудач',
   branding_update: 'Изменено название',
   logout: 'Выход',
+  audit_days: 'Срок хранения журнала',
   admin_reset: 'Аварийный сброс пароля',
   admin_bootstrap: 'Заведен администратор из .env',
   '2fa_setup': 'Настройка 2FA',
@@ -83,6 +88,9 @@ const ACTIONS: Record<string, string> = {
   backup_config: 'Настройки бэкапа',
 }
 
+// срок хранения журнала, дней; 0 - всегда
+const KEEP_DAYS = [30, 90, 180, 365, 1095, 0]
+
 function fmt(iso: string | null, lang: string): string {
   if (!iso) return '—'
   const d = new Date(iso)
@@ -101,6 +109,9 @@ export function LogsModal({
   useModalDismiss(onClose)
   const [tab, setTab] = useState<Tab>('summary')
   const [audit, setAudit] = useState<AuditEntry[] | null>(null)
+  const [days, setDays] = useState<number | null>(null)
+  const [daysBusy, setDaysBusy] = useState(false)
+  const stepUp = useStepUp(onUnauthorized)
   const [hs, setHs] = useState<HeadscaleLogs | null>(null)
   const [summary, setSummary] = useState<Summary | null>(null)
   const [busy, setBusy] = useState(false)
@@ -120,6 +131,8 @@ export function LogsModal({
         if (which === 'audit') {
           const next = await getAudit()
           if (current()) setAudit(next)
+          const keep = await getAuditDays()
+          if (current()) setDays(keep.days)
         } else if (which === 'hs') {
           const next = await getHeadscaleLogs()
           if (current()) setHs(next)
@@ -140,6 +153,35 @@ export function LogsModal({
   useEffect(() => {
     load(tab)
   }, [tab, load])
+
+  async function saveDays(next: number) {
+    const shorter = next > 0 && (!days || next < days)
+    if (
+      shorter &&
+      !window.confirm(t('Записи старше {days} дней будут удалены без возможности вернуть. Продолжить?', { days: next }))
+    )
+      return
+    setDaysBusy(true)
+    setError(null)
+    try {
+      const saved = await stepUp.run(
+        {
+          title: t('Срок хранения журнала'),
+          hint: t('Старые записи журнала будут удалены. Подтвердите паролем.'),
+          action: t('Сохранить'),
+        },
+        () => setAuditDays(next),
+      )
+      setDays(saved.days)
+      await load('audit')
+    } catch (err) {
+      if (err instanceof StepUpCancelled) return
+      if (err instanceof ApiError && err.status === 401) onUnauthorized()
+      else setError(err instanceof Error ? err.message : t('Ошибка'))
+    } finally {
+      setDaysBusy(false)
+    }
+  }
 
   const sumRows: [string, string][] = summary
     ? [
@@ -169,6 +211,7 @@ export function LogsModal({
     : []
 
   return (
+    <>
     <div className="modal-backdrop">
       <div
         className="card modal modal-wide"
@@ -213,6 +256,17 @@ export function LogsModal({
           </div>
         )}
 
+        {tab === 'audit' && days !== null && (
+          <label className="audit-keep small">
+            <span className="muted">{t('Хранить записи')}</span>
+            <select className="select" value={days} disabled={daysBusy} onChange={(e) => saveDays(Number(e.target.value))}>
+              {(KEEP_DAYS.includes(days) ? KEEP_DAYS : [days, ...KEEP_DAYS]).map((d) => (
+                <option key={d} value={d}>{d ? t('{days} дней', { days: d }) : t('всегда')}</option>
+              ))}
+            </select>
+          </label>
+        )}
+
         {tab === 'audit' && (
           <div className="logs-scroll">
             {busy && !audit ? (
@@ -238,7 +292,7 @@ export function LogsModal({
                       <td className="muted small">
                         {/* у CA подробность записана на месте цели */}
                         {a.action.startsWith('ca_') ? auditDetail(a.target, lang) : a.target}
-                        {a.detail ? ` · ${auditDetail(a.detail, lang)}` : ''}
+                        {a.detail ? (a.target ? ' · ' : '') + auditDetail(a.detail, lang) : ''}
                       </td>
                     </tr>
                   ))}
@@ -267,5 +321,7 @@ export function LogsModal({
         )}
       </div>
     </div>
+    {stepUp.modal}
+    </>
   )
 }

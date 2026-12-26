@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from math import ceil
 
@@ -13,7 +14,7 @@ from app import alerts, ca, certs, dnsrecords, exitvia, noderefs, policy_apply, 
 
 from app.config import Settings
 from app.hs_client import HeadscaleError, get_client
-from app.models import NodeMetricSample, NodeStatus
+from app.models import AuditLog, NodeMetricSample, NodeStatus
 from app.nodekind import editable_tags, effective_kind, is_online
 
 log = logging.getLogger("noderoost.collector")
@@ -380,6 +381,28 @@ async def _check_key_expiry(
         await session.commit()
 
 
+# С какого момента часы идут ровно: (время, time.monotonic()).
+_steady: tuple[datetime, float] | None = None
+PRUNE_INTERVAL = 3600  # секунд
+_CLOCK_JUMP = 60
+
+
+def _prune_due() -> bool:
+    """Пора ли чистить историю: раз в час и только если за этот час часы не
+    переводили. ВМ, проснувшаяся с датой из будущего, иначе стерла бы все."""
+    global _steady
+    now, mono = datetime.now(timezone.utc), time.monotonic()
+    if _steady is not None:
+        passed = mono - _steady[1]
+        if abs((now - _steady[0]).total_seconds() - passed) <= _CLOCK_JUMP:
+            if passed < PRUNE_INTERVAL:
+                return False
+            _steady = (now, mono)
+            return True
+    _steady = (now, mono)
+    return False
+
+
 async def _prune(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings
 ) -> None:
@@ -390,6 +413,11 @@ async def _prune(
         await session.execute(
             delete(NodeMetricSample).where(NodeMetricSample.ts < cutoff)
         )
+        days = await settings_store.get_audit_days(session, settings)
+        if days:
+            await session.execute(delete(AuditLog).where(
+                AuditLog.ts < datetime.now(timezone.utc) - timedelta(days=days)
+            ))
         await session.commit()
 
 
@@ -408,7 +436,8 @@ async def collector_loop(
         hs_ok, empty = True, False
         try:
             await collect_once(session_factory, settings)
-            await _prune(session_factory, settings)
+            if _prune_due():
+                await _prune(session_factory, settings)
         except HeadscaleError as exc:
             hs_ok, empty = False, isinstance(exc, EmptyNodeList)
             log.warning("headscale недоступен при сборе метрик: %s", exc)

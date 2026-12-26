@@ -15,6 +15,7 @@ import {
   type NodeOs,
 } from './api'
 import { useAcceptMachines } from './AcceptMachine'
+import { RevokeInvite } from './Invites'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 import { NODE_NAME_RE, suggestNodeName } from './nodename'
@@ -388,6 +389,17 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
                     ? t('Срок ключа вышел, нода не подключилась. Получите новый скрипт.')
                     : t('Ждём подключения ноды — статус обновится сам…')}
               </span>
+              {!connected && !expired && (
+                <RevokeInvite
+                  keyId={result.key_id}
+                  name={result.hostname}
+                  onRevoked={() => {
+                    setResult(null)
+                    setError(null)
+                  }}
+                  onUnauthorized={onUnauthorized}
+                />
+              )}
               {expired && (
                 <button
                   className="ghost small"

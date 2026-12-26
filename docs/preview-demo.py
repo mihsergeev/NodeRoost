@@ -112,6 +112,10 @@ class DemoState:
                 return 200, []
             if path == "/api/agent/outdated":
                 return 200, self.outdated()
+            if path == "/api/enroll/invites":
+                return 200, []
+            if path == "/api/logs/audit/days":
+                return 200, {"days": 365}
             if path == "/api/enroll/status":
                 return 200, {"connected": False, "node": None, "reused_from": None}
             if path == "/api/tailscale-version/check":

@@ -419,6 +419,9 @@ class _Net(_HS):
     async def create_preauthkey(self, *_a, **_k):
         return {"id": "9", "key": "k"}
 
+    async def delete_preauthkey(self, key_id):
+        self.deleted_keys = [*getattr(self, "deleted_keys", []), key_id]
+
 
 @pytest.fixture
 def net(monkeypatch):

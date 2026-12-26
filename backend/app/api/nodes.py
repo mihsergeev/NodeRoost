@@ -916,7 +916,10 @@ async def _issue_reconnect(
             roles=roles, key_created=str(key.get("createdAt") or ""),
         )
         await settings_store.save_enroll_name(session, key_id, name, exp.isoformat())
-        url, cmd = await _join_link(session, settings, script, body.os, exp_iso)
+        url, cmd = await _join_link(
+            session, settings, script, body.os, exp_iso,
+            key_id=key_id, name=name, by=user.username, reconnect=True,
+        )
     try:
         await hs_call(_delete_if_present(client, node_id))
     except HTTPException:
@@ -925,6 +928,12 @@ async def _issue_reconnect(
         # неясен - отказ headscale как есть: повтор найдет отложенную запись.
         if await _node_or_none(client, node_id):
             await settings_store.drop_pending(session, key_id)
+            # Скрипт никто не увидел, а ключ с ролями ноды жил бы еще час.
+            await settings_store.drop_invite(session, key_id)
+            try:
+                await client.delete_preauthkey(key_id)
+            except HeadscaleError:
+                log.warning("ключ несостоявшегося переподключения %s не удален", key_id)
             raise
     await audit.record(session, user.username, "node_reconnect", node_id, name)
     await _note_empty_network(session, client)

@@ -231,6 +231,8 @@ async def test_refused_reconnect_leaves_nothing_pending(api, net, monkeypatch): 
     assert r.status_code == 502, r.text
     async with api.factory() as s:
         assert not await settings_store.waiting_ids(s)
+        # и ключ с ролями ноды, которого никто не видел, не остается рабочим
+        assert not await settings_store.list_invites(s) and len(net.deleted_keys) == 1
 
 
 async def test_reconnect_of_the_only_node_is_not_a_lost_database(api, net, monkeypatch):  # noqa: F811

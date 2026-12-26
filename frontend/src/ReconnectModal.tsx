@@ -11,6 +11,7 @@ import {
   type Node,
   type NodeOs,
 } from './api'
+import { RevokeInvite } from './Invites'
 import { useI18n } from './i18n'
 import { useModalDismiss } from './useModalDismiss'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
@@ -229,6 +230,15 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
                     ? t('Срок ключа вышел, нода не подключилась. Получите новый скрипт.')
                     : t('Ждём переподключения ноды — статус обновится сам…')}
               </span>
+              {!newIp && !expired && (
+                <RevokeInvite
+                  keyId={result.key_id}
+                  name={result.hostname}
+                  reconnect
+                  onRevoked={() => setResult(null)}
+                  onUnauthorized={onUnauthorized}
+                />
+              )}
               {expired && (
                 <button
                   className="ghost small"
