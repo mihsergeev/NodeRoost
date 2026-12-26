@@ -418,6 +418,7 @@ async def _set_meta(
         if not node:
             raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         previous_tags = editable_tags(node)
+        await settings_store.claim_pending_meta(session, [node])  # см. _set_tags
         # Проверки - до записи, без замка настроек и открытой транзакции: в них
         # есть запросы к headscale. Всё, что влияет на политику (тип, флаги,
         # шлюзы, выход, правила, exit агента), меняется только под замком
@@ -1029,6 +1030,10 @@ async def _set_tags(
         current = await hs_call(client.get_node(node_id), not_found=NODE_GONE)
         if not current:
             raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
+        # Нода только что переподключилась, а ее тип, правила и шлюз еще ждут
+        # коллектора: без типа она выглядела устройством, роль закрепляла это
+        # навсегда, и сервер выпадал из целей своих же правил.
+        await settings_store.claim_pending_meta(session, [current])
         previous = editable_tags(current)
         if body.base is not None:
             # Только то, что изменили в этом окне: роли, которые за это время

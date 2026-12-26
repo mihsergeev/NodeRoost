@@ -20,11 +20,12 @@ project follows [semantic versioning](https://semver.org/).
   - After a database outage longer than the delay the panel reported that agents were silent, although they were working.
   - "Back to normal" about an agent or a backup did not come if the panel was restarted in between.
   - The warning about an expiring node key was lost if channels were set up later than it was due.
-  - An older alerts window replaced the token changed in another one. The same for DNS settings: the panel now asks to reload.
+  - An older alerts window replaced the token changed in another one. The same for DNS settings. The panel now refuses and shows or asks to open the new ones.
   - The host watchdog kept silent when the disk was completely full.
 - Restore:
   - A connection lost during `ops/restore.sh` could leave new panel settings with the old Headscale database, or hang the restore. It now works apart from the terminal, as the update does.
   - On a server with another address the nodes lost the relay (DERP), and nothing said so. The script prints the command that fixes the address and the name.
+- A role given to a server within a minute after it reconnected turned the server into a device: access rules to it stopped working, and an exit gateway stopped being one. Its type, rules and routes are now moved before the edit.
 - "Reconnect" stopped the node's own agent if the control server had been renamed (a regression of 0.40.0).
 - Agent, release 22:
   - A node whose internet access goes through a gateway could not become a gateway itself: the task failed every minute.
@@ -36,15 +37,17 @@ project follows [semantic versioning](https://semver.org/).
 - Backups work when `data/backups` is a separate disk, and killed backups leave no copies of the database in the container.
 - `ops/update.sh`: if the disk filled up while the code was being updated, the next run refused because of changes nobody made. The directory is now returned to the previous version.
 - `ops/install.sh`: Ctrl+C stops it, and an installation interrupted while fetching the code can be repeated.
+- "Check access" said "outside the mesh" about a public network that a node serves when the source had the "internet" rule, and named the wrong node if two nodes serve the same network.
 - Interface:
   - A server card shows access from shared rules ("all devices", roles, "any"), not only personal ones.
   - An error of reissuing the agent token was not shown.
-  - Leaving a page with unsaved DNS or access changes asks first.
-  - Unsaved DNS changes are not lost after a conflict with another window.
+  - Leaving the DNS page with unsaved names asks first, and an answer of the server that comes late does not replace names being edited.
+  - The node card shows by itself that the ordered agent update is installed.
+  - If the list of trusted devices could not be loaded, the 2FA window says so instead of "none yet".
 
 ### Changed
 
-- "Test" in the alert settings saves them first: it used to test the previous ones.
+- "Test" in the alert settings is now called "Save and test": it has always saved them.
 - FastAPI 0.168.5.
 
 ### Upgrade notes

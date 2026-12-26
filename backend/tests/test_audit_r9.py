@@ -545,3 +545,69 @@ def test_restore_on_another_server_tells_the_command(tmp_path, conf, domain, ip,
         "NODEROOST_ALLOW_IPS=198.51.100.0/24\n", encoding="utf-8")
     done = subprocess.run([SH, "-euc", f'APP="{tmp_path}"\n{block}'], capture_output=True, text=True, check=True)
     assert all(w in done.stdout for w in words) and bool(done.stdout.strip()) == bool(words)
+
+
+# --- правка ноды сразу после переподключения, до цикла коллектора ---
+
+@pytest.mark.parametrize("extra", [{}, {"exit_gateway": True}])
+async def test_a_role_right_after_a_reconnect_keeps_the_server(session, monkeypatch, extra):
+    from app import settings_store
+    from app.api import nodes as api_nodes
+    from app.schemas import AgentIn, NodeTagsIn
+    from tests.test_access_terms import _rule
+    from tests.test_r4_fin import USER, _Control, _patch, _servers
+
+    hs = _Control([*_servers("3"), {"id": "9", "givenName": "db", "ipAddresses": ["100.64.0.9"],
+                                    "tags": [], "preAuthKey": {"id": "100"}}])
+    _patch(monkeypatch, api_nodes, hs)
+    old = {"kind": "server", "description": "база", **extra}
+    await settings_store.set_node_meta(session, "1", **old)
+    await settings_store.set_acl_rules(session, [_rule(src="3", dst="1")])
+    await settings_store.set_agent_all(session, {"1": {"token": "old", "routes": ["10.1.0.0/24"]}})
+    await settings_store.stash_node_meta(session, "db", old, old_id="1", key_id="100")
+
+    await api_nodes._set_tags("9", NodeTagsIn(tags=["web"]), USER, session, True)
+    meta = await settings_store.get_node_meta(session)
+    assert meta["9"]["kind"] == "server" and "1" not in meta
+    assert (await settings_store.get_acl_rules(session))[0]["dst"]["value"] == "9"
+    assert "tag:web" in hs.nodes["9"]["tags"]
+
+    from app.api import agent as api_agent
+    _patch(monkeypatch, api_agent, hs)
+    await settings_store.stash_node_meta(session, "db", old, old_id="9", key_id="101")
+    hs.nodes["11"] = {**hs.nodes["9"], "id": "11", "ipAddresses": ["100.64.0.11"], "preAuthKey": {"id": "101"}}
+    await api_agent._put_agent(
+        "11", AgentIn(routes=["10.2.0.0/24"], exit_node=bool(extra), base=[], exit_base=False), USER, session, True)
+    assert set((await settings_store.get_agent_all(session))["11"]["routes"]) == {"10.1.0.0/24", "10.2.0.0/24"}
+
+
+# --- «Проверить доступ» ---
+
+def _router(nid, net, **extra):
+    return {"id": nid, "givenName": f"n{nid}", "ipAddresses": [f"100.64.0.{nid}"], "tags": ["tag:lan"],
+            "online": True, "availableRoutes": [net], "approvedRoutes": [net], **extra}
+
+
+@pytest.mark.parametrize("target, dst, port, serving, verdict, via", [
+    ("8.8.4.0/24", {"kind": "internet", "value": ""}, 443, "", "ok", "n4"),
+    ("8.8.4.0/24", {"kind": "internet", "value": ""}, 80, "", "blocked", "n4"),
+    ("10.1.0.0/24", {"kind": "cidr", "value": "10.1.0.0/24"}, 443, "5", "ok", "n5"),
+])
+async def test_access_check_names_the_node_headscale_uses(session, monkeypatch, target, dst, port, serving, verdict, via):
+    from app import accesscheck, policy_apply, settings_store
+    from app.config import Settings
+    from tests.test_access_terms import _HS
+
+    nodes = [{"id": "3", "givenName": "n3", "ipAddresses": ["100.64.0.3"], "tags": [], "online": True},
+             _router("4", target)]
+    if serving:
+        nodes.append(_router("5", target, subnetRoutes=[target]))
+
+    hs = _HS()
+    hs.nodes = nodes
+    await settings_store.set_acl_rules(session, [
+        {"src": {"kind": "node", "value": "3"}, "dst": dst, "ports": "443"}])
+    hs.policy = await policy_apply.build_policy(session, hs, Settings())
+    got = await accesscheck.check(session, hs, Settings(), "3", "",
+                                  target.replace("0/24", "4"), port)
+    assert (got["verdict"], got["via"]) == (verdict, via), got

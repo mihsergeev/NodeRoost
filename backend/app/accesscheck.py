@@ -143,7 +143,7 @@ async def check(
         )
 
     matched: list[dict] = []
-    reach: list[str] = []  # все назначения правил источника, кроме «интернет»
+    reach: list[str] = []  # все назначения правил источника
     for origin, rules in (
         ("rule", inp.rules), ("admin", inp.admin_rules), ("direction", inp.route_rules),
     ):
@@ -153,7 +153,11 @@ async def check(
                 continue
             if not hits(resolved[0], sources, source_tags):
                 continue
-            reach += [s for s in resolved[1] if s != "autogroup:internet"]
+            # «Интернет» задевает и сеть с публичным адресом, которую раздает нода
+            reach += [
+                net for s in resolved[1]
+                for net in (("0.0.0.0/0", "::/0") if s == "autogroup:internet" else (s,))
+            ]
             if not hits(resolved[1], targets, target_tags):
                 continue
             ports = str(r.get("ports") or "*").strip() or "*"
@@ -184,6 +188,8 @@ async def check(
             # обычный: он ходит туда мимо сети, и «не дойдет» было бы неправдой.
             active = [n for n in active if is_online(n) and _given(n, addr, reach)]
             pending = []
+        # Одну сеть раздают несколько нод: headscale ведет через одну из них
+        active.sort(key=lambda n: not any(addr in net for net in _networks(n, "subnetRoutes") if net.prefixlen))
         if active:
             via = _name(active[0])
             if not is_online(active[0]):

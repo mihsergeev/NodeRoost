@@ -182,7 +182,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def _require_node(node_id: str) -> None:
+async def _require_node(node_id: str) -> dict:
     """Токен выдаём только существующей ноде.
 
     Раньше запрос на любую строку в пути заводил запись с новым токеном, и
@@ -199,6 +199,7 @@ async def _require_node(node_id: str) -> None:
         node = None
     if not node:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Нода не найдена")
+    return node
 
 
 @asynccontextmanager
@@ -222,7 +223,10 @@ async def _agent_entry_lock(session, node_id: str, *, check: bool = False):
                 return
     async with policy_apply.write_lock():
         if check or node_id not in await settings_store.get_agent_all(session):
-            await _require_node(node_id)
+            node = await _require_node(node_id)
+            # Маршруты, заданные сразу после переподключения, перенос прежних
+            # настроек заменил бы старыми: переносим их до правки.
+            await settings_store.claim_pending_meta(session, [node])
         async with settings_store.write_lock():
             yield
 
