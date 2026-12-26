@@ -70,6 +70,7 @@ STATE_URL = "https://panel.example.test/agent/fake-token"
 FAKES = {
     "systemctl": "exit 0",
     # timeout из busybox живет до секунды после команды и держит замок прогона
+    "sysctl": "exit 0",
     "sleep": "exec /bin/sleep 0.1",
     "tailscale": 'echo "$*" >> "$BOX/tailscale"',
     "getent": 'echo "203.0.113.10 STREAM panel"',
@@ -113,9 +114,12 @@ def node(tmp_path):
     build = (f'DIR="{home}"\nSTATE_URL="{STATE_URL}"\nAPI_URL="https://panel.example.test/agent/-"\n'
              f'AGENT_TOKEN=fake-token\ncat > "$DIR/apply.sh" <<EOF\n' + body.split("\nEOF\n", 1)[0] + "\nEOF\n")
     subprocess.run([SH], input=build.encode(), check=True)
+    # закрепление форвардинга - тоже в свой каталог, а не в систему
+    script = home / "apply.sh"
+    script.write_text(script.read_text(encoding="utf-8").replace("/etc/sysctl.d/", f"{tmp_path}/"), encoding="utf-8")
 
-    def run(use_exit="100.64.0.9", extra="", **env):
-        (tmp_path / "answer").write_text(agent.state_body([], False, use_exit) + extra, encoding="utf-8")
+    def run(use_exit="100.64.0.9", extra="", want_exit=False, **env):
+        (tmp_path / "answer").write_text(agent.state_body([], want_exit, use_exit) + extra, encoding="utf-8")
         for name in ("tailscale", "reports", "ip"):
             (tmp_path / name).unlink(missing_ok=True)
         done = subprocess.run(
@@ -154,10 +158,10 @@ def test_exit_is_not_enabled_when_the_server_would_stop_answering(node):
 def test_reboot_while_panel_is_down_keeps_the_server_reachable(node):
     first = node()
     assert first.rc == 0 and any("--exit-node=100.64.0.9" in c for c in first.tailscale), first.err
-    assert len(first.rules) == 2
+    assert len(first.rules) == 3
     for http in ("502", "404"):
         (node.box / "rules").unlink()  # перезагрузка: правил ядра больше нет
-        assert len(node(HTTP=http).rules) == 2
+        assert len(node(HTTP=http).rules) == 3
 
 
 @needs_sh

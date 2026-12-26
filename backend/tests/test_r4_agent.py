@@ -86,6 +86,11 @@ OUT = ("-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK "
        "--restore-mark --nfmask 0x1 --ctmask 0x1")
 
 
+def _rules(wan):
+    """Вход, ответы самой машины и ответы контейнеров - с одного интерфейса."""
+    return [OUT, PRE.format(wan), OUT.replace("OUTPUT", f"PREROUTING ! -i {wan}")]
+
+
 @pytest.fixture
 def box(tmp_path):
     """Блок разметки из apply.sh и такой же из скрипта удаления, с подменами.
@@ -123,22 +128,22 @@ def box(tmp_path):
 def test_ipv6_inbound_replies_bypass_exit_and_repeat_adds_nothing(box):
     for _ in range(3):
         s = box()
-    assert s["v6"] == [OUT, PRE.format("eth0")]
-    assert s["v4"] == [OUT, PRE.format("eth0")]
+    assert s["v6"] == _rules("eth0")
+    assert s["v4"] == _rules("eth0")
     assert sorted(s["rules"]) == [RULE4, RULE6]
 
 
 @needs_sh
 def test_ipv6_wan_is_its_own_interface(box):
     s = box(wan="eth0", wan6="he-ipv6")
-    assert s["v6"] == [OUT, PRE.format("he-ipv6")]
-    assert s["v4"] == [OUT, PRE.format("eth0")]
+    assert s["v6"] == _rules("he-ipv6")
+    assert s["v4"] == _rules("eth0")
 
 
 @needs_sh
 def test_ipv6_only_node_is_covered(box):
     s = box(wan="", wan6="eth0")
-    assert s["v4"] == [] and s["v6"] == [OUT, PRE.format("eth0")]
+    assert s["v4"] == [] and s["v6"] == _rules("eth0")
     assert s["rules"] == [RULE6]
 
 
@@ -147,7 +152,7 @@ def test_lost_ipv6_default_route_clears_ipv6_marking(box):
     box()
     s = box(wan6="")
     assert s["v6"] == [] and s["rules"] == [RULE4]
-    assert s["v4"] == [OUT, PRE.format("eth0")]
+    assert s["v4"] == _rules("eth0")
 
 
 @needs_sh
@@ -161,8 +166,8 @@ def test_without_ip6tables_no_ipv6_rule_and_ipv4_works(box):
 def test_changed_wan_drops_rule_of_old_interface(box):
     box(wan="eth0", wan6="eth0")
     s = box(wan="ens3", wan6="ens4")
-    assert s["v4"] == [OUT, PRE.format("ens3")]
-    assert s["v6"] == [OUT, PRE.format("ens4")]
+    assert s["v4"] == _rules("ens3")
+    assert s["v6"] == _rules("ens4")
 
 
 @needs_sh

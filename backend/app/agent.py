@@ -227,10 +227,16 @@ connmark_clear() {
     [ "\$IF" = "\$2" ] && continue
     while "\$1" -t mangle -D PREROUTING -i "\$IF" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; do :; done
   done
+  for IF in \$("\$1" -t mangle -S PREROUTING 2>/dev/null | awk '/--restore-mark/ && /! -i / {for(i=1;i<NF;i++)if(\$i=="-i")print \$(i+1)}' | sort -u); do
+    [ "\$IF" = "\$2" ] && continue
+    while "\$1" -t mangle -D PREROUTING ! -i "\$IF" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
+  done
   [ -z "\$2" ] || return 0
   while "\$1" -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; do :; done
 }
-# Поставить оба правила разметки: \$1 - iptables или ip6tables, \$2 - WAN.
+# Поставить правила разметки: \$1 - iptables или ip6tables, \$2 - WAN. OUTPUT - ответы
+# самой машины, третье правило - ответы контейнеров и проброшенных портов: они
+# идут транзитом, мимо OUTPUT, и без метки уходили в шлюз.
 connmark_set() {
   # OUTPUT первым: без iptables Tailscale создает эту таблицу сам, и цепочку OUTPUT
   # поставленный позже iptables в ней не понимает. PREROUTING при этом добавлялось,
@@ -238,7 +244,28 @@ connmark_set() {
   { "\$1" -t mangle -C OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
     || "\$1" -t mangle -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; } \
   && { "\$1" -t mangle -C PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null \
-    || "\$1" -t mangle -A PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; }
+    || "\$1" -t mangle -A PREROUTING -i "\$2" -m conntrack --ctstate NEW -j CONNMARK --set-mark \$MARK/\$MARK 2>/dev/null; } \
+  && { "\$1" -t mangle -C PREROUTING ! -i "\$2" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null \
+    || "\$1" -t mangle -A PREROUTING ! -i "\$2" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask \$MARK --ctmask \$MARK 2>/dev/null; }
+}
+# Строгая проверка обратного пути (rp_filter=1, так настроен RHEL и его клоны): с
+# выходом через шлюз маршрут к клиенту ведет в туннель, и ядро выбрасывает входящий
+# пакет раньше наших правил. Действует большее из значений all и интерфейса,
+# поэтому ослабляем только WAN, а прежнее запоминаем. \$1 - WAN.
+rp_loose() {
+  RPF=/proc/sys/net/ipv4/conf/\$1/rp_filter
+  RP=\$(cat "\$RPF" 2>/dev/null) || return 0
+  RPALL=\$(cat /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null)
+  case "\$RP\$RPALL" in *2*) return 0;; *1*) ;; *) return 0;; esac
+  grep -qs "^\$1 " "$DIR/rp-filter" || echo "\$1 \$RP" >> "$DIR/rp-filter"
+  { echo 2 > "\$RPF"; } 2>/dev/null
+}
+rp_restore() {
+  [ -f "$DIR/rp-filter" ] || return 0
+  while read -r IF RP; do
+    case "\$RP" in 0|1) { echo "\$RP" > "/proc/sys/net/ipv4/conf/\$IF/rp_filter"; } 2>/dev/null || true;; esac
+  done < "$DIR/rp-filter"
+  rm -f "$DIR/rp-filter"
 }
 # \$1 - пусто: выхода нет, правила снять. INBOUND_BAD=1 - правила не встали, и с
 # включенным выходом сервер перестал бы отвечать по внешнему адресу.
@@ -250,9 +277,11 @@ inbound_rules() {
   if [ -n "\$1" ] && [ -n "\$WAN" ]; then
     ip rule add fwmark \$MARK/\$MARK table main priority 5200 || INBOUND_BAD=1
     if connmark_set iptables "\$WAN"; then connmark_clear iptables "\$WAN"; else INBOUND_BAD=1; fi
+    rp_loose "\$WAN" || INBOUND_BAD=rp
   else
     connmark_clear iptables ""
   fi
+  [ -n "\$1" ] || rp_restore
   # То же для IPv6: выход Tailscale уводит в туннель и ::/0, и ответы на входящие
   # по IPv6 иначе тоже уходили бы в шлюз. Свой WAN (IPv6 может идти через другой
   # интерфейс), свое правило ip -6 rule. Нет IPv6-маршрута по умолчанию или
@@ -547,14 +576,27 @@ elif [ -d /etc/pki/trust/anchors ]; then  # openSUSE
 elif [ -d /etc/ca-certificates/trust-source/anchors ]; then  # Arch
   CA_DST=/etc/ca-certificates/trust-source/anchors/noderoost-ca.crt; CA_UPD="update-ca-trust extract"
 fi
+# Отметка «хранилище не обновлено» ставится до правки файла и снимается после
+# успеха. Без нее сорвавшееся обновление (кончилось место, прогон убит) не
+# повторялось: файл уже такой, как надо, а корень так и оставался в доверенных.
+CA_WAIT="$DIR/ca-pending"
+ca_store() {
+  if \$CA_UPD >/dev/null 2>&1; then rm -f "\$CA_WAIT"; echo "NodeRoost: \$1" >&2
+  else echo "NodeRoost: не удалось обновить хранилище корней (\$CA_UPD), повторю" >&2; fi
+}
 if [ -n "\$CA_DST" ] && command -v openssl >/dev/null 2>&1; then
   set +e
   HAVE=""
   [ -f "\$CA_DST" ] && HAVE=\$(openssl x509 -in "\$CA_DST" -noout -fingerprint -sha256 2>/dev/null \\
     | tr -d ':' | cut -d= -f2 | tr 'A-Z' 'a-z')
   if [ -z "\$WANT_CA" ]; then
-    [ -f "\$CA_DST" ] && { rm -f "\$CA_DST"; \$CA_UPD >/dev/null 2>&1; \\
-      echo "NodeRoost: сертификат CA панели убран из доверенных" >&2; }
+    if [ -f "\$CA_DST" ] || [ -f "\$CA_WAIT" ]; then
+      touch "\$CA_WAIT" 2>/dev/null
+      rm -f "\$CA_DST"
+      ca_store "сертификат CA панели убран из доверенных"
+    fi
+  elif [ "\$WANT_CA" = "\$HAVE" ] && [ -f "\$CA_WAIT" ]; then
+    ca_store "сертификат CA панели добавлен в доверенные (\$CA_DST)"
   elif [ "\$WANT_CA" != "\$HAVE" ]; then
     if agent_curl -fsS --max-time 30 --max-filesize 1048576 -o "\$TMPD/ca" "\$API/ca" 2>/dev/null; then
       GOT=\$(openssl x509 -in "\$TMPD/ca" -noout -fingerprint -sha256 2>/dev/null \\
@@ -662,10 +704,12 @@ if [ -n "\$CA_DST" ] && command -v openssl >/dev/null 2>&1; then
       elif [ -n "\$GOT" ] && [ "\$GOT" = "\$WANT_CA" ]; then
         # Устанавливаем только проверенный сертификат, в каноническом PEM.
         openssl x509 -in "\$TMPD/ca" -out "\$TMPD/verified-ca"
-        install -m 644 "\$TMPD/verified-ca" "\$CA_DST"
-        \$CA_UPD >/dev/null 2>&1 \\
-          && echo "NodeRoost: сертификат CA панели добавлен в доверенные (\$CA_DST)" >&2 \\
-          || echo "NodeRoost: не удалось обновить хранилище корней (\$CA_UPD)" >&2
+        # Не записалась отметка - нет места: файл тоже не трогаем, повторим позже.
+        if touch "\$CA_WAIT" 2>/dev/null && install -m 644 "\$TMPD/verified-ca" "\$CA_DST"; then
+          ca_store "сертификат CA панели добавлен в доверенные (\$CA_DST)"
+        else
+          echo "NodeRoost: сертификат CA не записан - проверьте место на диске" >&2
+        fi
       else
         echo "NodeRoost: сертификат CA не поставлен — отпечаток скачанного не совпал" >&2
       fi
@@ -830,8 +874,19 @@ if [ "\$WANT_EXIT" = "true" ] || [ -n "\$ROUTES" ]; then
     printf '%s %s\n' "\$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" \
       "\$(sysctl -n net.ipv6.conf.all.forwarding 2>/dev/null)" > "$DIR/forward.prev"
   fi
-  printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n' \
-    > /etc/sysctl.d/99-noderoost-exit.conf
+  # С включенным форвардингом ядро само забывает маршрут IPv6 по умолчанию,
+  # полученный от роутера (RA), если не сказать accept_ra=2. Где RA разбирает
+  # networkd или NetworkManager, стоит 0, и там не трогаем ничего. Прежние строки
+  # файла сохраняем: в этот момент маршрута может и не быть.
+  FWD=/etc/sysctl.d/99-noderoost-exit.conf
+  for IF in \$(ip -6 route show table main default 2>/dev/null | awk '/proto ra/ {for(i=1;i<NF;i++)if(\$i=="dev")print \$(i+1)}' | sort -u); do
+    [ "\$(cat "/proc/sys/net/ipv6/conf/\$IF/accept_ra" 2>/dev/null)" = 1 ] || continue
+    { echo 2 > "/proc/sys/net/ipv6/conf/\$IF/accept_ra"; } 2>/dev/null || true
+    echo "net/ipv6/conf/\$IF/accept_ra = 2"
+  done > "\$TMPD/ra"
+  grep -s '/accept_ra = 2\$' "\$FWD" >> "\$TMPD/ra" || true
+  { printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n'; sort -u "\$TMPD/ra"; } > "\$TMPD/fwd"
+  cat "\$TMPD/fwd" > "\$FWD"
   sysctl -p /etc/sysctl.d/99-noderoost-exit.conf >/dev/null 2>&1 || true
 elif [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
   # Маршрутов и выхода больше нет - снимаем закрепление. Раньше файл оставался
@@ -841,15 +896,32 @@ elif [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
   rm -f /etc/sysctl.d/99-noderoost-exit.conf
   restore_forwarding
 fi
+# Снимаем выход до роли шлюза: обе сразу Tailscale не держит и отказывал бы, а до
+# снятия дело не дошло бы никогда.
+if [ -z "\$USE_EXIT" ]; then
+  \$TS_LIMIT tailscale set --exit-node=
+  # Выход снят - правила для входящих и маршрут к панели больше не нужны.
+  inbound_rules ""
+  panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"
+fi
 if [ "\$WANT_EXIT" = "true" ]; then
   \$TS_LIMIT tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node
 else
   \$TS_LIMIT tailscale set --advertise-routes="\$ROUTES" --advertise-exit-node=false
 fi
 if [ -n "\$USE_EXIT" ]; then
+  # firewalld проверяет обратный путь для IPv6 сам, и строго: входящие он выбросит.
+  if [ -n "\$WAN6" ] && systemctl is-active --quiet firewalld 2>/dev/null \
+    && grep -qsE '^IPv6_rpfilter=(yes|true|strict)' /etc/firewalld/firewalld.conf; then
+    echo "NodeRoost: firewalld не пустит входящие по IPv6, пока весь трафик идет через шлюз. Поставьте IPv6_rpfilter=loose в /etc/firewalld/firewalld.conf и перезапустите firewalld." >&2
+    [ -n "\$WAN" ] || INBOUND_BAD=fw
+  fi
   if [ -n "\$INBOUND_BAD" ]; then
     echo "NodeRoost: не встали правила для входящих соединений, с выходом через шлюз сервер не отвечает по внешнему адресу. Не включаю его; если он уже был включен, он остался." >&2
-    if command -v iptables >/dev/null 2>&1; then
+    if [ "\$INBOUND_BAD" = rp ]; then
+      echo "NodeRoost: не удалось ослабить rp_filter на \$WAN: sysctl -w net.ipv4.conf.\$WAN.rp_filter=2" >&2
+    elif [ "\$INBOUND_BAD" = fw ]; then :
+    elif command -v iptables >/dev/null 2>&1; then
       echo "NodeRoost: если iptables поставлен позже Tailscale, перезагрузите сервер - агент повторит сам." >&2
     else
       echo "NodeRoost: на этой машине нет iptables - поставьте его и перезагрузите сервер, агент повторит сам." >&2
@@ -857,11 +929,6 @@ if [ -n "\$USE_EXIT" ]; then
     exit 1
   fi
   \$TS_LIMIT tailscale set --exit-node="\$USE_EXIT" --exit-node-allow-lan-access
-else
-  \$TS_LIMIT tailscale set --exit-node=
-  # Выход снят - правила для входящих и маршрут к панели больше не нужны.
-  inbound_rules ""
-  panel_route_clear; rm -f "$DIR/panel-route" "$DIR/panel-addrs"
 fi
 # DNS меша. Сервер со своим резолвером, забравший весь DNS в меш, перестаёт
 # видеть внутренние имена и делает это молча, поэтому настройку держит панель, а
@@ -875,6 +942,8 @@ rm -f "\$TMP"
 report
 EOF
 chmod 700 "$DIR/apply.sh.new"
+# На диск до подмены: на XFS обрыв питания в первые секунды оставлял файл пустым.
+sync "$DIR/apply.sh.new" 2>/dev/null || true
 mv -f "$DIR/apply.sh.new" "$DIR/apply.sh"
 
 cat > /etc/systemd/system/noderoost-agent.service <<EOF
@@ -956,6 +1025,60 @@ with open(os.path.join(os.path.dirname(__file__), "data", "agent_tlds.txt"),
     )
 
 
+# Следы агента на машине: правила для входящих, маршрут к панели, форвардинг и
+# (отдельно) корень CA. Общий текст для удаления агента и для переезда машины на другую
+# панель (enroll.py). Выполнять без set -e, выход через шлюз снять до этого.
+CLEANUP = r"""# снять connmark-правила сохранения inbound (иначе повиснут после удаления агента)
+MARK=0x1
+while ip rule del fwmark $MARK/$MARK table main priority 5200 2>/dev/null; do :; done
+while ip -6 rule del fwmark $MARK/$MARK table main priority 5200 2>/dev/null; do :; done
+# Интерфейсы берем из самих правил (см. connmark_clear в apply.sh).
+for T in iptables ip6tables; do
+  command -v $T >/dev/null 2>&1 || continue
+  for IF in $($T -t mangle -S PREROUTING 2>/dev/null | awk '/CONNMARK/ {for(i=1;i<NF;i++)if($i=="-i")print $(i+1)}' | sort -u); do
+    while $T -t mangle -D PREROUTING -i "$IF" -m conntrack --ctstate NEW -j CONNMARK --set-mark $MARK/$MARK 2>/dev/null; do :; done
+    while $T -t mangle -D PREROUTING ! -i "$IF" -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
+  done
+  while $T -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
+done
+if [ -f /lib65/noderoost-agent/rp-filter ]; then
+  while read -r IF V; do
+    case "$V" in 0|1) { echo "$V" > "/proc/sys/net/ipv4/conf/$IF/rp_filter"; } 2>/dev/null ;; esac
+  done < /lib65/noderoost-agent/rp-filter
+fi
+# и маршрут к панели мимо принудительного выхода (приоритет 5190, см. apply.sh)
+while ip -4 rule del priority 5190 2>/dev/null; do :; done
+while ip -6 rule del priority 5190 2>/dev/null; do :; done
+# Закрепленный панелью форвардинг тоже снимаем, возвращая значения, которые были
+# до нее (без записи о них текущие не трогаем - см. apply.sh).
+@@FORWARDING_IN_USE@@
+if [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
+  rm -f /etc/sysctl.d/99-noderoost-exit.conf
+  if read -r V4 V6 < /lib65/noderoost-agent/forward.prev; then
+    if forwarding_in_use; then V4=; V6=; fi
+    case "$V4" in 0|1) sysctl -w net.ipv4.ip_forward="$V4" >/dev/null 2>&1 ;; esac
+    case "$V6" in 0|1) sysctl -w net.ipv6.conf.all.forwarding="$V6" >/dev/null 2>&1 ;; esac
+  fi 2>/dev/null
+fi"""
+CLEANUP_CA = r"""# Корень панели из доверенных убираем: оставленный корень означал бы, что машина
+# по-прежнему доверяет всему, что эта панель подпишет.
+CA_WAS=""
+[ ! -f /lib65/noderoost-agent/ca-pending ] || CA_WAS=1
+for d in /usr/local/share/ca-certificates /etc/pki/ca-trust/source/anchors \
+  /etc/pki/trust/anchors /etc/ca-certificates/trust-source/anchors; do
+  [ -f "$d/noderoost-ca.crt" ] && rm -f "$d/noderoost-ca.crt" && CA_WAS=1
+done
+# update-ca-certificates оставляет ссылки на удаленный файл
+find /etc/ssl/certs -maxdepth 1 -type l -lname '*noderoost-ca.*' -exec rm -f {} + 2>/dev/null
+if [ -n "$CA_WAS" ]; then
+  if update-ca-certificates >/dev/null 2>&1 || update-ca-trust extract >/dev/null 2>&1; then
+    echo "NodeRoost: сертификат CA панели убран из доверенных."
+  else
+    echo "NodeRoost: сертификат CA панели остался в доверенных - проверьте место на диске и выполните update-ca-certificates (или update-ca-trust extract)." >&2
+  fi
+fi"""
+
+
 _REMOVE = r"""#!/bin/sh
 # NodeRoost — снять агента (нода перестанет получать маршруты из панели).
 set +e
@@ -976,48 +1099,9 @@ fi
 rm -f /etc/systemd/system/noderoost-agent.service /etc/systemd/system/noderoost-agent.timer
 systemctl daemon-reload 2>/dev/null
 systemctl reset-failed noderoost-agent.service 2>/dev/null
-# снять connmark-правила сохранения inbound (иначе повиснут после удаления агента)
-MARK=0x1
-while ip rule del fwmark $MARK/$MARK table main priority 5200 2>/dev/null; do :; done
-WAN=$(ip -4 route show table main default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if($i=="dev")print $(i+1)}' | head -1)
-while iptables -t mangle -D PREROUTING -i "$WAN" -m conntrack --ctstate NEW -j CONNMARK --set-mark $MARK/$MARK 2>/dev/null; do :; done
-while iptables -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
-# То же для IPv6 и для интерфейсов, которые уже не WAN: интерфейсы берем из
-# самих правил (см. connmark_clear в apply.sh).
-while ip -6 rule del fwmark $MARK/$MARK table main priority 5200 2>/dev/null; do :; done
-for T in iptables ip6tables; do
-  command -v $T >/dev/null 2>&1 || continue
-  for IF in $($T -t mangle -S PREROUTING 2>/dev/null | awk '/CONNMARK/ && /--ctstate NEW/ {for(i=1;i<NF;i++)if($i=="-i")print $(i+1)}' | sort -u); do
-    while $T -t mangle -D PREROUTING -i "$IF" -m conntrack --ctstate NEW -j CONNMARK --set-mark $MARK/$MARK 2>/dev/null; do :; done
-  done
-  while $T -t mangle -D OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j CONNMARK --restore-mark --nfmask $MARK --ctmask $MARK 2>/dev/null; do :; done
-done
-# и маршрут к панели мимо принудительного выхода (приоритет 5190, см. apply.sh)
-while ip -4 rule del priority 5190 2>/dev/null; do :; done
-while ip -6 rule del priority 5190 2>/dev/null; do :; done
-# Корень панели из доверенных убираем: агента снимают, чтобы машина перестала
-# подчиняться панели, — оставленный корень означал бы, что она по-прежнему
-# доверяет всему, что панель подпишет.
-for d in /usr/local/share/ca-certificates /etc/pki/ca-trust/source/anchors \
-  /etc/pki/trust/anchors /etc/ca-certificates/trust-source/anchors; do
-  [ -f "$d/noderoost-ca.crt" ] && rm -f "$d/noderoost-ca.crt"
-done
-# update-ca-certificates оставляет ссылки на удаленный файл
-find /etc/ssl/certs -maxdepth 1 -type l -lname '*noderoost-ca.*' -exec rm -f {} + 2>/dev/null
-# Закрепленный панелью форвардинг тоже снимаем, возвращая значения, которые были
-# до нее (без записи о них текущие не трогаем - см. apply.sh).
-@@FORWARDING_IN_USE@@
-if [ -f /etc/sysctl.d/99-noderoost-exit.conf ]; then
-  rm -f /etc/sysctl.d/99-noderoost-exit.conf
-  if read -r V4 V6 < /lib65/noderoost-agent/forward.prev; then
-    if forwarding_in_use; then V4=; V6=; fi
-    case "$V4" in 0|1) sysctl -w net.ipv4.ip_forward="$V4" >/dev/null 2>&1 ;; esac
-    case "$V6" in 0|1) sysctl -w net.ipv6.conf.all.forwarding="$V6" >/dev/null 2>&1 ;; esac
-  fi 2>/dev/null
-fi
-update-ca-certificates >/dev/null 2>&1 || update-ca-trust extract >/dev/null 2>&1
+@@CLEANUP@@
 rm -rf /lib65/noderoost-agent
-echo "NodeRoost: агент снят, сертификат CA панели убран из доверенных."
+echo "NodeRoost: агент снят."
 echo "Маршруты и роль шлюза нода объявляет прежние; убрать: tailscale set --advertise-routes= --advertise-exit-node=false"
 echo "Сертификаты сервисов в /etc/noderoost/certs оставлены — они ещё работают, пока не истекут."
 """
@@ -1034,7 +1118,8 @@ _FORWARDING_IN_USE = r"""forwarding_in_use() {
     /etc/sysctl.conf /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/local/lib/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf
 }"""
 TEMPLATE = TEMPLATE.replace("@@FORWARDING_IN_USE@@", _FORWARDING_IN_USE)
-_REMOVE = _REMOVE.replace("@@FORWARDING_IN_USE@@", _FORWARDING_IN_USE)
+CLEANUP = CLEANUP.replace("@@FORWARDING_IN_USE@@", _FORWARDING_IN_USE)
+_REMOVE = _REMOVE.replace("@@CLEANUP@@", CLEANUP + "\n" + CLEANUP_CA)
 
 # С какого релиза агент обрывает соединения, на которые больше нет правил.
 SESSIONS_RELEASE = 18

@@ -36,7 +36,7 @@ def test_apply_script_preserves_public_inbound_with_connmark():
     # снятие агента чистит эти правила
     remove = agent.build_remove()
     assert "ip rule del fwmark" in remove
-    assert "iptables -t mangle -D" in remove
+    assert "for T in iptables ip6tables" in remove and "$T -t mangle -D" in remove
 
 
 def test_apply_script_reports_applied_state_hash():

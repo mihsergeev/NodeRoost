@@ -276,27 +276,6 @@ async def test_one_node_cannot_fill_the_memory(session):
     sessions._asked.clear()
 
 
-@needs_sh
-@pytest.mark.parametrize("api, stopped", [
-    ("https://hs.example.test/agent/-", False), ("https://old.example.test/agent/-", True)])
-def test_agent_of_another_panel_is_stopped(tmp_path, api, stopped):
-    from types import SimpleNamespace
-
-    from app import enroll
-
-    text = enroll.build_script(
-        "linux", SimpleNamespace(headscale_server_url="https://hs.example.test/", tailscale_version="1.2.3"),
-        "k", "web-1")
-    part = text.split("AGENT_SH=/lib65", 1)[1].split("\nfi\n", 1)[0]
-    (tmp_path / "noderoost-agent").mkdir()
-    (tmp_path / "noderoost-agent" / "apply.sh").write_text(f'API="{api}"\n', encoding="utf-8")
-    done = subprocess.run(
-        [SH, "-c", f'systemctl() {{ echo "CALL $*" >&2; }}\nLOGIN=https://hs.example.test/\n'
-                   f'AGENT_SH={tmp_path}{part}\nfi\n'.replace(">/dev/null 2>&1", "")],
-        capture_output=True, text=True, check=True)
-    assert ("disable --now noderoost-agent.timer" in done.stderr) == stopped
-
-
 # --- код ---
 
 

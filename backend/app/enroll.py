@@ -14,6 +14,7 @@ HISTFILE НЕ трогаем — это ломало бы сохранение �
 конфликтовать с шелловскими ${...} и PowerShell-$.
 """
 
+from app.agent import CLEANUP, CLEANUP_CA
 from app.config import Settings
 
 # --- Linux (POSIX sh, статический тарбол нужной версии + systemd) ---
@@ -126,6 +127,20 @@ fi
 # только задание, а оно не изменилось. До - на случай обрыва, после - на случай
 # прогона агента, который шел в это же время.
 AGENT_STATE=/lib65/noderoost-agent/state
+AGENT_SH=/lib65/noderoost-agent/apply.sh
+# Агента на время подключения останавливаем: прогон, попавший на эти секунды,
+# объявил бы маршруты прежней панели уже в новой сети. Не вышло подключиться -
+# возвращаем как было.
+AGENT_ON=""
+if [ -f "$AGENT_SH" ] && systemctl is-active --quiet noderoost-agent.timer 2>/dev/null; then
+    AGENT_ON=1
+    trap 'rm -rf "$NRTMP"; [ -z "$AGENT_ON" ] || systemctl start noderoost-agent.timer' EXIT
+fi
+if [ -f "$AGENT_SH" ]; then
+    systemctl stop noderoost-agent.timer >/dev/null 2>&1 || true
+    systemctl kill -s KILL noderoost-agent.service >/dev/null 2>&1 || true
+    systemctl stop noderoost-agent.service >/dev/null 2>&1 || true
+fi
 rm -f "$AGENT_STATE"
 if ! tailscale up --reset --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
     if grep -q "force-reauth" "$NRTMP/nr-up.err"; then
@@ -138,12 +153,24 @@ if ! tailscale up --reset --login-server="$LOGIN" --authkey="file:$NRTMP/key" --
     fi
 fi
 rm -f "$NRTMP/nr-up.err" "$AGENT_STATE"
-# Агент прежней панели в новой сети не нужен: через минуту он вернул бы сюда
-# маршруты и выход, которые ему задает она.
-AGENT_SH=/lib65/noderoost-agent/apply.sh
-if [ -f "$AGENT_SH" ] && ! grep -qF "API=\"${LOGIN%/}/agent/" "$AGENT_SH"; then
+AGENT_ON=""
+if [ -f "$AGENT_SH" ] && grep -qF "API=\"${LOGIN%/}/agent/" "$AGENT_SH"; then
+    # Свой агент. Включаем, даже если таймер выключен: его гасил переезд на другую
+    # панель, и после возвращения нода молча оставалась без маршрутов.
+    systemctl enable --now noderoost-agent.timer >/dev/null 2>&1 \
+        || echo "NodeRoost: агент панели не запустился - поставьте его заново из карточки ноды." >&2
+elif [ -f "$AGENT_SH" ]; then
+    # Агент прежней панели в новой сети не нужен: он вернул бы сюда маршруты и
+    # выход, которые ему задает она. Убираем и то, что он настроил на машине.
     systemctl disable --now noderoost-agent.timer >/dev/null 2>&1 || true
-    systemctl stop noderoost-agent.service >/dev/null 2>&1 || true
+    (
+set +e
+@@AGENTCLEAN@@
+rm -f /lib65/noderoost-agent/panel-route /lib65/noderoost-agent/panel-addrs \
+  /lib65/noderoost-agent/forward.prev /lib65/noderoost-agent/rp-filter \
+  /lib65/noderoost-agent/ca-pending /lib65/noderoost-agent/reported \
+  /lib65/noderoost-agent/reported-release
+    )
     echo "NodeRoost: на машине был агент другой панели - остановлен. Нужны маршруты или сертификаты - поставьте агента из карточки ноды." >&2
 fi
 # Докладываем то, ЧТО ЕСТЬ, а не то, что просили. На машине, уже подключённой к
@@ -612,6 +639,8 @@ def _fill(
         .replace("@@NAME@@", hostname)
         .replace("@@CAROOT@@", caroot)
         .replace("@@EXTRA@@", extra)
+        # Корень новой панели к этому месту уже стоит в том же файле.
+        .replace("@@AGENTCLEAN@@", CLEANUP if caroot else f"{CLEANUP}\n{CLEANUP_CA}")
         .replace("@@PKGBASE@@", pkgbase)
     )
 
