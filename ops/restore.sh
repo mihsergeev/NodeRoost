@@ -82,7 +82,11 @@ if [ -z "${NODEROOST_RESTORE_WORKER:-}" ] && [ -f "$SELF" ] && command -v setsid
     }
     trap 'stop_worker INT' INT
     trap 'stop_worker TERM' TERM
-    tail -n +1 -f --pid="$WORKER" "$RUN_LOG" 8>&- &
+    # tail из busybox не знает --pid: там останавливаем его сами
+    TAIL_PID="--pid=$WORKER"
+    tail "--pid=$$" -n 0 /dev/null >/dev/null 2>&1 || TAIL_PID=""
+    # shellcheck disable=SC2086
+    tail -n +1 -f $TAIL_PID "$RUN_LOG" 8>&- &
     TAIL=$!
     while :; do
         GOT=""
@@ -91,7 +95,8 @@ if [ -z "${NODEROOST_RESTORE_WORKER:-}" ] && [ -f "$SELF" ] && command -v setsid
         [ -n "$GOT" ] || break
     done
     trap '' INT TERM
-    wait "$TAIL" || true
+    [ -n "$TAIL_PID" ] || { sleep 2; kill "$TAIL" 2>/dev/null || true; }
+    wait "$TAIL" 2>/dev/null || true
     [ "$RC$ASKED" != 143INT ] || RC=130
     [ "$RC" != 0 ] || [ -z "$ASKED" ] || echo ">> прервать было уже нельзя: восстановление доведено до конца"
     exit "$RC"

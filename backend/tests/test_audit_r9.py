@@ -9,6 +9,7 @@ import pytest
 
 from app import agent, enroll
 from tests.test_audit_r7 import SH, needs_sh, node  # noqa: F401 - node это фикстура
+from tests.test_audit_r8 import _gnu_tar
 from tests.test_dnsrecords import _login, api_settings, hs_env  # noqa: F401 - hs_env это фикстура
 
 
@@ -146,8 +147,12 @@ def test_agent_comes_back_after_the_ssh_session_is_gone(tmp_path, shell):
         headscale_server_aliases=""), "k", "web-1")
     traps = [x.strip() for x in text.splitlines() if x.strip().startswith("trap ")]
     assert len(traps) == 3
+    # под nohup сигнал пришел бы игнорируемым; env из busybox этого не умеет
+    env = ["env", "--default-signal=HUP"]
+    if subprocess.run([*env, "true"], capture_output=True).returncode:
+        env = []
     done = subprocess.run(
-        ["env", "--default-signal=HUP", shell, "-c",
+        [*env, shell, "-c",
          'systemctl() { echo "$*"; }\nNRTMP=/nonexistent\nAGENT_ON=1\n' + "\n".join(traps) + "\nkill -HUP $$\nsleep 1\necho late"],
         capture_output=True, text=True)
     assert done.returncode == 130 and done.stdout.split("\n")[0] == "start noderoost-agent.timer", done
@@ -387,7 +392,7 @@ async def test_collector_checks_the_ca_root_expiry(session_factory, monkeypatch)
 
 
 @needs_sh
-@pytest.mark.skipif(not shutil.which("tar"), reason="нужен tar")
+@pytest.mark.skipif(not _gnu_tar(), reason="requires GNU tar")
 def test_restore_does_not_unpack_what_hides_under_a_known_name(tmp_path):
     """tar по имени файла вытаскивает и все, что лежит «внутри» него."""
     from tests.test_audit_1221_r3 import OPS, _archive, _between
