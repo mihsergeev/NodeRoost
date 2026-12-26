@@ -368,11 +368,11 @@ async def _check_key_expiry(
                 [f"{name} (через {days} дн.)" for _, name, days in due]
             )
         cfg = await settings_store.get_alert_config(session, settings)
-        errors: list[str] = []
-        if alerts.alerts_enabled(cfg):
-            errors = await alerts.send_alert(cfg, text, settings.panel_url or None)
-        # Ни один канал не принял - повторим на следующем цикле
-        if not alerts.all_failed(cfg, errors):
+        # Нет каналов или ни один не принял - повторим на следующем цикле: каналы
+        # могут настроить позже, а ключ все так же истекает.
+        if alerts.alerts_enabled(cfg) and not alerts.all_failed(
+            cfg, await alerts.send_alert(cfg, text, settings.panel_url or None)
+        ):
             for st, _, _ in due:
                 st.key_alerted = True
             changed = True
@@ -421,4 +421,10 @@ async def collector_loop(
                 await alerts.reconcile_selfcheck(session, settings, hs_ok, empty=empty)
         except Exception:  # noqa: BLE001 — самоконтроль не должен ронять цикл
             log.exception("ошибка самоконтроля")
+        try:
+            async with session_factory() as session:
+                cfg = await settings_store.get_alert_config(session, settings)
+            await alerts.resend_unsure(cfg)
+        except Exception:  # noqa: BLE001 — повтор алертов не должен ронять цикл
+            log.exception("ошибка повтора алертов")
         await asyncio.sleep(interval)

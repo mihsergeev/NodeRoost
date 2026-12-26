@@ -57,6 +57,11 @@ if [ -z "${NODEROOST_UPDATE_LOCKED:-}" ] && command -v flock >/dev/null 2>&1 \
     export NODEROOST_UPDATE_LOCKED=1
 fi
 
+if [ "$(id -u)" != 0 ] && [ ! -w .env ]; then
+    echo "Нужны права root: sudo ops/update.sh" >&2
+    exit 1
+fi
+
 # Локальные правки в рабочем дереве молча затирать нельзя — они могут быть
 # осмысленными (свой Caddyfile, патч). Останавливаемся и говорим прямо.
 if [ -e .git ]; then
@@ -88,6 +93,28 @@ if [ -z "$PREV_REF" ] && [ -e .git ]; then
     fi
 fi
 [ -n "${NODEROOST_UPDATE_WORKER:-}" ] || echo ">> забираю свежий код…"
+# Перейти на $1. Сорвалось на полпути (кончилось место) - вернуть каталог как был:
+# иначе следующий запуск видел «незакоммиченные изменения», которых никто не делал.
+move_code() {
+    local file keep=()
+    while IFS= read -r -d '' file; do
+        # свой файл админа под именем нового: git откажется сам, его не трогаем
+        if [ -e "$file" ] || [ -L "$file" ]; then keep+=("$file"); fi
+    done < <(git diff -z --name-only --diff-filter=A HEAD "$1" 2>/dev/null)
+    git merge --ff-only "$1" && return 0
+    [ "$(git rev-parse HEAD)" = "$PREV_REF" ] || return 1
+    while IFS= read -r -d '' file; do
+        case " ${keep[*]-} " in *" $file "*) continue ;; esac
+        rm -f -- "$file"
+    done < <(git diff -z --name-only --diff-filter=A "$PREV_REF" "$1" 2>/dev/null)
+    if git diff --quiet HEAD || git reset -q --hard "$PREV_REF"; then
+        echo "Код не обновился, каталог возвращен как был. Панель работает на прежней версии." >&2
+    else
+        echo "Код обновился не до конца. Освободите место на диске и выполните в $APP:" >&2
+        echo "  git reset --hard $PREV_REF && sudo ops/update.sh" >&2
+    fi
+    return 1
+}
 if [ -e .git ] && [ -z "${NODEROOST_UPDATE_WORKER:-}" ]; then
     # Установщик до 0.39 клонировал с обрезанной историей: новый тег в ней не
     # связан со старым, и слияние отказывало.
@@ -95,13 +122,14 @@ if [ -e .git ] && [ -z "${NODEROOST_UPDATE_WORKER:-}" ]; then
         git fetch --unshallow --tags origin
     fi
     if git symbolic-ref -q HEAD >/dev/null; then
-        git pull --ff-only
+        git fetch --tags
+        move_code '@{upstream}'
     else
         # The installer checks out a release tag, leaving HEAD detached.
         git fetch --tags origin
         TAG="$(git tag --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')"
         [ -n "$TAG" ] || { echo "Не найден тег стабильного релиза."; exit 1; }
-        git merge --ff-only "refs/tags/$TAG"
+        move_code "refs/tags/$TAG"
     fi
 fi
 

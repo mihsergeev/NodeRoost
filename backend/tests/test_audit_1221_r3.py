@@ -275,18 +275,18 @@ class TestRestoreNewerArchive(unittest.TestCase):
 
     def test_newer_archive_needs_force(self):
         result = self.restore("0.30.1")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("более новой версией", result.stderr)
-        self.assertIn("--force", result.stderr)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("более новой версией", result.stdout + result.stderr)
+        self.assertIn("--force", result.stdout + result.stderr)
         self.assertFalse(self.log.exists())  # до docker не дошло
 
         result = self.restore("0.30.1", "--force")
-        self.assertNotIn("более новой версией", result.stderr)
+        self.assertNotIn("более новой версией", result.stdout + result.stderr)
         self.assertTrue(self.log.exists())  # дальше обычный путь (здесь docker - заглушка)
 
     def test_same_or_older_archive_passes_the_check(self):
         for version in ("0.29.0", "0.28.5", "0.9.0"):
             with self.subTest(version=version):
                 result = self.restore(version)
-                self.assertNotIn("более новой версией", result.stderr)
+                self.assertNotIn("более новой версией", result.stdout + result.stderr)
                 self.assertTrue(self.log.exists())

@@ -170,7 +170,7 @@ async def test_alerts(user: CurrentUser, session: SessionDep) -> AlertTestResult
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "Каналы алертов не настроены"
         )
-    errors = await alerts.send_alert(cfg, "🔔 Тестовый алерт NodeRoost")
+    errors = await alerts.send_alert(cfg, "🔔 Тестовый алерт NodeRoost", resend=False)
     await audit.record(
         session, user.username, "alerts_test", "",
         "; ".join(errors) if errors else "ok",

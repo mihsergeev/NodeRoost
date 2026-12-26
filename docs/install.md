@@ -334,7 +334,9 @@ sudo find /root/nr -name '*.tar.gz' | sort | tail -3
 cd /opt/noderoost && sudo ops/restore.sh /root/nr/PATH/TO/ARCHIVE.tar.gz
 ```
 
-Sign in afterwards with the password and 2FA of the old panel.
+Sign in afterwards with the password and 2FA of the old panel. If the new server has another
+address or other names, the script prints a ready `ops/install.sh` command at the end: run it,
+otherwise nodes that cannot connect directly lose each other.
 
 Prefer an append-only repository (rest-server): then taking over the panel's server
 does not let anyone erase the older copies. Retention in that mode is configured on

@@ -35,6 +35,9 @@ if [ ! -f "$APP_ROOT/compose.yml" ]; then
 fi
 HB="${NODEROOST_HEARTBEAT:-$APP_ROOT/data/heartbeat}"
 STATE=/lib65/noderoost/watchdog.state
+# Запасное место для состояния (tmpfs): на полном диске основное не записать, счетчик
+# проверок не рос, и сторож молчал как раз тогда, когда база умирала без места.
+SPARE=/run/noderoost-watchdog.state
 MAX_AGE="${NODEROOST_HB_MAX_AGE:-600}"
 STRIKES="${NODEROOST_WD_STRIKES:-2}"          # проверок ПОДРЯД с проблемой до тревоги
 
@@ -90,21 +93,26 @@ tag="🚑 NodeRoost watchdog [$panel]"
 # Состояние хранит открытую тревогу, число последовательных проблем и время
 # первой из них (для задержки). Состояние прежних версий из двух строк читается
 # как раньше, а время начала тогда отсчитывается от текущего запуска.
-alerted=$(sed -n 1p "$STATE" 2>/dev/null)
+READ=$STATE
+[ ! -f "$SPARE" ] || [ -L "$SPARE" ] || READ=$SPARE
+alerted=$(sed -n 1p "$READ" 2>/dev/null)
 case "$alerted" in problem|channel) ;; *) alerted=ok;; esac
-strikes=$(sed -n 2p "$STATE" 2>/dev/null)
+strikes=$(sed -n 2p "$READ" 2>/dev/null)
 case "$strikes" in ''|*[!0-9]*) strikes=0;; esac
-since=$(sed -n 3p "$STATE" 2>/dev/null)
+since=$(sed -n 3p "$READ" 2>/dev/null)
 case "$since" in ''|*[!0-9]*) since=0;; esac
 [ "${#since}" -le 12 ] || since=0
 
-save_state(){
+save_to(){
   local pending
-  pending=$(mktemp "$STATE.XXXXXX") || return 1
-  if ! printf '%s\n%s\n%s\n' "$alerted" "$strikes" "$since" > "$pending" || ! mv -fT -- "$pending" "$STATE"; then
+  pending=$(mktemp "$1.XXXXXX") || return 1
+  if ! printf '%s\n%s\n%s\n' "$alerted" "$strikes" "$since" > "$pending" || ! mv -fT -- "$pending" "$1"; then
     rm -f -- "$pending"
     return 1
   fi
+}
+save_state(){
+  if save_to "$STATE" 2>/dev/null; then rm -f -- "$SPARE"; else save_to "$SPARE"; fi
 }
 
 if [ -n "$problem" ]; then

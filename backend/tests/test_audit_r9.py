@@ -1,6 +1,8 @@
 """Регрессии девятого аудита."""
 
+import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -163,13 +165,16 @@ def test_strict_reverse_path_check_is_loosened_and_restored(tmp_path, wan, all_,
 
 @needs_sh
 @pytest.mark.parametrize("api, own", [("https://hs.example.test/agent/-", True),
+                                      ("https://was.example.test/agent/-", True),
                                       ("https://old.example.test/agent/-", False)])
 @pytest.mark.parametrize("up", [0, 1])
 def test_agent_is_quiet_while_the_machine_changes_network(tmp_path, api, own, up):
     """Прогон во время переезда объявлял маршруты старой панели в новой сети, а
     после возвращения на свою панель таймер так и оставался выключен."""
     text = enroll.build_script("linux", SimpleNamespace(
-        headscale_server_url="https://hs.example.test/", tailscale_version="1.2.3"), "k", "web-1")
+        headscale_server_url="https://hs.example.test/", tailscale_version="1.2.3",
+        headscale_server_aliases="was.example.test, $(id)"), "k", "web-1")
+    assert "$(id)" not in text
     part = "AGENT_STATE=/lib65" + text.split("AGENT_STATE=/lib65", 1)[1].split("# Докладываем то, ЧТО ЕСТЬ", 1)[0]
     home = tmp_path / "noderoost-agent"
     home.mkdir()
@@ -207,3 +212,336 @@ def test_cleanup_of_the_old_panel_keeps_the_new_root():
     filled = enroll._fill(enroll._LINUX_TEMPLATE, version="1.2.3", server_url="https://hs.example.test/",
                           key="k", hostname="web-1", caroot="# корень новой панели")
     assert CLEANUP_CA not in filled and "@@AGENTCLEAN@@" not in filled
+
+
+@needs_sh
+def test_reinstalled_agent_reports_its_release_again(node):
+    """Токен сменили, агента поставили заново, а задание не встает: панель так и
+    не знала, что на ноде стоит."""
+    (node.bin / "iptables").write_text("#!/bin/sh\nexit 4\n", encoding="utf-8")
+    assert len(node().releases) == 1 and not node().releases
+    assert len(node(args=["force"]).releases) == 1
+
+
+async def test_agent_routes_from_an_older_window_do_not_come_back(session, monkeypatch):
+    from app import settings_store
+    from app.api import agent as api_agent
+    from app.schemas import AgentIn
+    from tests.test_r4_fin import USER, _Control, _servers
+
+    hs = _Control(_servers("5"))
+    monkeypatch.setattr(api_agent, "get_client", lambda _s: hs)
+    monkeypatch.setattr(api_agent, "require_hs", lambda _s: None)
+
+    async def put(routes, exit_node=False, **seen):
+        await api_agent._put_agent("5", AgentIn(routes=routes, exit_node=exit_node, **seen), USER, session, True)
+        cfg = (await settings_store.get_agent_all(session))["5"]
+        return cfg["routes"], cfg["exit"]
+
+    a, b, c = "10.1.0.0/24", "10.2.0.0/24", "10.3.0.0/24"
+    await put([a, b], True)
+    await put([a], False, base=[a, b], exit_base=True)
+    # окно открыли раньше: оно видело b и выход, а добавляют в нем только c
+    assert await put([a, b, c], True, base=[a, b], exit_base=True) == ([a, c], False)
+    # прежний API без base ставит список целиком
+    assert await put([b], True) == ([b], True)
+
+
+# --- алерты ---
+
+@pytest.fixture
+def hook(monkeypatch):
+    """Вебхук с подменой ответа и свои часы."""
+    import httpx
+
+    from app import alerts
+
+    state = SimpleNamespace(now=1000.0, error=None, got=[], cfg={"webhook": "https://hook.example.test/x"})
+    monkeypatch.setattr(alerts, "_silent", {})
+    monkeypatch.setattr(alerts, "_unsure", [])
+    monkeypatch.setattr(alerts.time, "monotonic", lambda: state.now)
+
+    async def request(method, url, json=None, **k):
+        state.got.append(json["text"])
+        if state.error:
+            raise state.error
+        return httpx.Response(200, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(alerts, "alert_request", request)
+    state.slow, state.refused = httpx.ReadTimeout("slow"), httpx.ConnectError("refused")
+
+    async def send(text):
+        errors = await alerts.send_alert(state.cfg, text)
+        return alerts.all_failed(state.cfg, errors)
+
+    async def resend(after=0):
+        state.now += after
+        state.got.clear()
+        await alerts.resend_unsure(state.cfg)
+        return list(state.got)
+
+    state.send, state.resend = send, resend
+    return state
+
+
+async def test_message_without_an_answer_is_repeated_rarely_until_confirmed(hook):
+    """Мертвый канал за прокси отвечает тем же таймаутом, что и медленный:
+    сообщение считалось дошедшим после трех попыток и терялось."""
+    hook.error = hook.slow
+    # длительность в тексте растет, а сообщение то же; второе считается отдельно
+    assert [await hook.send(f"web-1 офлайн уже {i} мин") for i in range(3)] == [True, True, False]
+    assert [await hook.send("web-2 офлайн") for _ in range(3)] == [True, True, False]
+    assert await hook.resend(60) == []
+    # канал все еще молчит: одна проба на цикл, а не вся очередь
+    assert len(await hook.resend(300)) == 1
+    hook.error = None
+    assert await hook.send("web-3 офлайн") is False
+    again = await hook.resend(1)
+    assert [t.split("\n")[0] for t in again] == ["web-1 офлайн уже 2 мин", "web-2 офлайн"]
+    assert all("повтор" in t for t in again)
+    assert await hook.resend(10**6) == []
+
+
+async def test_repeats_to_a_slow_channel_are_limited(hook):
+    from app import alerts
+
+    hook.error = hook.slow
+    for _ in range(3):
+        await hook.send("web-1 офлайн")
+    sent = [len(await hook.resend(60)) for _ in range(24 * 60)]
+    assert sum(sent) == len(alerts.RESEND_AFTER) and not alerts._unsure
+    # отказ - не молчание: повторяет сам вызывающий, пока не примут
+    hook.error = hook.refused
+    assert [await hook.send("x") for _ in range(5)] == [True] * 5 and not alerts._unsure
+
+
+async def test_channel_check_is_not_repeated_later(hook):
+    from app import alerts
+
+    hook.error = hook.slow
+    for _ in range(5):
+        assert await alerts.send_alert(hook.cfg, "проверка", resend=False)
+    assert not alerts._unsure
+
+
+# --- то, что прежние проверки не держали ---
+
+async def test_collector_checks_the_ca_root_expiry(session_factory, monkeypatch):
+    from app import collector
+    from app.config import Settings
+    from tests.test_collector import _false, _none
+
+    class _Client:
+        async def get_nodes(self):
+            return [{"id": "7", "name": "srv", "givenName": "srv", "online": True}]
+
+        async def list_preauthkeys(self):
+            return []
+
+    called = []
+
+    async def check(*_a):
+        called.append(1)
+
+    monkeypatch.setattr(collector, "get_client", lambda _s: _Client())
+    monkeypatch.setattr(collector.dnsrecords, "sync", lambda *a, **k: _false())
+    monkeypatch.setattr(collector.policy_apply, "reconcile_policy", _none)
+    monkeypatch.setattr(collector, "_check_ca_expiry", check)
+    await collector.collect_once(session_factory, Settings(headscale_api_key="k"))
+    assert called
+
+
+@needs_sh
+@pytest.mark.skipif(not shutil.which("tar"), reason="нужен tar")
+def test_restore_does_not_unpack_what_hides_under_a_known_name(tmp_path):
+    """tar по имени файла вытаскивает и все, что лежит «внутри» него."""
+    from tests.test_audit_1221_r3 import OPS, _archive, _between
+
+    block = _between((OPS / "restore.sh").read_text(encoding="utf-8"),
+                     'if ! tar --numeric-owner -tvzf "$ARCHIVE"', 'rm -f "$TMP/.list" "$TMP/.members"\n')
+    archive, out = tmp_path / "a.tar.gz", tmp_path / "out"
+    _archive(archive, {"panel.json": b"{}", "headscale/db.sqlite/big": b"x" * 4096, "headscale/db.sqlite": b"x"})
+    out.mkdir()
+    (out / ".members").write_text("panel.json\nheadscale/db.sqlite\n", encoding="utf-8")
+    subprocess.run([SH, "-c", f"set -eu\n{block}"], env={"PATH": "/usr/bin:/bin", "TMP": str(out),
+                                                       "ARCHIVE": str(archive)}, capture_output=True)
+    assert (out / "panel.json").exists() and not (out / "headscale/db.sqlite/big").exists()
+
+
+# --- алерты об агентах, ключах и бэкапе ---
+
+@pytest.fixture
+def told(monkeypatch):
+    from app import alerts, settings_store
+
+    got: list[str] = []
+    cfg = {"webhook": "https://hook.example.test/x", "down_delay_minutes": 0}
+
+    async def send(_cfg, text, _link=None):
+        got.append(text)
+        return []
+
+    async def config(_session, _settings):
+        return dict(cfg)
+
+    monkeypatch.setattr(alerts, "send_alert", send)
+    monkeypatch.setattr(settings_store, "get_alert_config", config)
+    monkeypatch.setattr(alerts, "_agent_silent", set())
+    monkeypatch.setattr(alerts, "_silent_loaded", False)
+    monkeypatch.setattr(alerts, "_clock", None)
+    monkeypatch.setattr(alerts, "_STARTED", datetime(2000, 1, 1, tzinfo=timezone.utc))
+    return SimpleNamespace(got=got, cfg=cfg)
+
+
+async def _agents(session, seen):
+    from app import alerts
+    from app.config import Settings
+
+    stamp = seen.isoformat()
+    await alerts.reconcile_agents(session, Settings(agent_silent_minutes=10),
+                                  {"1": {"last_poll": stamp, "last_applied": stamp}}, {"1": "db"}, {"1": True})
+
+
+async def test_a_database_outage_is_not_the_silence_of_agents(session, told, monkeypatch):
+    from app import alerts
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(alerts, "_clock", (now - timedelta(hours=1), alerts.time.monotonic() - 3600))
+    await _agents(session, now - timedelta(hours=1))
+    assert told.got == []
+    monkeypatch.setattr(alerts, "_STARTED", now - timedelta(hours=1))
+    await _agents(session, now - timedelta(hours=1))  # а это уже молчание
+    assert len(told.got) == 1
+
+
+async def test_agent_recovery_is_told_after_a_panel_restart(session, told, monkeypatch):
+    from app import alerts
+
+    now = datetime.now(timezone.utc)
+    await _agents(session, now - timedelta(hours=1))
+    assert len(told.got) == 1
+    monkeypatch.setattr(alerts, "_agent_silent", set())
+    monkeypatch.setattr(alerts, "_silent_loaded", False)
+    await _agents(session, now)
+    assert len(told.got) == 2 and "снова" in told.got[1]
+
+
+async def test_backup_recovery_is_told_after_a_panel_restart(session_factory, told, monkeypatch):
+    from app import autobackup
+    from app.config import Settings
+
+    for ok, text in ((False, "не создан"), (True, "")):
+        monkeypatch.setattr(autobackup, "_last_ok", True)
+        monkeypatch.setattr(autobackup, "_loaded", False)
+        await autobackup._report(session_factory, Settings(), ok, text)
+    assert len(told.got) == 2 and "снова проходит" in told.got[1]
+
+
+async def test_key_expiry_waits_for_a_channel(session, told):
+    from app import collector
+    from app.config import Settings
+    from app.models import NodeStatus
+
+    now = datetime.now(timezone.utc)
+    session.add(NodeStatus(node_id="1", name="db", online=True, changed_at=now))
+    await session.commit()
+    nodes = [{"id": "1", "name": "db", "expiry": (now + timedelta(days=2)).isoformat()}]
+    hook = told.cfg.pop("webhook")
+    await collector._check_key_expiry(session, Settings(key_expiry_warn_days=7), nodes)
+    told.cfg["webhook"] = hook
+    for _ in range(2):
+        await collector._check_key_expiry(session, Settings(key_expiry_warn_days=7), nodes)
+    assert len(told.got) == 1
+
+
+# --- бэкап и скрипты обслуживания ---
+
+def test_backup_is_published_to_another_disk(tmp_path, monkeypatch):
+    import errno
+
+    from app import backup
+
+    def link(*_a, **_k):
+        raise OSError(errno.EXDEV, "Cross-device link")
+
+    monkeypatch.setattr(backup.os, "link", link)
+    staged, target = tmp_path / "staged", tmp_path / "backups" / "a.tar.gz"
+    target.parent.mkdir()
+    staged.write_bytes(b"data")
+    backup._publish(str(staged), str(target))
+    assert target.read_bytes() == b"data" and [p.name for p in target.parent.iterdir()] == ["a.tar.gz"]
+    with pytest.raises(FileExistsError):
+        backup._publish(str(staged), str(target))
+    assert len(list(target.parent.iterdir())) == 1
+
+
+def test_forgotten_database_copies_are_removed(tmp_path, monkeypatch):
+    import os
+
+    from app import backup
+
+    monkeypatch.setattr(backup.tempfile, "gettempdir", lambda: str(tmp_path))
+    old, fresh, other = (tmp_path / f"{backup._TMP_PREFIX}old", tmp_path / f"{backup._TMP_PREFIX}new.sqlite",
+                         tmp_path / "someone.sqlite")
+    old.mkdir()
+    (old / "db.sqlite").write_bytes(b"x")
+    fresh.write_bytes(b"x")
+    other.write_bytes(b"x")
+    for path in (old, other):
+        os.utime(path, (1, 1))
+    backup.cleanup_snapshots()
+    assert not old.exists() and fresh.exists() and other.exists()
+
+
+@needs_sh
+@pytest.mark.skipif(not (shutil.which("git") and shutil.which("bash")), reason="нужны git и bash")
+def test_a_failed_code_update_leaves_the_directory_as_it_was(tmp_path):
+    """Место кончилось посреди слияния: следующий запуск видел «незакоммиченные
+    изменения» и отказывал навсегда."""
+    from tests.test_audit_1221_r3 import OPS, _between
+
+    text = (OPS / "update.sh").read_text(encoding="utf-8")
+    move = _between(text, "move_code() {", "\n}\n")
+    repo = tmp_path / "repo"
+    script = f"""set -eu
+        export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=T
+        export GIT_COMMITTER_EMAIL=t@example.invalid GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+        git init -q -b main "{repo}"; cd "{repo}"; APP=$PWD
+        echo old > a; git add -A; git commit -qm 1; PREV_REF=$(git rev-parse HEAD)
+        echo new > a; echo x > added; echo x > mine; git add -A; git commit -qm 2; git tag v2
+        git checkout -q --detach "$PREV_REF"
+        echo admin > mine
+        git() {{
+          if [ "$1" = merge ] && [ -n "${{FULL:-}}" ]; then echo new > a; echo x > added; return 1; fi
+          command git "$@"
+        }}
+        {move}
+        FULL=1
+        if move_code refs/tags/v2; then exit 3; fi
+        [ "$(cat a)" = old ] && [ ! -e added ] && [ "$(cat mine)" = admin ]
+        command git diff --quiet HEAD
+        FULL=; rm mine
+        move_code refs/tags/v2
+        [ "$(cat a)" = new ] && [ -e added ]"""
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@needs_sh
+@pytest.mark.parametrize("conf, domain, ip, words", [
+    ("server_url: https://hs.a.test\nderp:\n  server:\n    ipv4: 203.0.113.5", "hs.a.test", "203.0.113.5", ()),
+    ("server_url: https://hs.a.test\nderp:\n  server:\n    ipv4: 203.0.113.5", "'hs.a.test'", "203.0.113.9",
+     ("DERP", "--public-ip 203.0.113.9", "--hs-domain hs.a.test")),
+    ("server_url: https://hs.a.test", "hs.b.test", "203.0.113.9", ("DNS-запись", "--hs-domain hs.b.test")),
+])
+def test_restore_on_another_server_tells_the_command(tmp_path, conf, domain, ip, words):
+    from tests.test_audit_1221_r3 import OPS, _between
+
+    block = _between((OPS / "restore.sh").read_text(encoding="utf-8"), "env_val() {", 'echo "   Вход - с паролем').rsplit("\n", 1)[0]
+    (tmp_path / "data/headscale/config").mkdir(parents=True)
+    (tmp_path / "data/headscale/config/config.yaml").write_text(conf + "\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        f"NODEROOST_DOMAIN=panel.a.test\nNODEROOST_HS_DOMAIN={domain}\nNODEROOST_PANEL_IP={ip}\n"
+        "NODEROOST_ALLOW_IPS=198.51.100.0/24\n", encoding="utf-8")
+    done = subprocess.run([SH, "-euc", f'APP="{tmp_path}"\n{block}'], capture_output=True, text=True, check=True)
+    assert all(w in done.stdout for w in words) and bool(done.stdout.strip()) == bool(words)

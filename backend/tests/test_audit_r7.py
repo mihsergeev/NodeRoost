@@ -118,12 +118,12 @@ def node(tmp_path):
     script = home / "apply.sh"
     script.write_text(script.read_text(encoding="utf-8").replace("/etc/sysctl.d/", f"{tmp_path}/"), encoding="utf-8")
 
-    def run(use_exit="100.64.0.9", extra="", want_exit=False, **env):
+    def run(use_exit="100.64.0.9", extra="", want_exit=False, args=(), **env):
         (tmp_path / "answer").write_text(agent.state_body([], want_exit, use_exit) + extra, encoding="utf-8")
         for name in ("tailscale", "reports", "ip"):
             (tmp_path / name).unlink(missing_ok=True)
         done = subprocess.run(
-            [SH, str(home / "apply.sh")], capture_output=True, text=True, timeout=30,
+            [SH, str(home / "apply.sh"), *args], capture_output=True, text=True, timeout=30,
             env={"PATH": f"{bindir}:/usr/sbin:/usr/bin:/sbin:/bin", "BOX": str(tmp_path), **env})
 
         def lines(name):

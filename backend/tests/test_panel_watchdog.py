@@ -24,7 +24,7 @@ class TestPanelWatchdog(unittest.TestCase):
         self.script.write_text(
             WATCHDOG.read_text(encoding="utf-8").replace(
                 "STATE=/lib65/noderoost/watchdog.state\n", f'STATE="{self.state}"\n'
-            ),
+            ).replace("SPARE=/run/", f"SPARE={root}/spare-"),
             encoding="utf-8",
         )
         (root / "send-host-alert.py").write_text(
@@ -64,6 +64,23 @@ class TestPanelWatchdog(unittest.TestCase):
         self.assertEqual(len(self.messages()), 1)
         self.assertIn("проверьте часы", self.messages()[0])
         self.assertEqual((self.state.parent / "watchdog.state.lock").stat().st_mode & 0o777, 0o600)
+
+    def test_full_disk_does_not_silence_the_alert(self):
+        """Счетчик проверок не записывался, и каждая снова была первой."""
+        real = shutil.which("mktemp")
+        fake = self.state.parent / "bin" / "mktemp"
+        fake.parent.mkdir()
+        fake.write_text(f'#!/bin/sh\ncase "$1" in *spare-*) exec {real} "$1";; esac\nexit 1\n', encoding="utf-8")
+        fake.chmod(0o755)
+        path = self.env["PATH"]
+        self.env["PATH"] = f"{fake.parent}{os.pathsep}{path}"
+        for _ in range(4):
+            self.tick(1, age=3600, send_result=0)
+        self.assertEqual(len(self.messages()), 1)
+        self.env["PATH"] = path  # место появилось
+        self.tick(1, send_result=0)
+        self.assertEqual(len(self.messages()), 2)
+        self.assertFalse(list(self.state.parent.glob("spare-*")))
 
     def messages(self):
         return self.deliveries.read_text(encoding="utf-8").splitlines() if self.deliveries.exists() else []

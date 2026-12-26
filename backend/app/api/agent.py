@@ -377,7 +377,19 @@ async def _put_agent(
 ) -> AgentOut:
     async with _agent_entry_lock(session, node_id, check=True):
         meta = (await settings_store.get_node_meta(session)).get(node_id) or {}
-        if meta.get("exit_gateway") and not body.exit_node:
+        all_cfg = await settings_store.get_agent_all(session)
+        cfg = all_cfg.get(node_id, {})
+        had = {routing._as_cidr(routing.canonical_ip(r) or r) for r in cfg.get("routes") or []}
+        # Правка поверх нынешнего списка: окно, открытое раньше, не возвращает то,
+        # что убрали в другом.
+        want = list(dict.fromkeys(r.strip() for r in body.routes if r.strip()))
+        if body.base is not None:
+            seen = {routing._as_cidr(routing.canonical_ip(r) or r) for r in body.base}
+            want = routing.only_edited(want, seen, sorted(had))
+        want_exit = body.exit_node
+        if body.exit_base is not None and body.exit_base == want_exit:
+            want_exit = bool(cfg.get("exit"))
+        if meta.get("exit_gateway") and not want_exit:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 "Сначала снимите «Шлюз выхода в интернет» в карточке ноды.",
@@ -386,7 +398,7 @@ async def _put_agent(
         # коллектор одобрял ему маршруты, и устройство становилось роутером или
         # exit-нодой для других узлов в обход изоляции и правила «шлюз - сервер».
         if meta.get("kind") == "device" and (
-            any(r.strip() for r in body.routes) or body.exit_node
+            want or want_exit
         ):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
@@ -395,28 +407,24 @@ async def _put_agent(
             )
         # tailscale не дает раздавать выход и пользоваться чужим одновременно:
         # агент падал бы на каждом цикле, не применяя и маршруты.
-        if body.exit_node and meta.get("force_exit"):
+        if want_exit and meta.get("force_exit"):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 "Нода выходит в интернет через шлюз и сама выход раздавать не может. "
                 "Сначала снимите принудительный выход в карточке ноды.",
             )
-        all_cfg = await settings_store.get_agent_all(session)
-        cfg = all_cfg.get(node_id, {})
         # Маршрут и exit из этого конфига коллектор одобряет сам: подсеть за нодой
         # становится доступна всем, кому ее открывают правила, а выход - всем с
         # доступом «в интернет». Новое требует подтверждения, снятие - нет.
-        had = {routing._as_cidr(routing.canonical_ip(r) or r) for r in cfg.get("routes") or []}
-        widens = {r.strip() for r in body.routes if r.strip()} - had
-        if (widens or (body.exit_node and not cfg.get("exit"))) and not confirmed:
+        if (set(want) - had or (want_exit and not cfg.get("exit"))) and not confirmed:
             raise StepUpNeeded
         if not cfg.get("token"):
             cfg["token"] = secrets.token_urlsafe(16)
             cfg["token_at"] = _now_iso()
         # Один и тот же маршрут дважды (после канонизации) - лишний чип в окне и
         # лишняя строка в журнале.
-        cfg["routes"] = list(dict.fromkeys(r.strip() for r in body.routes if r.strip()))
-        cfg["exit"] = body.exit_node
+        cfg["routes"] = want
+        cfg["exit"] = want_exit
         all_cfg[node_id] = cfg
         await settings_store.set_agent_all(session, all_cfg)
     # Это меняет то, ЧТО НОДА ОБЪЯВЛЯЕТ ВСЕЙ СЕТИ: подсеть за ней и выход в

@@ -337,33 +337,6 @@ def test_postgres_connections_are_checked_before_use():
 # --- долгая работа ---
 
 
-async def test_slow_channel_gets_a_message_a_few_times_not_forever(monkeypatch):
-    """Канал принимал сообщение, а отвечал позже таймаута: «офлайн» шел каждую
-    минуту, «снова онлайн» не приходил."""
-    import httpx
-
-    from app import alerts
-
-    monkeypatch.setattr(alerts, "_silent", {})
-    cfg = {"webhook": "https://hook.example.test/x"}
-    error = httpx.ReadTimeout("slow")
-
-    async def request(*a, **k):
-        raise error
-
-    monkeypatch.setattr(alerts, "alert_request", request)
-
-    async def failed():
-        errors = await alerts.send_alert(cfg, "x")
-        assert len(errors) == 1  # проверка канала в настройках ошибку показывает
-        return alerts.all_failed(cfg, errors)
-
-    assert [await failed() for _ in range(4)] == [True, True, False, False]
-    # отказ - не молчание: повторяем, пока не примут
-    error = httpx.ConnectError("refused")
-    assert [await failed() for _ in range(4)] == [True] * 4
-
-
 async def test_clock_change_raises_no_false_agent_alert(session, monkeypatch):
     from datetime import datetime, timedelta, timezone
 

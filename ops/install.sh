@@ -90,7 +90,10 @@ done
 # Свой каталог вместо предсказуемых имён в общем /tmp: установщик идёт под root.
 NRTMP="$(mktemp -d)"
 NRLOG="$NRTMP/docker.log"
-trap 'rm -rf "$NRTMP"' EXIT INT TERM
+trap 'rm -rf "$NRTMP"' EXIT
+# Без exit установка после Ctrl+C шла дальше: ставила Docker из пакетов вместо прерванного.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 [ -n "$PANEL_DOMAIN" ] || { usage; die "--panel-domain is missing"; }
 [ -n "$HS_DOMAIN" ] || { usage; die "--hs-domain is missing"; }
 [ "$PANEL_DOMAIN" != "$HS_DOMAIN" ] || die "the panel and the control server need different domains"
@@ -220,7 +223,15 @@ else
     command -v git >/dev/null 2>&1 || { apt-get update -qq </dev/null; apt-get install -y -qq git </dev/null; }
     # Без --depth: в обрезанной истории новый тег не связан со старым, и
     # обновление отказывало («refusing to merge unrelated histories»).
-    git clone "$REPO_URL" "$DIR" -q </dev/null
+    # Клонируем рядом и переименовываем: убитый на полпути клон оставлял каталог, на
+    # котором повторный запуск отказывал. Каталог, созданный заранее (или точка
+    # монтирования), - как раньше, на месте.
+    if [ -e "$DIR" ]; then
+        git clone "$REPO_URL" "$DIR" -q </dev/null
+    else
+        git clone "$REPO_URL" "$DIR.clone-$$" -q </dev/null
+        mv -T -- "$DIR.clone-$$" "$DIR"
+    fi
 fi
 cd "$DIR"
 

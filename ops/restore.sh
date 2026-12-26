@@ -42,18 +42,59 @@ fi
 APP="${2:-$APP_ROOT}"
 [ -f "$ARCHIVE" ] || { echo "нет архива: $ARCHIVE" >&2; exit 1; }
 case "$ARCHIVE" in /*) ;; *) ARCHIVE="$(pwd)/$ARCHIVE" ;; esac
+SELF="$_self/${0##*/}"
 cd "$APP"
 APP=$(pwd)
 
 # Обновление и его откат меняют те же файлы и контейнеры (замок из ops/update.sh).
-LOCK="/run/noderoost-update-$(printf '%s' "$(pwd -P)" | cksum | cut -d' ' -f1).lock"
-if command -v flock >/dev/null 2>&1 && ( umask 077; : >> "$LOCK" ) 2>/dev/null; then
+_sum=$(printf '%s' "$(pwd -P)" | cksum | cut -d' ' -f1)
+LOCK="/run/noderoost-update-$_sum.lock"
+RUN_LOG="/run/noderoost-restore-$_sum.log"
+if [ -z "${NODEROOST_RESTORE_WORKER:-}" ] && command -v flock >/dev/null 2>&1 && ( umask 077; : >> "$LOCK" ) 2>/dev/null; then
     chmod 600 "$LOCK"
     exec 8>>"$LOCK"
     if ! flock -n 8; then
         echo "обновление или восстановление этой панели уже идет, дождитесь конца" >&2
+        [ ! -f "$RUN_LOG" ] || echo "Ход восстановления: $RUN_LOG" >&2
         exit 1
     fi
+fi
+
+# Дальше работает отдельный процесс в своей сессии с выводом в файл, а здесь этот
+# файл только показываем (как в ops/update.sh). Обрыв SSH во время импорта возвращал
+# старую базу headscale к уже новым настройкам панели, а на последнем шаге docker
+# compose вставал на записи в терминал, которого нет, и замок оставался занят.
+if [ -z "${NODEROOST_RESTORE_WORKER:-}" ] && [ -f "$SELF" ] && command -v setsid >/dev/null 2>&1 \
+   && ( umask 077; rm -f "$RUN_LOG"; : > "$RUN_LOG" ) 2>/dev/null; then
+    echo ">> восстановление не зависит от терминала: обрыв SSH его не прервет, ход - в $RUN_LOG"
+    set -- "$ARCHIVE" "$APP"
+    [ "$FORCE" = 0 ] || set -- --force "$@"
+    NODEROOST_RESTORE_WORKER=1 setsid sh "$SELF" "$@" </dev/null >>"$RUN_LOG" 2>&1 &
+    WORKER=$!
+    GOT="" ASKED=""
+    # Сигнал - только самому скрипту, не группе: команда, которая идет сейчас,
+    # закончит сама, и откат не застанет ее на полпути.
+    stop_worker() {
+        GOT=1
+        [ -n "$ASKED" ] || echo ">> прерываю восстановление…"
+        ASKED=$1
+        kill -TERM "$WORKER" 2>/dev/null || true
+    }
+    trap 'stop_worker INT' INT
+    trap 'stop_worker TERM' TERM
+    tail -n +1 -f --pid="$WORKER" "$RUN_LOG" 8>&- &
+    TAIL=$!
+    while :; do
+        GOT=""
+        RC=0
+        wait "$WORKER" || RC=$?
+        [ -n "$GOT" ] || break
+    done
+    trap '' INT TERM
+    wait "$TAIL" || true
+    [ "$RC$ASKED" != 143INT ] || RC=130
+    [ "$RC" != 0 ] || [ -z "$ASKED" ] || echo ">> прервать было уже нельзя: восстановление доведено до конца"
+    exit "$RC"
 fi
 
 TMP=$(mktemp -d)
@@ -100,8 +141,6 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 # Терминала больше нет (или закрыт канал, если ssh без -t): без этой ловушки sh
 # умирал, не запустив cleanup, и панель с headscale оставались остановленными.
 hangup() {
@@ -113,7 +152,12 @@ hangup() {
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) соединение с терминалом потеряно, возвращаю как было"
     exit 129
 }
-trap hangup HUP PIPE
+catch_signals() {
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap hangup HUP PIPE
+}
+catch_signals
 # Распаковываем ДО остановки контейнеров: битый файл не должен ронять живую
 # панель. Своё сообщение — вместо «gzip: stdin: not in gzip format».
 # Достаем только то, что скрипт использует дальше (и что кладет в архив
@@ -358,10 +402,14 @@ if ! timeout -k 10 120 docker compose run -T --rm --no-deps --pull never --name 
     exit 1
 fi
 docker compose run -T --rm --no-deps backend alembic upgrade head </dev/null
+# Прервать импорт нельзя: контейнер доводит запись до конца и без нас, и откат файлов
+# headscale оставил бы новые настройки панели со старой базой.
+trap '' HUP INT TERM PIPE
 docker compose run -T --rm --no-deps backend python -m app.restore_panel - < "$TMP/panel.json"
 # После коммита panel.json оставляем восстановленную пару баз. При ошибке
 # запуска cleanup повторит start, не возвращая только половину состояния.
 REPLACED=0
+catch_signals
 
 echo ">> поднимаю стек…"
 docker compose up -d
@@ -447,16 +495,35 @@ then
     exit 1
 fi
 
-# Восстановленный config.yaml несёт server_url ТОЙ машины, с которой снят архив.
-# Если восстанавливаемся на другую, ноды продолжат ходить по старому адресу.
-SRV="$(sed -n 's/^server_url: *//p' "$APP/data/headscale/config/config.yaml" | head -1)"
-HSD="$(sed -n 's/^NODEROOST_HS_DOMAIN=//p' "$APP/.env" 2>/dev/null | head -1)"
-if [ -n "$HSD" ] && [ -n "$SRV" ] && [ "${SRV#*//}" != "$HSD" ]; then
+# Восстановленный config.yaml несёт имя и адрес ТОЙ машины, с которой снят архив.
+# По имени приходят ноды, а по адресу (DERP) они связываются друг с другом, когда
+# напрямую не выходит. Повторный запуск установщика чинит и то и другое.
+env_val() { sed -n "s/^$1=//p" "$APP/.env" 2>/dev/null | tail -1 | tr -d "\r\"'"; }
+CONF="$APP/data/headscale/config/config.yaml"
+SRV="$(sed -n 's/^server_url: *//p' "$CONF" | head -1 | tr -d "\r\"' ")"
+SRV="${SRV#*//}"
+SRV="${SRV%/}"
+HSD="$(env_val NODEROOST_HS_DOMAIN)"
+IP="$(env_val NODEROOST_PANEL_IP)"
+DERP="$(sed -n 's/^  *ipv[46]: *//p' "$CONF" | tr -d "\r\"' " | sed 's/#.*//')"
+OTHER=""
+if [ -n "$HSD" ] && [ -n "$SRV" ] && [ "$SRV" != "$HSD" ]; then
+    OTHER=1
     echo
-    echo "   ВНИМАНИЕ: в восстановленном конфиге server_url = $SRV,"
-    echo "   а этот сервер обслуживает $HSD. Ноды помнят СТАРЫЙ адрес и придут"
-    echo "   именно на него. Либо направьте старое имя на этот сервер, либо"
-    echo "   переподключите ноды на новое (в панели: «Переподключить»)."
+    echo "   ВНИМАНИЕ: архив снят с сервера $SRV, а этот обслуживает $HSD."
+    echo "   Ноды помнят старое имя и придут на него: направьте его DNS-запись на этот сервер."
+fi
+if [ -n "$IP" ] && [ -n "$DERP" ] && ! printf '%s\n' "$DERP" | grep -qxF "$IP"; then
+    OTHER=1
+    echo
+    echo "   ВНИМАНИЕ: ретранслятор (DERP) в архиве настроен на другой адрес: $(echo $DERP)."
+    echo "   Ноды, которым не удается соединиться напрямую, останутся без связи."
+fi
+if [ -n "$OTHER" ]; then
+    echo "   Чтобы этот сервер принимал старое имя и раздавал свой адрес, выполните:"
+    echo "     sudo $APP/ops/install.sh --dir $APP --panel-domain $(env_val NODEROOST_DOMAIN) --hs-domain $HSD \\"
+    echo "       --allow-ips \"$(env_val NODEROOST_ALLOW_IPS)\" --public-ip ${IP:-АДРЕС}"
+    echo
 fi
 
 echo "   Вход - с паролем и 2FA той панели, с которой снят архив."

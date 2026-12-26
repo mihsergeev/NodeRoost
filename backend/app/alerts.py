@@ -2,6 +2,7 @@
 
 import html
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -39,23 +40,25 @@ _clock: tuple[datetime, float] | None = None
 _CLOCK_JUMP = 60  # секунд расхождения
 
 
-def _clock_jumped(now: datetime) -> bool:
-    """Перевели ли часы с прошлого вызова (пауза ВМ, NTP, правка руками)."""
+def _lost_track(now: datetime, limit: float) -> bool:
+    """Были ли часы переведены (пауза ВМ, NTP, правка руками) или сверки не
+    проходили дольше limit секунд: лежала база, и агентам негде было отметиться."""
     global _clock
     mono, prev = time.monotonic(), _clock
     _clock = (now, mono)
-    return prev is not None and abs(
-        (now - prev[0]).total_seconds() - (mono - prev[1])
-    ) > _CLOCK_JUMP
+    if prev is None:
+        return False
+    passed = mono - prev[1]
+    return passed > limit or abs((now - prev[0]).total_seconds() - passed) > _CLOCK_JUMP
 
 
 # Сколько имен перечислять в одном сообщении: при массовой аварии полный список
 # не влезал в 4096 символов Telegram, и терялось самое важное сообщение.
 MAX_NAMES = 30
 
-# Ноды, о молчащем агенте которых уже отчитались. Сбрасывается на рестарте
-# процесса — после старта всё ещё мёртвый агент напомнит о себе один раз.
+# Ноды, о молчащем агенте которых уже отчитались. Копия лежит в базе.
 _agent_silent: set[str] = set()
+_silent_loaded = False
 
 
 def _parse_ts(raw: str | None) -> datetime | None:
@@ -108,62 +111,124 @@ class Unconfirmed(str):
     """Запрос ушел, а ответа не дождались: канал мог принять сообщение."""
 
 
-# Сколько раз подряд канал принял запрос и не ответил вовремя.
-_silent: dict[str, int] = {}
+# Сколько раз канал принял это сообщение и не ответил вовремя: (канал, ключ текста).
+_silent: dict[tuple[str, str], int] = {}
 SILENT_TRIES = 3
+# Сообщения, судьба которых так и неизвестна. Канал, который принимает, но отвечает
+# позже таймаута, и мертвый канал за своим прокси отсюда выглядят одинаково: первый
+# получал бы «офлайн» каждую минуту, во втором сообщение пропало бы совсем. Поэтому
+# после SILENT_TRIES попыток цикл идет дальше, а сообщение повторяем все реже, пока
+# канал не ответит. В памяти: перезапуск панели их забывает.
+_unsure: list[dict] = []
+RESEND_AFTER = (5 * 60, 20 * 60, 60 * 60, 4 * 60 * 60)
+MAX_UNSURE = 50
 
 
-def _failure(channel: str, exc: Exception, text: str) -> str:
-    """Канал, который принимает сообщения, но отвечает дольше таймаута, получал
-    «офлайн» каждую минуту, а «снова онлайн» не получал вовсе. После нескольких
-    повторов считаем, что он сообщения принимает."""
-    if not isinstance(exc, httpx.ReadTimeout):
-        _silent.pop(channel, None)
-        return text
-    _silent[channel] = _silent.get(channel, 0) + 1
-    return Unconfirmed(text) if _silent[channel] >= SILENT_TRIES else text
+def _key(text: str) -> str:
+    """Одно и то же сообщение от цикла к циклу отличается только длительностью."""
+    return re.sub(r"\d+ (мин|ч)\b", "", text)
 
 
-async def send_alert(cfg: dict, text: str, link: str | None = None) -> list[str]:
-    """Шлёт текст во все настроенные каналы. link (URL панели) — если задан, в
-    Telegram слово «NodeRoost» станет ссылкой (HTML parse mode); вебхуку уходит
-    plain text + отдельное поле link. Возвращает список ошибок (пустой = ок)."""
-    errors: list[str] = []
-    token, chat = cfg.get("telegram_token"), cfg.get("telegram_chat")
-    if token and chat:
-        # базовый адрес Bot API настраиваемый: для регионов, где api.telegram.org
-        # заблокирован, можно указать зеркало/прокси (напр. https://api-tg.example.com)
-        base = cfg.get("telegram_api") or ""
-        url = ""
-        payload: dict = {"chat_id": chat, "disable_web_page_preview": True}
-        if link:
-            payload["text"] = _tg_html(text, link)
-            payload["parse_mode"] = "HTML"
-        else:
-            payload["text"] = text
-        try:
+def _answered(channel: str) -> None:
+    """Канал ответил: прежние сообщения без ответа пора повторить сразу."""
+    for known in [k for k in _silent if k[0] == channel]:
+        del _silent[known]
+    for item in _unsure:
+        if item["channel"] == channel:
+            item["next"] = 0.0
+
+
+async def _post(channel: str, cfg: dict, text: str, link: str | None) -> tuple[str, bool]:
+    """Одна отправка в один канал: текст ошибки (пусто - принято) и был ли это
+    таймаут ответа."""
+    token, base = cfg.get("telegram_token") or "", cfg.get("telegram_api") or ""
+    url = cfg.get("webhook") or ""
+    try:
+        if channel == "telegram":
+            # базовый адрес Bot API настраиваемый: для регионов, где api.telegram.org
+            # заблокирован, можно указать зеркало/прокси (напр. https://api-tg.example.com)
+            url = ""
             url = telegram_url(base, token, "sendMessage")
-            response = await alert_request("POST", url, json=payload, read_body=True)
-            response.raise_for_status()
-            _silent.pop("telegram", None)
-        except Exception as exc:  # noqa: BLE001 — алерт не должен ронять цикл
-            msg = _err_text(exc, token, url, base)
-            errors.append(_failure("telegram", exc, f"Telegram: {msg}"))
-            log.warning("Telegram-алерт не отправлен: %s", msg)
-
-    if cfg.get("webhook"):
-        try:
-            body: dict = {"text": text}
+            body: dict = {
+                "chat_id": cfg.get("telegram_chat"), "disable_web_page_preview": True,
+                "text": _tg_html(text, link) if link else text,
+            }
+            if link:
+                body["parse_mode"] = "HTML"
+            response = await alert_request("POST", url, json=body, read_body=True)
+        else:
+            body = {"text": text}
             if link:
                 body["link"] = link
-            response = await alert_request("POST", cfg["webhook"], json=body)
-            response.raise_for_status()
-            _silent.pop("webhook", None)
-        except Exception as exc:  # noqa: BLE001
-            msg = _err_text(exc, cfg["webhook"])
-            errors.append(_failure("webhook", exc, f"Webhook: {msg}"))
-            log.warning("Вебхук-алерт не отправлен: %s", msg)
+            response = await alert_request("POST", url, json=body)
+        response.raise_for_status()
+    except Exception as exc:  # noqa: BLE001 — алерт не должен ронять цикл
+        name = "Telegram" if channel == "telegram" else "Webhook"
+        error = f"{name}: {_err_text(exc, token, url, base)}"
+        log.warning("алерт не отправлен: %s", error)
+        return error, isinstance(exc, httpx.ReadTimeout)
+    _answered(channel)
+    return "", False
+
+
+def _channels(cfg: dict) -> list[str]:
+    telegram = cfg.get("telegram_token") and cfg.get("telegram_chat")
+    return (["telegram"] if telegram else []) + (["webhook"] if cfg.get("webhook") else [])
+
+
+async def send_alert(
+    cfg: dict, text: str, link: str | None = None, *, resend: bool = True
+) -> list[str]:
+    """Шлёт текст во все настроенные каналы. link (URL панели) — если задан, в
+    Telegram слово «NodeRoost» станет ссылкой (HTML parse mode); вебхуку уходит
+    plain text + отдельное поле link. Возвращает список ошибок (пустой = ок).
+    resend=False - без повторов: проверка каналов из настроек."""
+    errors: list[str] = []
+    for channel in _channels(cfg):
+        error, timeout = await _post(channel, cfg, text, link)
+        if not error:
+            continue
+        known = (channel, _key(text))
+        if not timeout or not resend:
+            _silent.pop(known, None)
+            errors.append(error)
+            continue
+        _silent[known] = _silent.get(known, 0) + 1
+        if _silent[known] < SILENT_TRIES:
+            errors.append(error)
+            continue
+        del _silent[known]
+        errors.append(Unconfirmed(error))
+        now = time.monotonic()
+        _unsure.append({"channel": channel, "text": text, "link": link, "sent": now,
+                        "tries": 0, "next": now + RESEND_AFTER[0]})
+        del _unsure[:-MAX_UNSURE]
     return errors
+
+
+async def resend_unsure(cfg: dict) -> None:
+    """Повторяет сообщения, на которые канал не ответил (вызывает цикл коллектора)."""
+    channels = _channels(cfg)
+    _unsure[:] = [item for item in _unsure if item["channel"] in channels]
+    for channel in channels:
+        for item in [i for i in _unsure if i["channel"] == channel]:
+            now = time.monotonic()
+            if item["next"] > now:
+                continue
+            ago = _fmt_minutes(int((now - item["sent"]) // 60))
+            error, _ = await _post(
+                channel, cfg, item["text"] + NL + f"(повтор: впервые отправлено {ago} назад, канал не ответил)",
+                item["link"],
+            )
+            if error:
+                item["tries"] += 1
+                if item["tries"] >= len(RESEND_AFTER):
+                    _unsure.remove(item)
+                    log.warning("алерт так и не подтвержден каналом, больше не повторяю")
+                else:
+                    item["next"] = now + RESEND_AFTER[item["tries"]]
+                break  # канал молчит - остальные его сообщения ждут следующего раза
+            _unsure.remove(item)
 
 
 async def maybe_alert(session_factory, settings: Settings, text: str) -> bool:
@@ -352,8 +417,31 @@ async def reconcile_agents(
         return []
     global _STARTED
     now = datetime.now(timezone.utc)
-    if _clock_jumped(now) or _STARTED > now:
-        _STARTED = now  # по таким часам прежние отметки агентов несравнимы
+    if _lost_track(now, max(3 * settings.metrics_interval, 30)) or _STARTED > now:
+        _STARTED = now  # прежние отметки агентов несравнимы, отсчет с этого момента
+    global _silent_loaded
+    if not _silent_loaded:
+        # О ком уже сообщили до перезапуска: иначе «снова забирает» не приходило.
+        _agent_silent.update(await settings_store.get_agents_silent_sent(session))
+        _silent_loaded = True
+    told = set(_agent_silent)
+    try:
+        return await _reconcile_agents(session, settings, agents, names, online, muted, now)
+    finally:
+        if _agent_silent != told:
+            await settings_store.set_agents_silent_sent(session, sorted(_agent_silent))
+
+
+async def _reconcile_agents(
+    session: AsyncSession,
+    settings: Settings,
+    agents: dict,
+    names: dict[str, str],
+    online: dict[str, bool],
+    muted: set[str] | None,
+    now: datetime,
+) -> list[str]:
+    minutes = settings.agent_silent_minutes
     cfg_alerts = await settings_store.get_alert_config(session, settings)
     # Короткие сбои сети не будят и тут: агент на той стороне провала молчит
     # столько же, сколько длится провал.

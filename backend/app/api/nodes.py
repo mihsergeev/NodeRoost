@@ -392,18 +392,6 @@ def _meta_changes(before: dict, after: dict) -> str:
     return ", ".join(out)
 
 
-def _only_edited(want, base, now) -> list[str]:
-    """Список после правки: к текущему применяется только то, что изменили в этом
-    окне. Иначе открытое раньше окно возвращало доступ, отозванный в другом.
-    Без base (прежний API) список ставится целиком."""
-    if base is None:
-        return list(want)
-    want, base, now = list(want), set(base), list(now)
-    return [x for x in want if x in now or x not in base] + [
-        x for x in now if x not in base and x not in want
-    ]
-
-
 @router.post("/{node_id}/meta", response_model=NodeOut)
 async def set_meta(
     node_id: NodeIdPath,
@@ -442,7 +430,7 @@ async def _set_meta(
         had_via = [str(v) for v in stored.get("exit_via") or []]
         via = body.exit_via
         if via is not None:
-            via = _only_edited(via, body.exit_via_base, had_via)
+            via = routing.only_edited(via, body.exit_via_base, had_via)
         new_refs = {node_id} | (set(via or []) - set(had_via))
         if body.force_exit:
             new_refs.add(body.force_exit)
@@ -737,7 +725,7 @@ async def _set_exit_clients(
             did for did in device_ids
             if node_id in map(str, (meta.get(did) or {}).get("exit_via") or [])
         }
-        devices = _only_edited(body.devices, body.base, sorted(allowed))
+        devices = routing.only_edited(body.devices, body.base, sorted(allowed))
         # Шлюз на занятом id и новый клиент на таком id ждут принятия машины
         # (noderefs). Снятие клиента проходит.
         await noderefs.refuse_taken(
@@ -1149,7 +1137,7 @@ async def _set_routes(
             raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         previous = node.get("approvedRoutes") or []
         if body.base is not None:
-            routes = sorted(_only_edited(routes, routing.approved_route_set(body.base), previous))
+            routes = sorted(routing.only_edited(routes, routing.approved_route_set(body.base), previous))
         if set(routes) - routing.approved_route_set(previous):
             # Новое одобрение на занятом id ждет принятия машины, снятие проходит.
             await noderefs.refuse_taken(session, [node], {node_id})

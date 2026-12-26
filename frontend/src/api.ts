@@ -612,10 +612,12 @@ export function setAgent(
   nodeId: string,
   routes: string[],
   exit_node: boolean,
+  base: { routes: string[]; exit_node: boolean },
 ): Promise<AgentCfg> {
   return elevated<AgentCfg>(`/api/agent/${nodeId}`, {
     method: 'PUT',
-    body: JSON.stringify({ routes, exit_node }),
+    // base - какими их видело окно: сервер переносит на нынешние только правку
+    body: JSON.stringify({ routes, exit_node, base: base.routes, exit_base: base.exit_node }),
   })
 }
 

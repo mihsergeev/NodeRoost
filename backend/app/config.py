@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # Публичный адрес control-сервера (server_url в headscale) — для подсказок в UI
     # (команда `tailscale up --login-server=…`). Пусто = не показывать.
     headscale_server_url: str = ""
+    # Прежние имена control-сервера через пробел: по ним еще работают агенты нод,
+    # поставленные до смены имени.
+    headscale_server_aliases: str = ""
 
     # Enroll (добавление нод): имя дефолтного пользователя-владельца новых нод,
     # пиновая версия официального клиента Tailscale в скриптах подключения,

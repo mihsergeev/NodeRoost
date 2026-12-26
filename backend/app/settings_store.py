@@ -1115,6 +1115,31 @@ async def set_hs_down_sent(session: AsyncSession, sent: bool) -> None:
     await _set_raw(session, HS_DOWN_KEY, "1" if sent else "0")
 
 
+# О чем уже сообщили: молчащие агенты (id нод) и проблема с автобэкапом.
+AGENTS_SILENT_KEY = "alerts_agents_silent"
+BACKUP_FAILED_KEY = "alerts_backup_failed"
+
+
+async def get_agents_silent_sent(session: AsyncSession) -> set[str]:
+    try:
+        ids = json.loads(await _get_raw(session, AGENTS_SILENT_KEY) or "[]")
+    except ValueError:
+        return set()
+    return {str(i) for i in ids} if isinstance(ids, list) else set()
+
+
+async def set_agents_silent_sent(session: AsyncSession, ids: list[str]) -> None:
+    await _set_raw(session, AGENTS_SILENT_KEY, json.dumps(ids))
+
+
+async def get_backup_failed_sent(session: AsyncSession) -> bool:
+    return await _get_raw(session, BACKUP_FAILED_KEY) == "1"
+
+
+async def set_backup_failed_sent(session: AsyncSession, sent: bool) -> None:
+    await _set_raw(session, BACKUP_FAILED_KEY, "1" if sent else "0")
+
+
 # До какого числа действовал корень CA, о конце срока которого уже сообщили.
 CA_EXPIRY_KEY = "alerts_ca_expiry"
 

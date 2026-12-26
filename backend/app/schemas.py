@@ -713,6 +713,9 @@ class AgentIn(StepUpFields):
     # что нода должна анонсировать; применяет агент на самой ноде
     routes: list[str] = Field(default_factory=list, max_length=256)
     exit_node: bool = False
+    # Какими их видело окно: к нынешним применяется только разница.
+    base: list[str] | None = Field(default=None, max_length=256)
+    exit_base: bool | None = None
 
     @field_validator("routes")
     @classmethod

@@ -11,6 +11,7 @@ log = logging.getLogger("noderoost.autobackup")
 
 # состояние прошлого автобэкапа — алертим только на переходах ok↔проблема
 _last_ok = True
+_loaded = False  # прочитана ли отметка прошлого запуска панели из базы
 _config_changed = asyncio.Event()
 _READ_RETRY = 60  # секунд до повтора, если настройки не прочитались
 _START_DELAY = 30
@@ -48,7 +49,15 @@ async def _report(session_factory, settings: Settings, ok: bool, msg: str = "") 
 
     Переход засчитан, когда сообщение принял хоть один канал: иначе разовый сбой
     Telegram прятал бы отсутствие бэкапов до следующего перехода."""
-    global _last_ok
+    global _last_ok, _loaded
+    if not _loaded:
+        try:
+            async with session_factory() as session:
+                _last_ok = _last_ok and not await settings_store.get_backup_failed_sent(session)
+            _loaded = True
+        except Exception:  # noqa: BLE001 - база недоступна: отметку прочтем в другой раз
+            log.warning("не прочитана отметка об алерте бэкапа", exc_info=True)
+    was = _last_ok
     if ok:
         if not _last_ok:
             _last_ok = await alerts.maybe_alert(
@@ -58,6 +67,12 @@ async def _report(session_factory, settings: Settings, ok: bool, msg: str = "") 
     elif _last_ok:
         log.error("проблема с бэкапом: %s", msg)
         _last_ok = not await alerts.maybe_alert(session_factory, settings, msg)
+    if _last_ok != was:
+        try:
+            async with session_factory() as session:
+                await settings_store.set_backup_failed_sent(session, not _last_ok)
+        except Exception:  # noqa: BLE001
+            log.warning("не записана отметка об алерте бэкапа", exc_info=True)
 
 
 async def backup_loop(session_factory, settings: Settings) -> None:

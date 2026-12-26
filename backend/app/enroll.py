@@ -14,6 +14,8 @@ HISTFILE НЕ трогаем — это ломало бы сохранение �
 конфликтовать с шелловскими ${...} и PowerShell-$.
 """
 
+import re
+
 from app.agent import CLEANUP, CLEANUP_CA
 from app.config import Settings
 
@@ -154,7 +156,15 @@ if ! tailscale up --reset --login-server="$LOGIN" --authkey="file:$NRTMP/key" --
 fi
 rm -f "$NRTMP/nr-up.err" "$AGENT_STATE"
 AGENT_ON=""
-if [ -f "$AGENT_SH" ] && grep -qF "API=\"${LOGIN%/}/agent/" "$AGENT_SH"; then
+# Своего агента узнаем и по прежним именам control-сервера: он поставлен до их
+# смены и продолжает работать.
+AGENT_OWN=""
+if [ -f "$AGENT_SH" ]; then
+    for H in @@OWNHOSTS@@; do
+        if grep -qF "://$H/agent/" "$AGENT_SH"; then AGENT_OWN=1; fi
+    done
+fi
+if [ -n "$AGENT_OWN" ]; then
     # Свой агент. Включаем, даже если таймер выключен: его гасил переезд на другую
     # панель, и после возвращения нода молча оставалась без маршрутов.
     systemctl enable --now noderoost-agent.timer >/dev/null 2>&1 \
@@ -631,6 +641,7 @@ def _fill(
     extra: str = "",
     pkgbase: str = "",
     caroot: str = "",
+    own_hosts: str = "",
 ) -> str:
     return (
         tpl.replace("@@VER@@", version)
@@ -638,11 +649,19 @@ def _fill(
         .replace("@@KEY@@", key)
         .replace("@@NAME@@", hostname)
         .replace("@@CAROOT@@", caroot)
+        .replace("@@OWNHOSTS@@", own_hosts)
         .replace("@@EXTRA@@", extra)
         # Корень новой панели к этому месту уже стоит в том же файле.
         .replace("@@AGENTCLEAN@@", CLEANUP if caroot else f"{CLEANUP}\n{CLEANUP_CA}")
         .replace("@@PKGBASE@@", pkgbase)
     )
+
+
+def _own_hosts(server_url: str, aliases: str) -> str:
+    """Имена control-сервера, нынешнее и прежние, списком для скрипта. Все, что не
+    похоже на имя, отбрасываем: строка попадает в скрипт, который идет от root."""
+    names = [n.split("://", 1)[-1].rstrip("/") for n in [server_url, *re.split(r"[\s,]+", aliases)]]
+    return " ".join(dict.fromkeys(n for n in names if re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?", n)))
 
 
 def build_script(
@@ -687,6 +706,7 @@ def build_script(
         extra=" ".join(flags),
         pkgbase=pkgbase,
         caroot=ca_block(os_name, ca_pem),
+        own_hosts=_own_hosts(server_url, getattr(settings, "headscale_server_aliases", "")),
     )
 
 # --- Установка сертификата CA одной командой (для машин, которые уже в сети) ---

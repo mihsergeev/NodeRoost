@@ -3,6 +3,7 @@ config + ключи) и настройками панели (app_settings + уч
 бэкап НЕ идут — они восстанавливаются сами."""
 
 import asyncio
+import errno
 import gzip
 import io
 import json
@@ -32,6 +33,7 @@ BACKUP_RE = re.compile(r"noderoost-backup-\d{8}-\d{6}(?:-\d{6}-[0-9a-f]{16})?\.t
 # Временный файл _publish_backup: mkstemp дописывает к префиксу 8 символов.
 _STAGED_RE = re.compile(r"\.noderoost-backup-[a-z0-9_]{8}")
 STALE_STAGED_AGE = 3600
+_TMP_PREFIX = "noderoost-snapshot-"  # копии базы headscale в /tmp контейнера
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 _publish_lock = Lock()
 
@@ -58,7 +60,7 @@ def _snapshot_sqlite(src: Path) -> bytes:
     """Консистентный снимок sqlite (online backup API) даже при WAL и записи."""
     if not src.exists():
         return b""
-    fd, tmp_path = tempfile.mkstemp(suffix=".sqlite")
+    fd, tmp_path = tempfile.mkstemp(prefix=_TMP_PREFIX, suffix=".sqlite")
     os.close(fd)
     try:
         uri = f"{src.resolve().as_uri()}?mode=ro"
@@ -129,7 +131,7 @@ def _pack_archive(panel: dict, settings: Settings, now: datetime) -> bytes:
 
 
 def _verify_sqlite(snapshot: BinaryIO) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix=_TMP_PREFIX) as tmp:
         path = Path(tmp) / "db.sqlite"
         head = snapshot.read(len(_SQLITE_MAGIC))
         if head != _SQLITE_MAGIC:
@@ -251,6 +253,45 @@ def cleanup_staged(data_dir: str, max_age: float = STALE_STAGED_AGE) -> int:
     return removed
 
 
+def cleanup_snapshots(max_age: float = STALE_STAGED_AGE) -> None:
+    """То же для копий базы headscale: /tmp живет до пересоздания контейнера."""
+    now = time.time()
+    for path in Path(tempfile.gettempdir()).glob(f"{_TMP_PREFIX}*"):
+        try:
+            if now - path.lstat().st_mtime < max_age:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError:
+            continue
+
+
+def _publish(staged: str, path: str) -> None:
+    """Готовый архив - под своим именем, не заменяя существующий."""
+    try:
+        os.link(staged, path)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    # Каталог бэкапов на другом диске: ссылку между ними не сделать. Копируем под
+    # скрытым именем и переименовываем - читатели не увидят половину архива.
+    fd, near = tempfile.mkstemp(prefix=".noderoost-backup-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb") as out, open(staged, "rb") as src:
+            shutil.copyfileobj(src, out)
+            out.flush()
+            os.fsync(out.fileno())
+        if os.path.lexists(path):
+            raise FileExistsError(path)
+        os.rename(near, path)
+    except BaseException:
+        os.unlink(near)
+        raise
+
+
 def prune_backups(d: str, keep: int, current: str) -> None:
     # keep приходит из настроек; нечисловое значение (старый архив, правка
     # руками) не должно ни ронять публикацию, ни стирать все прежние архивы:
@@ -274,6 +315,8 @@ def _publish_backup(d: str, archive: bytes, stamp: str, keep: int) -> tuple[str,
     # Временный файл вне каталога, который читают панель и offsite. mkstemp
     # сразу закрывает права до 0600. Публикация через link не заменяет существующий архив.
     cleanup_staged(os.path.dirname(d))
+    cleanup_staged(d)
+    cleanup_snapshots()
     fd, staged = tempfile.mkstemp(prefix=".noderoost-backup-", dir=os.path.dirname(d))
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -289,7 +332,7 @@ def _publish_backup(d: str, archive: bytes, stamp: str, keep: int) -> tuple[str,
                 filename = f"noderoost-backup-{stamp}-{secrets.token_hex(8)}.tar.gz"
                 path = os.path.join(d, filename)
                 try:
-                    os.link(staged, path)
+                    _publish(staged, path)
                 except FileExistsError:
                     continue
                 break

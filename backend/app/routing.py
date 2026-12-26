@@ -56,6 +56,18 @@ def _parse_ts(raw: str | None) -> datetime | None:
         return None
 
 
+def only_edited(want, base, now) -> list[str]:
+    """Список после правки: к текущему применяется только то, что изменили в этом
+    окне. Иначе открытое раньше окно возвращало доступ, отозванный в другом.
+    Без base (прежний API) список ставится целиком."""
+    if base is None:
+        return list(want)
+    want, base, now = list(want), set(base), list(now)
+    return [x for x in want if x in now or x not in base] + [
+        x for x in now if x not in base and x not in want
+    ]
+
+
 def canonical_ip(raw: str) -> str:
     """IPv4-адрес или сеть в канонической форме, иначе пусто.
 

@@ -298,7 +298,7 @@ def test_restore_rejects_broken_sqlite_before_docker(tmp_path, monkeypatch, snap
         ["sh", str(script), str(archive), str(tmp_path)], capture_output=True, check=False,
     )
     assert result.returncode == 1
-    assert "db.sqlite в архиве повреждён" in result.stderr.decode("utf-8")
+    assert "db.sqlite в архиве повреждён" in (result.stdout + result.stderr).decode("utf-8")
 
 
 async def test_backup_loop_reloads_config_while_waiting(session_factory, monkeypatch):

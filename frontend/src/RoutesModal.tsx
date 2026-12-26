@@ -109,11 +109,14 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
 
   // true - сохранено; ошибку показывает сама, чтобы addRoute не стирал ввод
   async function saveAgent(routes: string[], exitNode: boolean): Promise<boolean> {
+    if (!agent) return false
+    // список на момент правки, а не на момент ввода пароля
+    const seen = { routes: agent.routes, exit_node: agent.exit_node }
     setBusy(true)
     setSaving(true)
     setError(null)
     try {
-      const saved = await stepUp.run(stepUpTexts, () => setAgent(node.id, routes, exitNode))
+      const saved = await stepUp.run(stepUpTexts, () => setAgent(node.id, routes, exitNode, seen))
       loadSeq.current += 1  // ответ на сохранение свежее любого поллинга
       setAgentCfg(saved)
       // Окно не закрываем: раньше оно закрывалось после каждого маршрута

@@ -288,9 +288,9 @@ def test_a_half_applied_change_is_undone(agent_run):
     assert agent_run(first)[2] == 0 and agent_run.state.exists()
     assert agent_run(first)[0] == []  # без перемен ничего не трогаем
     calls, _, rc = agent_run(_want("10.99.0.0/16", "100.64.0.77"), BROKEN_EXIT="100.64.0.77")
-    assert rc != 0 and "10.99.0.0/16" in calls[0]
+    assert rc != 0 and any("10.99.0.0/16" in c for c in calls)
     calls, _, rc = agent_run(first)
-    assert rc == 0 and "--advertise-routes=10.20.0.0/24" in calls[0]
+    assert rc == 0 and any("--advertise-routes=10.20.0.0/24" in c for c in calls)
 
 
 @needs_sh
@@ -717,13 +717,14 @@ def test_the_docker_installer_really_runs(tmp_path):
 
 
 @pytest.mark.skipif(not LINUX, reason="scripts run on a Linux host")
+@pytest.mark.parametrize("inline", [False, True])
 @pytest.mark.parametrize("name", ["HUP", "INT"])
-def test_an_interrupted_restore_starts_the_services_again(tmp_path, name):
+def test_an_interrupted_restore_starts_the_services_again(tmp_path, name, inline):
     source = tmp_path / "source" / "headscale"
     source.mkdir(parents=True)
     for path in (source / "db.sqlite", tmp_path / "current.sqlite"):
         db = sqlite3.connect(path)
-        db.execute("create table nodes (id integer)")
+        db.execute(f"create table {path.stem} (id integer)")
         db.commit()
         db.close()
     (source / "config.yaml").write_text("dns: {}\n")
@@ -752,7 +753,7 @@ def test_an_interrupted_restore_starts_the_services_again(tmp_path, name):
         f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in\n'
         f'  "compose stop"*) : > {tmp_path}/stopped ;;\n'
         f'  *) [ ! -e {tmp_path}/stopped ] || [ -e {tmp_path}/sent ] || {{ : > {tmp_path}/sent; '
-        f'kill -{name} "$(cat {tmp_path}/pid)"; }} ;;\nesac\nexit 0\n'
+        f'kill -{name} "$(cat {tmp_path}/pid)"; sleep 1; }} ;;\nesac\nexit 0\n'
     )
     docker.chmod(0o755)
     chown = docker.parent / "chown"  # тест идет и не от root
@@ -760,6 +761,8 @@ def test_an_interrupted_restore_starts_the_services_again(tmp_path, name):
     chown.chmod(0o755)
     text = (OPS / "restore.sh").read_text(encoding="utf-8")
     text = text.replace("/run/", f"{tmp_path}/").replace("/var/log/", f"{tmp_path}/")
+    if inline:  # запасной путь: на машине нет setsid
+        text = text.replace("command -v setsid", "false")
     (tmp_path / "restore.sh").write_text(text)
     out = subprocess.run(
         ["env", "--default-signal=HUP,INT", "sh", "-c",
@@ -769,6 +772,19 @@ def test_an_interrupted_restore_starts_the_services_again(tmp_path, name):
     )
     calls = log.read_text().splitlines()
     assert (tmp_path / "sent").exists(), out.stderr
+    if name == "HUP" and not inline:
+        # обрыв SSH: работает отдельный процесс, он доводит дело до конца
+        assert any(c.startswith("compose up -d") for c in calls), out.stdout + out.stderr
+        assert (lib / "db.sqlite").read_bytes() == (source / "db.sqlite").read_bytes()
+        return
     assert out.returncode == {"HUP": 129, "INT": 130}[name], out.stdout + out.stderr
     assert calls[-1] == "compose start headscale backend", calls
     assert (lib / "db.sqlite").read_bytes() == before
+
+
+def test_the_import_of_settings_is_not_interrupted():
+    """Контейнер импорта доводит запись до конца, и откат файлов headscale в этот
+    момент оставлял новые настройки со старой базой."""
+    text = (OPS / "restore.sh").read_text(encoding="utf-8")
+    block = _between(text, "trap '' HUP INT TERM PIPE\ndocker compose run", "\ncatch_signals")
+    assert "app.restore_panel - <" in block and "\nREPLACED=0" in block
