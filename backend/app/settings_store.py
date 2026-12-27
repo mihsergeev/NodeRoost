@@ -1144,6 +1144,19 @@ async def set_agents_silent_sent(session: AsyncSession, ids: list[str]) -> None:
     await _set_raw(session, AGENTS_SILENT_KEY, json.dumps(ids))
 
 
+# Алерты, которые ждут повтора (см. alerts.load_unsure). В бэкап не попадают: после
+# восстановления архива пришли бы сообщения о давно прошедшем.
+ALERTS_UNSENT_KEY = "alerts_unsent"
+
+
+async def get_alerts_unsent(session: AsyncSession) -> str:
+    return await _get_raw(session, ALERTS_UNSENT_KEY) or "[]"
+
+
+async def set_alerts_unsent(session: AsyncSession, raw: str) -> None:
+    await _set_raw(session, ALERTS_UNSENT_KEY, raw)
+
+
 async def get_backup_failed_sent(session: AsyncSession) -> bool:
     return await _get_raw(session, BACKUP_FAILED_KEY) == "1"
 

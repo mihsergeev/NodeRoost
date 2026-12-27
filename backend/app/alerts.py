@@ -1,10 +1,11 @@
 """Алерты (Telegram / вебхук): security-события + падение/восстановление нод."""
 
 import html
+import json
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy import select
@@ -126,10 +127,14 @@ SILENT_TRIES = 3
 # нет, и то, судьба чего неизвестна. Канал, который принимает, но отвечает позже таймаута, и мертвый канал за своим прокси отсюда выглядят одинаково: первый
 # получал бы «офлайн» каждую минуту, во втором сообщение пропало бы совсем. Поэтому
 # после SILENT_TRIES попыток цикл идет дальше, а сообщение повторяем все реже, пока
-# канал не ответит. В памяти: перезапуск панели их забывает.
+# канал не ответит. Копия лежит в базе: перезапуск панели их не теряет.
 _unsure: list[dict] = []
 RESEND_AFTER = (5 * 60, 20 * 60, 60 * 60, 4 * 60 * 60)
 MAX_UNSURE = 50
+# Панель пролежала дольше - прежние сообщения уже не новость.
+UNSURE_MAX_AGE = timedelta(days=1)
+# Что из очереди лежит в базе. None = после старта ее еще не читали.
+_stored: str | None = None
 
 
 def _key(text: str) -> str:
@@ -188,6 +193,7 @@ def _later(channel: str, text: str, link: str | None) -> None:
     """Сообщение для этого канала повторит resend_unsure."""
     now = time.monotonic()
     _unsure.append({"channel": channel, "text": text, "link": link, "sent": now,
+                    "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "tries": 0, "next": now + RESEND_AFTER[0]})
     mine = [item for item in _unsure if item["channel"] == channel]
     if len(mine) > MAX_UNSURE:  # предел у каждого канала свой: мертвый не вытеснит чужие
@@ -197,6 +203,45 @@ def _later(channel: str, text: str, link: str | None) -> None:
 def _forget_item(item: dict) -> None:
     """Пока ждали ответа, сообщение мог вытеснить из очереди предел MAX_UNSURE."""
     _unsure[:] = [other for other in _unsure if other is not item]
+
+
+async def load_unsure(session: AsyncSession) -> None:
+    """Один раз после старта: вернуть в очередь то, что не успели повторить до
+    перезапуска. Пробуем сразу, а потраченные попытки помним: иначе панель, которая
+    перезапускается по кругу, слала бы одно и то же без конца."""
+    global _stored
+    if _stored is not None:
+        return
+    raw = await settings_store.get_alerts_unsent(session)
+    now, mono = datetime.now(timezone.utc), time.monotonic()
+    back = []
+    try:
+        for item in json.loads(raw):
+            age = now - _aware(datetime.fromisoformat(item["at"]))
+            if age > UNSURE_MAX_AGE or not 0 <= int(item["tries"]) < len(RESEND_AFTER):
+                continue
+            back.append({
+                "channel": str(item["channel"]), "text": str(item["text"]), "link": item["link"],
+                "at": item["at"], "tries": int(item["tries"]), "next": mono,
+                "sent": mono - max(0.0, age.total_seconds()),
+            })
+    except (ValueError, TypeError, KeyError):
+        log.warning("очередь алертов в базе не читается, начинаю новую")
+    _unsure[:0] = back
+    _stored = raw
+
+
+async def save_unsure(session: AsyncSession) -> None:
+    """Записать очередь в базу, если она изменилась."""
+    global _stored
+    await load_unsure(session)
+    raw = json.dumps(
+        [{k: item[k] for k in ("channel", "text", "link", "at", "tries")} for item in _unsure],
+        ensure_ascii=False,
+    )
+    if raw != _stored:
+        await settings_store.set_alerts_unsent(session, raw)
+        _stored = raw
 
 
 async def send_alert(

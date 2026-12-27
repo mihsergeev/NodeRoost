@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models import AppSetting, User
+from app.settings_store import ALERTS_UNSENT_KEY
 
 BACKUP_RE = re.compile(r"noderoost-backup-\d{8}-\d{6}(?:-\d{6}-[0-9a-f]{16})?\.tar\.gz")
 # Временный файл _publish_backup: mkstemp дописывает к префиксу 8 символов.
@@ -82,6 +83,7 @@ async def build_archive(session: AsyncSession, settings: Settings) -> bytes:
         "app_settings": [
             {"key": r.key, "value": r.value}
             for r in await session.scalars(select(AppSetting))
+            if r.key != ALERTS_UNSENT_KEY
         ],
         "users": [
             {

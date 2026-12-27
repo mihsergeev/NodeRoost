@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.api.agent import cuts_sessions
 from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.deps import CurrentUser, NodeIdPath, SessionDep
-from app.hs_client import HeadscaleError, get_client
+from app.hs_client import HeadscaleClient, HeadscaleError, get_client
 from app.hs_util import hs_call, norm_ts, require_hs
 from app.models import NodeMetricSample
 from app.nodekind import editable_tags, effective_kind, is_online, node_tags
@@ -835,14 +835,17 @@ async def _reconnect_node(
         if started is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         name, entry = started
+        previous = str(entry.get("key_id") or "")
         for n in await hs_call(client.get_nodes()):
             # Машина уже вернулась по первому ключу и ждет переноса настроек:
             # новый ключ в записи отвязал бы их от нее.
             if str((n.get("preAuthKey") or {}).get("id") or "") == entry.get("key_id"):
                 raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
-        return await _issue_reconnect(
+        issued = await _issue_reconnect(
             node_id, name, entry["roles"], dict(entry.get("meta") or {}), body, user, session
         )
+        await _withdraw_key(session, client, previous)
+        return issued
     # Заметка и правила за занятым id - прежней машины: перенос отдал бы их
     # новой (noderefs).
     await noderefs.refuse_taken(session, [node], {node_id})
@@ -867,6 +870,19 @@ async def _reconnect_node(
     # шлюза привязан к старому id — новый назначит коллектор.
     roles = [t for t in node_tags(node) if not t.startswith(exitvia.GATEWAY_TAG_PREFIX)]
     return await _issue_reconnect(node_id, name, roles, None, body, user, session, node)
+
+
+async def _withdraw_key(session: SessionDep, client: HeadscaleClient, key_id: str) -> None:
+    """Погасить ключ прошлой попытки: настройки ноды ждут уже нового, а по старому
+    скрипту до конца часа вошла бы вторая машина с теми же ролями. Не вышло - он
+    остается в списке приглашений, где его можно отозвать."""
+    try:
+        if any(str(k.get("id") or "") == key_id for k in await client.list_preauthkeys()):
+            await client.delete_preauthkey(key_id)
+    except HeadscaleError:
+        log.warning("прежний ключ переподключения %s не удален", key_id)
+        return
+    await settings_store.drop_invite(session, key_id)
 
 
 async def _issue_reconnect(

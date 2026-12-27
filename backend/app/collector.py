@@ -453,7 +453,10 @@ async def collector_loop(
         try:
             async with session_factory() as session:
                 cfg = await settings_store.get_alert_config(session, settings)
+                await alerts.load_unsure(session)
             await alerts.resend_unsure(cfg)
+            async with session_factory() as session:
+                await alerts.save_unsure(session)
         except Exception:  # noqa: BLE001 — повтор алертов не должен ронять цикл
             log.exception("ошибка повтора алертов")
         await asyncio.sleep(interval)

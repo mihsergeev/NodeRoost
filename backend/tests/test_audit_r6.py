@@ -117,6 +117,17 @@ async def _reconnectable(client, monkeypatch):
         if hs.nodes.pop(nid, None) is None:
             raise HeadscaleError("node not found", status_code=404)
 
+    async def list_keys():
+        return [{"id": str(201 + i)} for i in range(len(keys)) if str(201 + i) not in hs.deleted_keys]
+
+    async def delete_key(kid):
+        if hs.keys_down:
+            raise HeadscaleError("headscale недоступен")
+        hs.deleted_keys.append(kid)
+
+    hs.deleted_keys, hs.keys_down = [], False
+    monkeypatch.setattr(hs, "list_preauthkeys", list_keys, raising=False)
+    monkeypatch.setattr(hs, "delete_preauthkey", delete_key, raising=False)
     monkeypatch.setattr(hs, "get_node", read)
     monkeypatch.setattr(hs, "ensure_user", ensure_user, raising=False)
     monkeypatch.setattr(hs, "create_preauthkey", create_key, raising=False)
@@ -137,7 +148,10 @@ async def test_reconnect_can_be_repeated_after_a_lost_answer(client, monkeypatch
     assert second.json()["hostname"] == "gateway"
     assert "hskey-auth-2" in second.json()["script"]
     assert keys == [["tag:edge"], ["tag:edge"]]
+    # по первому скрипту вошла бы вторая машина с теми же ролями
+    assert hs.deleted_keys == [first.json()["key_id"]]
     async with factory() as session:
+        assert [i["key_id"] for i in await settings_store.list_invites(session)] == [second.json()["key_id"]]
         _name, entry = await settings_store.pending_reconnect(session, "73")
     assert entry["key_id"] == second.json()["key_id"]
     assert entry["meta"]["description"] == "шлюз"
@@ -147,7 +161,19 @@ async def test_reconnect_can_be_repeated_after_a_lost_answer(client, monkeypatch
                       "preAuthKey": {"id": entry["key_id"]}}
     third = await client.post("/api/nodes/73/reconnect", headers=headers, json=body)
     assert third.status_code == 404, third.text
-    assert len(keys) == 2
+    assert len(keys) == 2 and len(hs.deleted_keys) == 1
+
+
+async def test_previous_key_that_was_not_deleted_stays_in_the_list(client, monkeypatch):
+    hs, headers, _keys = await _reconnectable(client, monkeypatch)
+    body = {"os": "linux", "password": ADMIN_PASSWORD}
+    first = await client.post("/api/nodes/73/reconnect", headers=headers, json=body)
+    hs.keys_down = True
+    second = await client.post("/api/nodes/73/reconnect", headers=headers, json=body)
+    assert second.status_code == 200, second.text
+    async with client._transport.app.state.session_factory() as session:
+        shown = {i["key_id"] for i in await settings_store.list_invites(session)}
+    assert shown == {first.json()["key_id"], second.json()["key_id"]}
 
 
 async def test_reconnect_of_unknown_node_is_still_404(client, monkeypatch):

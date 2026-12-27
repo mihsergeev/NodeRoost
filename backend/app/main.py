@@ -23,7 +23,7 @@ from app.api import (
     routing as routing_api,
     settings as settings_api,
 )
-from app import geoip
+from app import alerts, geoip
 from app.access_expiry import access_expiry_loop
 from app.autobackup import backup_loop
 from app.bootstrap import ensure_admin
@@ -42,6 +42,15 @@ _NO_STORE_PREFIXES = ("/api/", "/join/", "/agent/", "/ca/")
 
 _WEAK_SECRETS = {"", "changeme", "dev-insecure-change-me"}
 _WEAK_PASSWORDS = {"", "changeme", "admin"}
+
+
+async def _save_alerts(session_factory) -> None:
+    """Алерты, поставленные в очередь после последнего цикла коллектора."""
+    try:
+        async with asyncio.timeout(5), session_factory() as session:  # Docker ждет 10 секунд
+            await alerts.save_unsure(session)
+    except Exception:  # noqa: BLE001 - база недоступна, остановке это не помеха
+        log.warning("очередь алертов при остановке не сохранена", exc_info=True)
 
 
 def _enforce_secrets(settings) -> None:
@@ -111,6 +120,7 @@ def create_app() -> FastAPI:
         backup_task.cancel()
         routing_task.cancel()
         expiry_task.cancel()
+        await _save_alerts(session_factory)
         await engine.dispose()
 
     # доки/схему API отдаём только в debug — в проде не раскрываем поверхность API

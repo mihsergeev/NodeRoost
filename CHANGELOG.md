@@ -5,6 +5,13 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.44.1] - 2026-12-27
+
+### Fixed
+
+- Alerts waiting to be repeated were lost when the panel restarted, for example during an upgrade. They are now kept in the database, and after a start the panel tries to send them right away. The number of attempts is not reset, and messages older than a day are not sent. The queue is not included in backups: otherwise restoring an archive would send old messages.
+- Repeating "Reconnect" for a node that had not come back yet left the previous key working until it expired, up to an hour. A second machine with the roles of that node could join with the first script. The previous key is now deleted as soon as the new one is issued. If Headscale does not delete it, the invitation stays in the list, where it can be revoked.
+
 ## [0.44.0] - 2026-12-27
 
 ### Added

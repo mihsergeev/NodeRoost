@@ -299,6 +299,7 @@ def hook(monkeypatch):
     state = SimpleNamespace(now=1000.0, error=None, got=[], cfg={"webhook": "https://hook.example.test/x"})
     monkeypatch.setattr(alerts, "_silent", {})
     monkeypatch.setattr(alerts, "_unsure", [])
+    monkeypatch.setattr(alerts, "_stored", None)
     monkeypatch.setattr(alerts.time, "monotonic", lambda: state.now)
 
     async def request(method, url, json=None, **k):
@@ -435,6 +436,110 @@ async def test_dead_channel_does_not_push_out_messages_of_the_other(two):
         alerts._later("webhook", text, None)
     assert len(alerts._unsure) == alerts.MAX_UNSURE + 1
     assert ("telegram", "важное") in await two.resend(301)
+
+
+@pytest.fixture
+def restart(hook, session_factory, monkeypatch):
+    """Остановить панель и поднять ее через столько-то секунд: в памяти пусто, а
+    time.monotonic() начинается заново."""
+    from datetime import datetime, timedelta, timezone
+
+    from app import alerts
+    from app.main import _save_alerts
+
+    clock = SimpleNamespace(now=datetime(2026, 12, 27, 12, tzinfo=timezone.utc))
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.now
+
+    monkeypatch.setattr(alerts, "datetime", _Now)
+
+    async def go(after=60):
+        await _save_alerts(session_factory)
+        monkeypatch.setattr(alerts, "_unsure", [])
+        monkeypatch.setattr(alerts, "_stored", None)
+        clock.now += timedelta(seconds=after)
+        hook.now = 5.0
+        async with session_factory() as s:
+            await alerts.load_unsure(s)
+
+    return go
+
+
+async def test_restart_does_not_lose_messages_waiting_for_a_repeat(two, restart):
+    from app import alerts
+
+    two.fail["webhook"] = two.refused
+    assert await two.send("web-1 офлайн") is False
+    await restart(3600)
+    assert "1 ч назад" in f"{alerts._fmt_minutes(int((two.now - alerts._unsure[0]['sent']) // 60))} назад"
+    two.fail.clear()
+    assert await two.resend() == [("webhook", "web-1 офлайн")]
+    await restart()
+    assert not alerts._unsure
+
+
+async def test_restarts_do_not_reset_the_number_of_repeats(two, restart):
+    from app import alerts
+
+    two.fail["webhook"] = two.refused
+    await two.send("web-1 офлайн")
+    sent = 0
+    for _ in range(10):
+        await restart()
+        sent += len(await two.resend())
+    assert sent == len(alerts.RESEND_AFTER)
+
+
+async def test_messages_older_than_a_day_are_not_repeated(two, restart):
+    from app import alerts
+
+    two.fail["webhook"] = two.refused
+    await two.send("web-1 офлайн")
+    await restart(2 * 24 * 3600)
+    assert not alerts._unsure
+
+
+async def test_message_queued_before_the_first_read_is_kept(two, restart, session_factory, monkeypatch):
+    """Вход заблокировали сразу после старта, раньше первого цикла коллектора."""
+    from app import alerts
+
+    alerts._later("webhook", "первое", None)
+    await restart()
+    monkeypatch.setattr(alerts, "_unsure", [])
+    monkeypatch.setattr(alerts, "_stored", None)
+    alerts._later("webhook", "второе", None)
+    await restart()
+    assert [i["text"] for i in alerts._unsure] == ["первое", "второе"]
+
+
+@pytest.mark.parametrize("raw", ["не json", "{}", "[1]", '[{"channel": "webhook"}]', "null"])
+async def test_unreadable_queue_does_not_stop_alerts(two, session, raw):
+    from app import alerts, settings_store
+
+    await settings_store.set_alerts_unsent(session, raw)
+    await alerts.load_unsure(session)
+    alerts._later("webhook", "web-1 офлайн", None)
+    await alerts.save_unsure(session)
+    assert "web-1 офлайн" in await settings_store.get_alerts_unsent(session)
+
+
+async def test_waiting_messages_are_not_in_the_backup(session, tmp_path):
+    import io
+    import json
+    import tarfile
+
+    from app import backup, settings_store
+    from app.config import Settings
+
+    await settings_store.set_alerts_unsent(session, '["web-1 офлайн"]')
+    await settings_store.set_hs_down_sent(session, True)
+    archive = await backup.build_archive(session, Settings(data_dir=str(tmp_path)))
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        keys = [r["key"] for r in json.load(tar.extractfile("panel.json"))["app_settings"]]
+    assert keys == [settings_store.HS_DOWN_KEY]
 
 
 # --- то, что прежние проверки не держали ---
