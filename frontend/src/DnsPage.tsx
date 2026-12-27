@@ -285,6 +285,18 @@ export function DnsPage({ onUnauthorized }: Props) {
     accept(next)
   }
 
+  // Сертификат нода забирает в течение минуты, а страница писала «заказан» до
+  // перезагрузки, и ошибка выпуска тоже не показывалась.
+  const issuing = !!recs?.records.some((r) => r.cert && r.enabled && r.cert_status === 'issuing')
+  const refresh = useEffectEvent(() => {
+    if (!busy && !srvBusy) getDnsRecords().then(showRecs, () => {})
+  })
+  useEffect(() => {
+    if (!issuing) return
+    const id = setInterval(refresh, 15_000)
+    return () => clearInterval(id)
+  }, [issuing])
+
   // Ответ потерялся, а корень мог смениться: показываем тот, что на сервере, -
   // отпечаток на этой странице сверяют с поставленным.
   function caFailed(err: unknown) {

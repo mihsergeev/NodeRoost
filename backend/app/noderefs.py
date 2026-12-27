@@ -294,7 +294,7 @@ async def _forget_reused(session: AsyncSession, node_id: str) -> None:
         await settings_store.set_agent_all(session, agents)
 
 
-async def _status_names(session: AsyncSession) -> dict[str, str]:
+async def status_names(session: AsyncSession) -> dict[str, str]:
     """Ноды, которые коллектор видел в прошлом цикле (таблица статусов), с
     именами. При первом обновлении с версии без отпечатков это единственная история."""
     from app.models import NodeStatus
@@ -345,7 +345,7 @@ async def prune(
         # нечего: достаточно обновить отпечаток.
         stale &= refs
         # Кого панель видела живым: отпечатки и прошлые статусы коллектора.
-        names = await _status_names(session) if absent else {}
+        names = await status_names(session) if absent else {}
         seen = set(state["fp"]) | names.keys()
 
         gone: dict[str, dict] = {}
@@ -410,6 +410,8 @@ async def prune(
         held = sorted(held)
         new_hold = bool(set(held) - prev_held)
 
+        lapsed = await settings_store.lapsed_reconnects(session) if confirmed else {}
+        labels = {nid: lapsed.get(nid) or gone[nid].get("name") or "" for nid in confirmed}
         for nid in confirmed:
             await _forget(session, nid)
             gone.pop(nid, None)
@@ -453,11 +455,14 @@ async def prune(
             "оставлены, проверьте headscale",
         )
     for nid in confirmed:
-        log.warning("нода %s удалена мимо панели - ссылки на нее сняты", nid)
+        why = (
+            "переподключение не завершили за сутки" if nid in lapsed
+            else "нода удалена в headscale мимо панели"
+        )
+        log.warning("нода %s: %s - ссылки на нее сняты", nid, why)
         await audit.record(
             session, AUDIT_USER, "node_refs_cleanup", nid,
-            "нода удалена в headscale мимо панели: правила, заметки, направления, "
-            "агент и имена сняты",
+            f"{labels[nid]}: {why}, правила, заметки, направления, агент и имена сняты".removeprefix(": "),
         )
     return confirmed
 

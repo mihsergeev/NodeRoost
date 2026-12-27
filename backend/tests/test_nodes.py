@@ -310,13 +310,13 @@ async def test_roles_restore_previous_tags_and_policy_after_final_push_fails(cli
 
 
 @pytest.mark.usefixtures("stepped_up")
-async def test_cannot_remove_last_server_role_from_gateway(client, monkeypatch):
+async def test_gateway_without_its_last_role_stays_a_server(client, monkeypatch):
     hs, headers = await _policy_nodes(client, monkeypatch)
     gateway = await client.post("/api/nodes/70/meta", headers=headers, json={"exit_gateway": True})
     assert gateway.status_code == 200, gateway.text
     removed = await client.post("/api/nodes/70/tags", headers=headers, json={"tags": []})
-    assert removed.status_code == 400, removed.text
-    assert set(hs.nodes["70"]["tags"]) == {"tag:servers", "tag:xgw-70"}
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["kind"] == "server" and hs.nodes["70"]["tags"] == ["tag:xgw-70"]
 
 
 @pytest.mark.usefixtures("stepped_up")

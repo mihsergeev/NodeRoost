@@ -31,7 +31,6 @@ export function BulkGrantModal({
   const { close, resolve } = useHostResolution(onClose)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useModalDismiss(close, saving)
 
   const [who, setWho] = useState<Set<string>>(new Set())
   const [targets, setTargets] = useState<Set<string>>(new Set())
@@ -55,6 +54,11 @@ export function BulkGrantModal({
   const [destErr, setDestErr] = useState<string | null>(null)
   const [portTouched, setPortTouched] = useState(false)
   const term = useTerm()
+  const quit = () => {
+    if ((who.size || targets.size || dest.trim()) && !window.confirm(t('Закрыть окно? Несохраненное пропадет.'))) return
+    close()
+  }
+  useModalDismiss(quit, saving)
 
   const allTargets = destKind === 'all'
 
@@ -256,7 +260,7 @@ export function BulkGrantModal({
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Выдать доступ')}</h3>
-          <button className="ghost" onClick={close} disabled={saving}>
+          <button className="ghost" onClick={quit} disabled={saving}>
             {t('Закрыть')}
           </button>
         </div>
@@ -445,7 +449,7 @@ export function BulkGrantModal({
 
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-actions">
-          <button className="ghost" onClick={close} disabled={saving}>
+          <button className="ghost" onClick={quit} disabled={saving}>
             {t('Отмена')}
           </button>
           <button onClick={apply} disabled={!canApply}>

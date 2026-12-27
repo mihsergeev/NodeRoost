@@ -47,7 +47,14 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
-  const dismiss = useModalDismiss(onClose, saving || testing)
+  // то, что лежит на сервере: по нему видно, есть ли несохраненное
+  const [stored, setStored] = useState('')
+  const form = JSON.stringify([token, chat, apiUrl, webhook, delay])
+  const close = () => {
+    if (loadState === 'loaded' && form !== stored && !window.confirm(t('Закрыть окно? Несохраненное пропадет.'))) return
+    onClose()
+  }
+  const dismiss = useModalDismiss(close, saving || testing)
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -60,6 +67,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
     setWebhook(c.webhook)
     setDelay(c.down_delay_minutes ?? 0)
     setRevision(c.revision)
+    setStored(JSON.stringify([c.telegram_token, c.telegram_chat, c.telegram_api, c.webhook, c.down_delay_minutes ?? 0]))
   }
 
   function handleError(err: unknown) {
@@ -159,7 +167,7 @@ export function AlertsModal({ onClose, onUnauthorized }: Props) {
       >
         <div className="clients-head">
           <h3 id={titleId}>{t('Алерты')}</h3>
-          <button className="ghost" onClick={onClose} disabled={busy}>
+          <button className="ghost" onClick={close} disabled={busy}>
             {t('Закрыть')}
           </button>
         </div>

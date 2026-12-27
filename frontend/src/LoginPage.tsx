@@ -4,10 +4,12 @@ import { BrandLockup } from './Logo'
 import { useI18n } from './i18n'
 
 type Props = {
+  // панель открыта, но сервер больше не принимает токен
+  sessionEnded?: boolean
   onLogin: () => void
 }
 
-export function LoginPage({ onLogin }: Props) {
+export function LoginPage({ sessionEnded = false, onLogin }: Props) {
   const { t } = useI18n()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -78,6 +80,9 @@ export function LoginPage({ onLogin }: Props) {
       <form className="card login-card" onSubmit={submit}>
         <BrandLockup />
         <h2>{t('Вход в панель')}</h2>
+        {sessionEnded && !error && (
+          <p className="muted small" role="status">{t('Сессия закончилась, войдите снова.')}</p>
+        )}
         <label>
           {t('Логин')}
           <input

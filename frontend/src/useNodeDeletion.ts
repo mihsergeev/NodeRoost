@@ -82,5 +82,10 @@ export function useNodeDeletion(onUnauthorized: () => void) {
     }
   }
 
-  return { pending, remove, clear }
+  // Передумали удалять, или id уже у другой ноды: карточку убираем.
+  function forget(id: string) {
+    update(id)
+  }
+
+  return { pending, remove, forget, clear }
 }

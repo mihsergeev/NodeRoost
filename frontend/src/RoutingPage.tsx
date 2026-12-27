@@ -15,6 +15,7 @@ import {
   type Node,
 } from './api'
 import { useI18n } from './i18n'
+import { setUnsaved } from './unsaved'
 import { parsePorts } from './aclrules'
 import { portHint, portLabel } from './aclui'
 import { StepUpCancelled, agentSetupTexts, useStepUp } from './StepUpModal'
@@ -68,6 +69,12 @@ export function RoutingPage({ onUnauthorized }: Props) {
   const [fix, setFix] = useState<{ node: string; cmd: string } | null>(null)
   const [copied, setCopied] = useState(false)
   const loadSeq = useRef(0)
+  // Набранное направление пропадало при переходе в другой раздел без вопроса.
+  const typed = !!dst.trim()
+  useEffect(() => {
+    setUnsaved(typed)
+    return () => setUnsaved(false)
+  }, [typed])
 
   const handle = useCallback(
     (err: unknown) => {

@@ -101,10 +101,16 @@ curl -fsSL https://raw.githubusercontent.com/mihsergeev/NodeRoost/main/ops/insta
 ```bash
 cd /opt/noderoost
 sudo nano .env          # NODEROOST_ALLOW_IPS=203.0.113.10 198.51.100.0/24
+# проверка: с опечаткой Caddy не запустится, а с ним и control-сервер
+sudo docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
 sudo docker compose up -d caddy
 ```
 
-Адреса перечисляются через пробел, годятся и одиночные, и подсети. Проверить
+Со своим caddy-docker-proxy (`compose.caddy.yml`) сервиса `caddy` нет: там
+достаточно `sudo docker compose up -d frontend`. Нужен именно `up -d`:
+`docker compose restart` файл `.env` не перечитывает.
+
+Адреса перечисляются через пробел (не через запятую), годятся и одиночные, и подсети. Проверить
 просто: с чужого адреса панель перестанет отвечать (соединение оборвётся), а
 control-сервер продолжит работать — ноды это не заденет.
 
@@ -172,7 +178,8 @@ curl -fsSL https://hs.example.com/join/<токен> | sudo sh
 
 Скрипт по этой ссылке ставит клиент Tailscale нужной версии, подключает машину к
 вашему control-серверу и кладёт корень панели в доверенные. Ссылка живёт час —
-столько же, сколько одноразовый ключ внутри неё. Сам скрипт панель показывает
+столько же, сколько одноразовый ключ внутри неё, а после первого скачивания - ещё
+10 минут, чтобы повторить сорвавшийся запуск. Сам скрипт панель показывает
 рядом, если хочется прочитать его перед запуском.
 
 Ссылка ушла не туда? Пока по ней никто не подключился, приглашение видно вверху
@@ -253,7 +260,7 @@ curl -fsSL https://hs.example.com/join/<токен> | sudo sh
 
 ## Что дальше
 
-- **Смените пароль** и включите второй фактор: ⚙ → Сменить пароль, ⚙ → Двухфакторный вход.
+- **Смените пароль** и включите второй фактор: ⚙ → Сменить пароль, ⚙ → Двухфакторная аутентификация.
 - **Проверьте доступы.** Сразу после установки не разрешено ничего: пока не
   выдали правило, ноды друг друга не видят.
 - **Настройте алерты** (⚙ → Алерты): Telegram или вебхук. Приходят при падении
@@ -303,6 +310,7 @@ cd /opt/noderoost && sudo ops/update.sh
 `offsite.env` и достаньте архив:
 
 ```bash
+sudo apt-get install -y restic
 sudo sh -c '. /lib65/noderoost/offsite.env; restic restore latest --target /root/nr'
 sudo find /root/nr -name '*.tar.gz' | sort | tail -3
 cd /opt/noderoost && sudo ops/restore.sh /root/nr/ПУТЬ/К/АРХИВУ.tar.gz
@@ -541,7 +549,8 @@ sudo docker compose restart headscale
 
 **Панель не видит headscale (`headscale: unconfigured`).** Не заполнен
 `NODEROOST_HEADSCALE_API_KEY` в `.env`. Создать:
-`sudo docker compose exec headscale headscale apikeys create --expiration 3650d`.
+`sudo docker compose exec headscale headscale apikeys create --expiration 3650d`,
+вписать в `.env` и применить: `sudo docker compose up -d backend`.
 
 **Имя внутри сети резолвится, но сайт не открывается: `ERR_HTTP2_PROTOCOL_ERROR`
 (в curl — `Empty reply from server`).** Так выглядит сервис, который сам решает,

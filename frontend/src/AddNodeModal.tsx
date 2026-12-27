@@ -129,7 +129,8 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         setReused(s.reused_from || null)
         setBusyName((s.name_busy && s.node?.name) || null)
         enrolled()
-        if (kind === 'server' && s.node && !isTaken && !cancelled) {
+        // агент есть только для Linux
+        if (kind === 'server' && result.os === 'linux' && s.node && !isTaken && !cancelled) {
           try {
             const agent = await agentSetup(s.node.id)
             if (active()) setAgentCmd(agent.setup_oneline)
@@ -178,7 +179,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
       setError(err instanceof Error ? err.message : t('Ошибка'))
     }
     onEnrolled()
-    if (kind !== 'server') return
+    if (kind !== 'server' || result?.os !== 'linux') return
     try {
       setAgentCmd((await loadSetup(id)).setup_oneline)
     } catch (err) {
@@ -326,9 +327,9 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
                     : t('Выполните скрипт на ноде под root. Ключ одноразовый.')}
             </p>
             <p className="muted small">
-              {t('Пока создан только одноразовый ключ. Нода появится в списке, когда подключится.')}
+              {t('Пока создан только одноразовый ключ. Нода появится в списке, когда подключится. Ссылка действует час, а после первого запуска - 10 минут на повтор.')}
               {' '}
-              {t('Окно можно закрыть: нода появится в том разделе, из которого ее добавили.')}
+              {t('Окно можно закрыть: имя и раздел нода получит сама, когда подключится. Сервер, который уже был в сети, останется сервером: перевести его в устройства можно в карточке.')}
             </p>
             {os === 'windows' && (
               <p className="muted small">

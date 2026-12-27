@@ -32,6 +32,7 @@ const EN: Record<string, string> = {
   'Логин': 'Login',
   'Пароль': 'Password',
   'Неверный логин или пароль': 'Wrong login or password',
+  'Сессия закончилась, войдите снова.': 'Your session has ended, please sign in again.',
   'Код из приложения (2FA)': 'Code from the app (2FA)',
   'Неверный код 2FA': 'Invalid 2FA code',
 
@@ -108,10 +109,10 @@ const EN: Record<string, string> = {
 
   // --- добавление ноды (enroll) ---
   'Скрипт подключения готов': 'Enrollment script ready',
-  'Пока создан только одноразовый ключ. Нода появится в списке, когда подключится.':
-    'So far only a one-time key was issued. The node will appear in the list once it connects.',
-  'Окно можно закрыть: нода появится в том разделе, из которого ее добавили.':
-    'You can close this window: the node will appear in the section it was added from.',
+  'Пока создан только одноразовый ключ. Нода появится в списке, когда подключится. Ссылка действует час, а после первого запуска - 10 минут на повтор.':
+    'So far only a one-time key was issued. The node will appear in the list once it connects. The link works for an hour, and for 10 minutes after the first run in case you need to repeat it.',
+  'Окно можно закрыть: имя и раздел нода получит сама, когда подключится. Сервер, который уже был в сети, останется сервером: перевести его в устройства можно в карточке.':
+    'You can close this window: the node gets its name and section by itself once it connects. A server that was already in the network stays a server: it can be moved to devices in its card.',
   'Сессия закончилась до сохранения. Правка восстановлена: проверьте ее и сохраните.':
     'The session ended before saving. Your changes are restored: check them and save.',
   'У одной из строк нет имени: впишите его или удалите строку.':
@@ -653,6 +654,19 @@ const EN: Record<string, string> = {
   'Через какую ноду': 'Through which node',
   'Введите имя ноды': 'Enter a node name',
   'Новый скрипт': 'New script',
+  'Убрать «{name}» насовсем? Ее правила доступа, маршруты и заметка снимутся.':
+    'Remove “{name}” for good? Its access rules, routes and note will be deleted.',
+  'Прежняя запись ноды уже удалена, ее настройки и права ждут машину. Прошлый скрипт перестанет работать.':
+    'The old node record is already deleted; its settings and permissions are waiting for the machine. The previous script will stop working.',
+  'Окно можно закрыть. Пока нода не вернулась, новый скрипт можно получить над списком нод.':
+    'You can close this window. Until the node is back, you can get a new script above the node list.',
+  'переподключение: ссылка больше не действует, а нода не вернулась. Ее настройки панель хранит еще сутки.':
+    'reconnect: the link no longer works and the node has not come back. The panel keeps its settings for one more day.',
+  'Не удалять': 'Do not delete',
+  'Убрать доступ {who} ({port})?': 'Remove access {who} ({port})?',
+  'Убрать маршрут {cidr}? Ноды перестанут ходить на эти адреса через «{name}».':
+    'Remove route {cidr}? Nodes will stop reaching these addresses through "{name}".',
+  'Закрыть окно? Несохраненное пропадет.': 'Close the window? Unsaved changes will be lost.',
   'Срок ключа вышел, нода не подключилась. Получите новый скрипт.':
     'The key has expired and the node has not connected. Get a new script.',
   'Панель не прислала скрипт, а прежняя запись ноды могла быть уже удалена. Нажмите «Переподключить» еще раз.':
@@ -814,7 +828,7 @@ const EN: Record<string, string> = {
   'Настроить': 'Configure',
   'Подписывает': 'Signs',
   'Эти DNS-серверы отвечают за публичные поддомены под переопределенными именами. Если поле пустое, такие запросы получают NXDOMAIN. Опция «Использовать только эти серверы» также направляет к ним остальные DNS-запросы.':
-    'These DNS servers resolve public subdomains below overridden names. With an empty list those queries receive NXDOMAIN. Use only these servers also sends other DNS queries to them.',
+    'These DNS servers resolve public subdomains below overridden names. With an empty list those queries receive NXDOMAIN. Use these servers only also sends other DNS queries to them.',
   'Примените настройки, чтобы обновить старые маршруты DNS.': 'Apply the settings to update legacy DNS routes.',
   'Ноды панель обслуживает сама. Машину, которую подключали руками, проще всего научить доверять одной командой — она снимет прежний сертификат панели и поставит текущий:':
     'Nodes are handled by the panel itself. A machine you joined by hand is easiest to teach with a single command — it removes the panel’s previous certificate and installs the current one:',
@@ -869,10 +883,10 @@ const EN: Record<string, string> = {
   // --- переподключение ноды ---
   'Переподключить': 'Reconnect',
   'Переподключить «{name}»': 'Reconnect “{name}”',
-  'Переподключить «{name}»? Её текущая запись будет удалена, и после запуска скрипта на ноде она подключится заново с новым IP.':
-    'Reconnect “{name}”? Its current record is deleted; after running the script on the node it reconnects with a new IP.',
-  'Нода будет удалена из headscale и получит новый IP из текущего диапазона при повторном подключении. Имя и владелец сохранятся.':
-    'The node is removed from headscale and gets a new IP from the current range on reconnect. Its name and owner are kept.',
+  'Переподключить «{name}»? Связь с нодой через сеть оборвется сразу, еще до запуска скрипта, а новый IP она получит после него. Зайти на нее нужно по внешнему адресу или через консоль.':
+    'Reconnect “{name}”? The node drops off the network right away, before the script is run, and gets a new IP after it. You will need to reach it by its external address or through a console.',
+  'Нода будет удалена из headscale и получит новый IP из текущего диапазона при повторном подключении. Имя и владелец сохранятся. Связь с ней через сеть оборвется сразу, поэтому зайдите на нее по внешнему адресу или через консоль.':
+    'The node is removed from headscale and gets a new IP from the current range on reconnect. Its name and owner are kept. It drops off the network right away, so log in to it by its external address or through a console.',
   'Готовлю…': 'Preparing…',
   'Переподключена ✓ — новый IP: {ip}': 'Reconnected ✓ — new IP: {ip}',
   'Ждём переподключения ноды — статус обновится сам…': 'Waiting for the node to reconnect — status updates automatically…',

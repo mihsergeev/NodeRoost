@@ -149,7 +149,15 @@ function App() {
     setAuthed(false)
   }, [])
 
+  // Панель сменялась формой входа без объяснений: похоже на поломку.
+  const [sessionEnded, setSessionEnded] = useState(false)
+  const endSession = useCallback(() => {
+    clearSession()
+    setSessionEnded(true)
+  }, [clearSession])
+
   async function logout() {
+    setSessionEnded(false)
     setSigningOut(true)
     const controller = new AbortController()
     const deadline = setTimeout(() => controller.abort(), 10000)
@@ -168,7 +176,7 @@ function App() {
     }
   }
 
-  const deletions = useNodeDeletion(clearSession)
+  const deletions = useNodeDeletion(endSession)
 
   // Вышли в соседней вкладке - выходим и здесь: иначе ноды и показанные ключи
   // остаются на экране. Смена пароля и 2FA там же только меняет токен, новый
@@ -189,7 +197,7 @@ function App() {
   }, [])
 
   const nodePageProps = {
-    onUnauthorized: clearSession,
+    onUnauthorized: endSession,
     openNodeId: deepNodeId,
     onOpened: () => {
       setDeepNodeId(null)
@@ -214,10 +222,10 @@ function App() {
       })
       .catch((err) => {
         if (controller.signal.aborted || getToken() !== token) return
-        if (err instanceof ApiError && err.status === 401) clearSession()
+        if (err instanceof ApiError && err.status === 401) endSession()
       })
     return () => controller.abort()
-  }, [authed, clearSession])
+  }, [authed, endSession])
 
   useEffect(() => {
     document.title = authed && companyName ? `${companyName} · NodeRoost` : 'NodeRoost'
@@ -354,16 +362,16 @@ function App() {
 
       {authed ? (
         view === 'access' ? (
-          <AccessPage onUnauthorized={clearSession} />
+          <AccessPage onUnauthorized={endSession} />
         ) : view === 'routing' ? (
-          <RoutingPage key={navSeq} onUnauthorized={clearSession} />
+          <RoutingPage key={navSeq} onUnauthorized={endSession} />
         ) : view === 'dns' ? (
-          <DnsPage key={navSeq} onUnauthorized={clearSession} />
+          <DnsPage key={navSeq} onUnauthorized={endSession} />
         ) : view === 'settings' ? (
           <SettingsPage
             companyName={companyName}
             onCompanyNameChange={setCompanyName}
-            onUnauthorized={clearSession}
+            onUnauthorized={endSession}
           />
         ) : view === 'devices' ? (
           <NodesPage key={'device-' + navSeq} kind="device" {...nodePageProps} />
@@ -373,26 +381,32 @@ function App() {
       ) : signingOut ? (
         <p className="muted" role="status">{t('Выход…')}</p>
       ) : (
-        <LoginPage onLogin={() => setAuthed(true)} />
+        <LoginPage
+          sessionEnded={sessionEnded}
+          onLogin={() => {
+            setSessionEnded(false)
+            setAuthed(true)
+          }}
+        />
       )}
 
       {twoFaOpen && (
-        <TwoFAModal onClose={() => setTwoFaOpen(false)} onUnauthorized={clearSession} />
+        <TwoFAModal onClose={() => setTwoFaOpen(false)} onUnauthorized={endSession} />
       )}
 
       {pwOpen && (
-        <PasswordModal onClose={() => setPwOpen(false)} onUnauthorized={clearSession} />
+        <PasswordModal onClose={() => setPwOpen(false)} onUnauthorized={endSession} />
       )}
 
       {alertsOpen && (
-        <AlertsModal onClose={() => setAlertsOpen(false)} onUnauthorized={clearSession} />
+        <AlertsModal onClose={() => setAlertsOpen(false)} onUnauthorized={endSession} />
       )}
 
       {backupsOpen && (
-        <BackupsModal onClose={() => setBackupsOpen(false)} onUnauthorized={clearSession} />
+        <BackupsModal onClose={() => setBackupsOpen(false)} onUnauthorized={endSession} />
       )}
 
-      {logsOpen && <LogsModal onClose={() => setLogsOpen(false)} onUnauthorized={clearSession} />}
+      {logsOpen && <LogsModal onClose={() => setLogsOpen(false)} onUnauthorized={endSession} />}
     </main>
   )
 }

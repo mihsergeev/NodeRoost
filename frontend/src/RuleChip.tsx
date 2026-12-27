@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { serverNow, type AclRule, type AclSelector, type Node } from './api'
 import { leftText } from './aclrules'
-import { selLabel } from './aclui'
+import { portLabel, selLabel } from './aclui'
 import { useI18n } from './i18n'
 
 // Доступ в списке: кто или куда, остаток срока и заметка. Нажатие открывает
@@ -53,7 +53,18 @@ export function RuleChip({
         disabled={disabled}
         aria-label={t('Убрать доступ')}
         title={t('Убрать доступ')}
-        onClick={onRemove}
+        // Крестик рядом с надписью: промах снимал доступ вместе со сроком и заметкой.
+        onClick={() => {
+          if (
+            window.confirm(
+              t('Убрать доступ {who} ({port})?', {
+                who: `«${selLabel(sel, nodes, t)}»`,
+                port: portLabel(rule.ports, t),
+              }),
+            )
+          )
+            onRemove()
+        }}
       >
         ×
       </button>

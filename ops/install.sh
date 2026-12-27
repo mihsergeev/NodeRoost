@@ -21,7 +21,7 @@ umask 022
 
 REPO_URL="https://github.com/mihsergeev/NodeRoost.git"
 RAW_URL="https://raw.githubusercontent.com/mihsergeev/NodeRoost/main"
-DIR="/opt/noderoost"
+DIR=""
 PANEL_DOMAIN=""
 HS_DOMAIN=""
 # No default on purpose: the panel is the control plane of the whole network, and
@@ -56,7 +56,8 @@ Optional:
   --open-to-world        let anyone reach the panel's login page instead of
                          --allow-ips. Only the password stands between the
                          internet and the control plane - avoid it
-  --dir PATH             where to install (default /opt/noderoost)
+  --dir PATH             where to install (default /opt/noderoost, or the panel this
+                         script lies in when you run its own ops/install.sh)
   --version TAG          image version (default: latest release)
   --build                build images from source instead of pulling
   --ufw                  configure the firewall: allow only SSH (the ports sshd
@@ -87,6 +88,16 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || die "root required: run with sudo"
+# Скрипт готовой панели, запущенный из другого каталога, заводил рядом вторую, пустую,
+# и ее контейнеры вставали на место рабочих: имя проекта у compose одно.
+if [ -z "$DIR" ]; then
+    DIR=/opt/noderoost
+    SELF="${BASH_SOURCE[0]:-}"
+    if [ -f "$SELF" ]; then
+        SELF="$(cd "$(dirname "$SELF")/.." && pwd -P)"
+        if [ -f "$SELF/compose.yml" ] && [ -f "$SELF/.env" ]; then DIR="$SELF"; fi
+    fi
+fi
 # Свой каталог вместо предсказуемых имён в общем /tmp: установщик идёт под root.
 NRTMP="$(mktemp -d)"
 NRLOG="$NRTMP/docker.log"
@@ -101,7 +112,7 @@ if [ "$OPEN_WORLD" -eq 1 ]; then
     [ -z "$ALLOW_IPS" ] || die "--allow-ips and --open-to-world are mutually exclusive"
     ALLOW_IPS="0.0.0.0/0 ::/0"
     warn "the panel will accept logins from anywhere: only the password protects the control plane"
-    warn "set NODEROOST_ALLOW_IPS in $DIR/.env and restart caddy once you know your address"
+    warn "once you know your address, set NODEROOST_ALLOW_IPS in $DIR/.env and run: docker compose up -d"
 elif [ -z "$ALLOW_IPS" ]; then
     usage
     die "--allow-ips is missing (or pass --open-to-world to let anyone reach the login page)"
@@ -163,6 +174,15 @@ is_version() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; }
 if [ -n "$VERSION" ]; then
     VERSION="${VERSION#v}"
     is_version "$VERSION" || die "--version is not a release tag: $VERSION"
+fi
+
+if [ ! -f "$DIR/.env" ] && command -v docker >/dev/null 2>&1; then
+    for c in $(docker ps -aq --filter label=com.docker.compose.project="$(basename "$DIR" | tr A-Z a-z)" 2>/dev/null </dev/null || true); do
+        OTHER="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$c" 2>/dev/null </dev/null || true)"
+        if [ -n "$OTHER" ] && [ "$OTHER" != "$DIR" ] && [ -f "$OTHER/.env" ]; then
+            die "a panel is already installed in $OTHER - add --dir $OTHER (a second one in $DIR would replace its containers)"
+        fi
+    done
 fi
 
 # ── 1. Docker ─────────────────────────────────────────────────────────────
@@ -274,13 +294,21 @@ fi
 # Работаем с ТЕГА релиза, а не с вершины main: на main лежат коммиты
 # между релизами, образов для них в реестре нет, а compose.yml и скрипты
 # оказывались новее того, что выкатывалось образом.
-if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null 2>&1; then
+# Свои коммиты (правленый Caddyfile) остаются: переход на тег молча убирал их из каталога.
+if [ -f .env ] && [ -n "$(git rev-list -n 1 HEAD --not --tags --remotes=origin 2>/dev/null </dev/null)" ]; then
+    warn "$DIR has commits of your own - staying on them, not on v$VERSION"
+elif git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null 2>&1; then
     git -c advice.detachedHead=false checkout -q "v$VERSION" </dev/null \
         || die "could not check out v$VERSION"
     ok "sources at v$VERSION"
 else
     warn "tag v$VERSION not found - using the current checkout"
 fi
+
+# Панель старее установщика: без этих файлов он обрывался на середине, уже поменяв .env.
+for f in ops/data-owner.sh ops/ipv6-net.sh ops/install-alert-helper.sh; do
+    [ -f "$f" ] || die "v$VERSION is too old for this installer (no $f). An existing panel: run sudo $DIR/ops/update.sh first. A new one: pass a newer --version"
+done
 
 # ── 3. Конфигурация ───────────────────────────────────────────────────────
 mkdir -p data/postgres data/headscale/config data/headscale/lib data/headscale/run \
@@ -361,6 +389,7 @@ env_aliases() {
     env_set "$1" "$out"
 }
 
+NEW_ENV=0
 if [ -f .env ]; then
     ok ".env already exists — secrets left untouched"
     # Права чиним и существующему файлу: установки, сделанные раньше, держали
@@ -448,6 +477,7 @@ COMPOSE_FILE=compose.yml:compose.tls.yml
 EOF
     chmod 600 .new.env
     mv -f .new.env .env
+    NEW_ENV=1
     ok ".env written"
 fi
 
@@ -519,7 +549,7 @@ ok "headscale is answering"
 # установке молча не работают бэкапы и колонка с версией клиента в карточках.
 ops/data-owner.sh >/dev/null || die "could not set the owner of ./data"
 
-if ! grep -q '^NODEROOST_HEADSCALE_API_KEY=.\+' .env; then
+if ! grep -q '^NODEROOST_HEADSCALE_API_KEY=[^[:cntrl:]]' .env; then
     say "Creating a headscale API key for the panel"
     # || true: иначе упавший exec под pipefail завершал скрипт молча, без строки ниже.
     KEY="$("${COMPOSE[@]}" exec -T headscale headscale apikeys create --expiration 3650d 2>/dev/null </dev/null | tail -1 | tr -d '\r' || true)"
@@ -643,19 +673,39 @@ if [ "$UFW" = 1 ]; then
     fi
 fi
 
-ADMIN_USER="$(grep '^NODEROOST_ADMIN_USER=' .env | cut -d= -f2- || true)"
-ADMIN_PASS="$(grep '^NODEROOST_ADMIN_PASSWORD=' .env | cut -d= -f2- || true)"
+# Имя, которое еще не ведет сюда, - самая частая причина, почему панель не открывается.
+for d in "$PANEL_DOMAIN" "$HS_DOMAIN"; do
+    FOUND="$(getent ahosts "$d" 2>/dev/null </dev/null | awk '!seen[$1]++ {print $1}' | tr '\n' ' ' || true)"
+    case " $FOUND" in
+        *" $PUBLIC_IP "*) ;;
+        *) warn "$d points to ${FOUND:-nothing}, this server is $PUBLIC_IP: no certificate until DNS is right."
+           case " $(echo $SERVICES) " in
+               *" caddy "*) warn "Then run: cd $DIR && sudo docker compose restart caddy" ;;
+           esac ;;
+    esac
+done
+
+# Пароль в .env - только первый: на готовой панели он давно сменен, и показывать его
+# значило выдавать неверный.
+if [ "$NEW_ENV" = 1 ]; then
+    ACCESS="  Login:           $(env_get NODEROOST_ADMIN_USER)
+  Password:        $(env_get NODEROOST_ADMIN_PASSWORD)
+
+  The password also sits in $DIR/.env — change it in the panel and turn on the
+  second factor."
+else
+    ACCESS="
+  Login and password are unchanged: the first password is in $DIR/.env,
+  and if the current one is lost, see \"Locked out\" in docs/install.md."
+fi
 cat <<EOF
 
   NodeRoost is installed.
 
   Panel:           https://$PANEL_DOMAIN
   Control server:  https://$HS_DOMAIN
-  Login:           $ADMIN_USER
-  Password:        $ADMIN_PASS
-
-  The password also sits in $DIR/.env — change it in the panel and turn on the
-  second factor. Let's Encrypt issues the certificates on the first request: if
+$ACCESS
+  Let's Encrypt issues the certificates on the first request: if
   the page does not open straight away, wait half a minute and reload.
 
   Next: "Add server" in the panel hands you the command to join a node.

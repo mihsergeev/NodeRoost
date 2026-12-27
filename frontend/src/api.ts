@@ -420,6 +420,22 @@ export function listGoneNodes(): Promise<GoneNode[]> {
   return api<GoneNode[]>('/api/nodes/gone')
 }
 
+// Начатое переподключение: прежняя запись ноды удалена, машина еще не вернулась.
+export type Reconnecting = {
+  id: string  // прежний id: по нему выдают новый скрипт
+  name: string
+  key_id: string
+  until: string  // срок ссылки; настройки ноды панель хранит еще сутки
+}
+
+export function dropReconnecting(id: string): Promise<void> {
+  return api<void>(`/api/nodes/reconnecting/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function listReconnecting(): Promise<Reconnecting[]> {
+  return api<Reconnecting[]>('/api/nodes/reconnecting')
+}
+
 export function forgetGoneNodes(ids: string[]): Promise<{ forgotten: string[] }> {
   return api<{ forgotten: string[] }>('/api/nodes/gone/forget', {
     method: 'POST',
@@ -1045,6 +1061,15 @@ export const OS_TABS: { os: NodeOs; label: string }[] = [
   { os: 'macos', label: 'macOS' },
   { os: 'android', label: 'Android' },
 ]
+
+/** Вкладка ОС по тому, что нода сообщила о себе («Ubuntu 24.04», «Windows 11»). */
+export function osTab(os: string): NodeOs {
+  const s = os.toLowerCase()
+  if (s.includes('windows')) return 'windows'
+  if (s.includes('android')) return 'android'
+  if (s.includes('mac') || s.includes('darwin')) return 'macos'
+  return 'linux'
+}
 
 export type EnrollResult = {
   os: string

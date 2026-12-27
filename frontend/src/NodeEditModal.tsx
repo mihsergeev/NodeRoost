@@ -75,7 +75,11 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
   const [error, setError] = useState<string | null>(null)
   const [partial, setPartial] = useState(false)
   // часть правок уже на сервере: закрытие тоже должно обновить список
-  const close = partial ? onSaved : onClose
+  const close = () => {
+    if (edited && !window.confirm(t('Закрыть окно? Несохраненное пропадет.'))) return
+    if (partial) onSaved()
+    else onClose()
+  }
   const dismiss = useModalDismiss(close, busy)
   // Снимок формы и результаты её собственных сохранений. Фоновый опрос может
   // менять props, пока окно открыто, но это не правки пользователя.

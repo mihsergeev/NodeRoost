@@ -93,7 +93,7 @@ class TestUfwKeepsSsh(unittest.TestCase):
         self.ufw_log = root / "ufw.log"
         self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                         TEST_UFW_LOG=str(self.ufw_log))
-        section = re.search(r"^# ── 6\. Фаервол.*?(?=^ADMIN_USER=)", _install_text(),
+        section = re.search(r"^# ── 6\. Фаервол.*?(?=^# Имя, которое еще не ведет)", _install_text(),
                             re.S | re.M)
         assert section, "в install.sh нет раздела фаервола"
         self.script = f"set -euo pipefail\n{_install_defs()}\nUFW=1\n{section.group(0)}"
@@ -583,7 +583,7 @@ class TestInstallNoSilentExit(unittest.TestCase):
 
     def test_failed_api_key_command_says_so(self):
         block = _between(_install_text(),
-                         "if ! grep -q '^NODEROOST_HEADSCALE_API_KEY=.\\+' .env; then",
+                         "if ! grep -q '^NODEROOST_HEADSCALE_API_KEY=[^[:cntrl:]]' .env; then",
                          '    ok "key written to .env"\nfi\n')
         _write_exe(self.bin / "docker", "#!/bin/sh\necho 'service \"headscale\" is not running' >&2\nexit 1\n")
         (self.root / ".env").write_text("NODEROOST_HEADSCALE_API_KEY=\n", encoding="utf-8")

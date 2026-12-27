@@ -6,6 +6,7 @@ import {
   isNoAnswer,
   keyExpired,
   OS_TABS,
+  osTab,
   reconnectNode,
   type EnrollResult,
   type Node,
@@ -17,17 +18,20 @@ import { useModalDismiss } from './useModalDismiss'
 import { StepUpCancelled, useStepUp } from './StepUpModal'
 
 type Props = {
-  node: Node
+  node: Pick<Node, 'id' | 'name' | 'os'>
+  // запись ноды уже удалена прошлой попыткой: нужен только новый скрипт
+  started?: boolean
   onClose: () => void
-  onDone: () => void
+  // нода вернулась: у нее новый id
+  onDone: (id: string) => void
   onUnauthorized: () => void
 }
 
-export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props) {
+export function ReconnectModal({ node, started: startedBefore = false, onClose, onDone, onUnauthorized }: Props) {
   const { t } = useI18n()
   const titleId = useId()
   const stepUp = useStepUp(onUnauthorized)
-  const [os, setOs] = useState<NodeOs>('linux')
+  const [os, setOs] = useState<NodeOs>(() => osTab(node.os))
   const [busy, setBusy] = useState(false)
   // Пока ключ готовится, окно не закрываем: запись ноды уже удаляется, а
   // одноразовый скрипт показать было бы негде.
@@ -37,6 +41,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
   const dismiss = useModalDismiss(close)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<EnrollResult | null>(null)
+  const [started, setStarted] = useState(startedBefore)
   const [newIp, setNewIp] = useState<string | null>(null)
   // одноразовый ключ просрочен, а нода так и не вернулась
   const [expired, setExpired] = useState(false)
@@ -58,7 +63,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
           // старой карточки здесь могла бы перезаписать более свежую правку.
           alive = false
           setNewIp(s.node.ip_addresses.find((ip) => !ip.includes(':')) ?? '—')
-          onDone()
+          onDone(s.node.id)
         } else if (alive && keyExpired(result)) setExpired(true)
       } catch (err) {
         if (alive && getToken() === token && err instanceof ApiError && err.status === 401) {
@@ -79,9 +84,10 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
 
   async function start() {
     if (
+      !started &&
       !window.confirm(
         t(
-          'Переподключить «{name}»? Её текущая запись будет удалена, и после запуска скрипта на ноде она подключится заново с новым IP.',
+          'Переподключить «{name}»? Связь с нодой через сеть оборвется сразу, еще до запуска скрипта, а новый IP она получит после него. Зайти на нее нужно по внешнему адресу или через консоль.',
           { name: node.name },
         ),
       )
@@ -102,6 +108,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
           () => reconnectNode(node.id, os),
         ),
       )
+      setStarted(true)
     } catch (err) {
       if (err instanceof StepUpCancelled) return
       if (err instanceof ApiError && err.status === 401) {
@@ -150,7 +157,9 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
         {!result ? (
           <>
             <p className="muted small">
-              {t('Нода будет удалена из headscale и получит новый IP из текущего диапазона при повторном подключении. Имя и владелец сохранятся.')}
+              {started
+                ? t('Прежняя запись ноды уже удалена, ее настройки и права ждут машину. Прошлый скрипт перестанет работать.')
+                : t('Нода будет удалена из headscale и получит новый IP из текущего диапазона при повторном подключении. Имя и владелец сохранятся. Связь с ней через сеть оборвется сразу, поэтому зайдите на нее по внешнему адресу или через консоль.')}
             </p>
             <div className="field">
               <span>{t('Операционная система')}</span>
@@ -173,7 +182,7 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
                 {t('Отмена')}
               </button>
               <button onClick={start} disabled={busy}>
-                {busy ? t('Готовлю…') : t('Переподключить')}
+                {busy ? t('Готовлю…') : started ? t('Новый скрипт') : t('Переподключить')}
               </button>
             </div>
           </>
@@ -187,6 +196,9 @@ export function ReconnectModal({ node, onClose, onDone, onUnauthorized }: Props)
                   : os === 'android'
                     ? t('На Android скрипта нет — выполните шаги в приложении Tailscale. Ключ одноразовый.')
                     : t('Выполните скрипт на ноде под root. Ключ одноразовый.')}
+            </p>
+            <p className="muted small">
+              {t('Окно можно закрыть. Пока нода не вернулась, новый скрипт можно получить над списком нод.')}
             </p>
             {result.join_cmd ? (
               <>

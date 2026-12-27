@@ -78,7 +78,7 @@ def test_join_key_is_not_an_argument(os_name):
     text = enroll.build_script(os_name, _S, "authkey-abc", "web-1")
     assert text.count("authkey-abc") == 1
     assert '--authkey="$KEY"' not in text
-    assert text.count('--authkey="file:$NRTMP/key"') == 2
+    assert text.count('--authkey="file:$NRTMP/key"') == 1
 
 
 def test_client_is_installed_after_daemon():

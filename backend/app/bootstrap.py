@@ -88,5 +88,5 @@ async def ensure_admin(
             )
             log.warning(
                 "АВАРИЙНЫЙ СБРОС пароля админа выполнен — удалите "
-                "NODEROOST_ADMIN_PASSWORD_RESET из .env и перезапустите"
+                "NODEROOST_ADMIN_PASSWORD_RESET из .env и выполните docker compose up -d backend"
             )

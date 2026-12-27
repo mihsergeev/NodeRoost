@@ -547,6 +547,15 @@ class EnrollStatusOut(BaseModel):
     name_busy: bool = False
 
 
+class ReconnectingOut(BaseModel):
+    """Начатое переподключение: прежней записи ноды нет, машина не вернулась."""
+
+    id: str
+    name: str
+    key_id: str
+    until: str
+
+
 class InviteOut(BaseModel):
     """Выданное приглашение, по которому никто еще не подключился. Без ссылки и
     ключа: они показаны один раз, под паролем."""

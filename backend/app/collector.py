@@ -149,6 +149,9 @@ async def collect_once(
         if await settings_store.claim_pending_meta(session, raw, prepare_gateway):
             await policy_apply.apply_policy(session, client, settings)
         if raw:
+            if await enrollkind.keep_roles(session, client, settings, raw):
+                await policy_apply.apply_policy(session, client, settings)
+            await enrollkind.apply_names(session, client, settings, raw)
             await enrollkind.apply(session, client, settings, raw)
         if raw and await _drop_gone_gateways(session, raw):
             await policy_apply.apply_policy(session, client, settings)

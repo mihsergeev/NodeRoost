@@ -104,10 +104,16 @@ The panel runs your whole network and has no business being open to the world.
 ```bash
 cd /opt/noderoost
 sudo nano .env          # NODEROOST_ALLOW_IPS=203.0.113.10 198.51.100.0/24
+# check first: with a typo Caddy does not start, and the control server goes with it
+sudo docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
 sudo docker compose up -d caddy
 ```
 
-Addresses are space-separated; single addresses and subnets both work. Easy to
+With your own caddy-docker-proxy (`compose.caddy.yml`) there is no `caddy` service:
+run `sudo docker compose up -d frontend` instead. It has to be `up -d`:
+`docker compose restart` does not read `.env` again.
+
+Addresses are separated by spaces, not commas; single addresses and subnets both work. Easy to
 verify: from any other address the panel stops answering (the connection is
 dropped) while the control server keeps working — nodes are unaffected.
 
@@ -176,7 +182,8 @@ curl -fsSL https://hs.example.com/join/<token> | sudo sh
 
 The script behind that link installs the pinned Tailscale client, joins the machine
 to your control server and puts the panel's root into its trust store. The link
-lives for an hour — as long as the one-time key inside it. The script itself is
+lives for an hour — as long as the one-time key inside it — and for 10 minutes after
+the first download, enough to repeat a failed run. The script itself is
 shown next to the command for anyone who wants to read it first.
 
 Sent the link to the wrong place? Until a machine has joined with it, the
@@ -238,7 +245,7 @@ is harmless: a node asks the mesh only for the names of the network
 (`*.<base domain>` and the "names inside the network" from the DNS section) and its
 own resolver for everything else.
 
-It is different when DNS servers are set and **Use only these servers** is on: nodes
+It is different when DNS servers are set and **Use these servers only** is on: nodes
 then hand over **all** of their DNS, not just the network names. On Linux that is `~.`
 on the tailscale0 interface, on Windows an NRPT rule for every name. A server
 with its own resolver (corporate split-horizon, cloud, local) then quietly stops
@@ -250,7 +257,7 @@ they know all the names the nodes need.
 
 A public name overridden in the mesh keeps its private answer. For other names
 below that exact name, Tailscale queries the DNS servers configured in the panel,
-even when **Use only these servers** is off. With no servers configured, those names
+even when **Use these servers only** is off. With no servers configured, those names
 receive NXDOMAIN. Sibling domains keep their usual resolver. Queries inside
 private zones stay in the mesh.
 
@@ -310,6 +317,7 @@ If the server is lost, install the panel on a new one (`ops/install.sh`), put
 `offsite.env` back and fetch the archive:
 
 ```bash
+sudo apt-get install -y restic
 sudo sh -c '. /lib65/noderoost/offsite.env; restic restore latest --target /root/nr'
 sudo find /root/nr -name '*.tar.gz' | sort | tail -3
 cd /opt/noderoost && sudo ops/restore.sh /root/nr/PATH/TO/ARCHIVE.tar.gz
@@ -552,7 +560,8 @@ with the command shown there.
 
 **The panel cannot see headscale (`headscale: unconfigured`).**
 `NODEROOST_HEADSCALE_API_KEY` is empty in `.env`. Create one with
-`sudo docker compose exec headscale headscale apikeys create --expiration 3650d`.
+`sudo docker compose exec headscale headscale apikeys create --expiration 3650d`, put it
+into `.env` and apply it with `sudo docker compose up -d backend`.
 
 **A name inside the network resolves, but the site will not open:
 `ERR_HTTP2_PROTOCOL_ERROR` (`Empty reply from server` in curl).** That is what a

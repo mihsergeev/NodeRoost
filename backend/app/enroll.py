@@ -58,7 +58,30 @@ case "$ARCH" in
   *) A="" ;;
 esac
 
+# Без /dev/net/tun служба Tailscale не запускается, и совет «запустите ее» был
+# тупиком: так устроены контейнеры LXC (Proxmox), пока им не разрешили tun.
+[ -c /dev/net/tun ] || modprobe tun 2>/dev/null || true
+no_tun() {
+  [ ! -c /dev/net/tun ] || return 1
+  echo "NodeRoost: на машине нет /dev/net/tun, без него Tailscale не работает." >&2
+  echo "  Если это контейнер LXC, разрешите ему tun на хосте. Proxmox: контейнер -> Resources -> Add ->" >&2
+  echo "  Device Passthrough -> /dev/net/tun, затем перезапустите контейнер и повторите команду." >&2
+}
+
+# У клиента из snap свой /tmp и своя служба: ключ он не прочитает, агент его не увидит.
+case "$(readlink -f "$(command -v tailscale 2>/dev/null)" 2>/dev/null) $(command -v tailscale 2>/dev/null)" in
+  */snap/*|*/bin/snap\ *)
+    echo "NodeRoost: Tailscale стоит из snap, с ним панель не работает. Удалите его (snap remove tailscale)" >&2
+    echo "  и повторите команду: скрипт поставит обычный клиент." >&2
+    exit 1 ;;
+esac
+
 if ! command -v tailscale >/dev/null 2>&1; then
+  if no_tun; then exit 1; fi
+  if ! command -v systemctl >/dev/null 2>&1 && command -v apk >/dev/null 2>&1; then
+    echo "NodeRoost: на Alpine клиент ставится из пакета: apk add tailscale. Поставьте и повторите команду." >&2
+    exit 1
+  fi
   if [ -z "$A" ]; then
     echo "NodeRoost: для процессора $ARCH готового клиента нет — поставьте Tailscale сами и повторите." >&2
     exit 1
@@ -75,7 +98,7 @@ if ! command -v tailscale >/dev/null 2>&1; then
   SRC="@@PKGBASE@@"
   # Зеркало, которое отдало часть файла и замерло, - тоже неудача.
   fetch() { curl -fsSL "$@" --connect-timeout 15 --speed-limit 1000 --speed-time 30; }
-  if ! fetch "$SRC/$PKG" -o "$TMP/ts.tgz"; then
+  if ! fetch "$SRC/$PKG" -o "$TMP/ts.tgz" 2>/dev/null; then
     SRC="https://pkgs.tailscale.com/stable"
     fetch "$SRC/$PKG" -o "$TMP/ts.tgz"
   fi
@@ -124,7 +147,18 @@ if command -v systemctl >/dev/null 2>&1 && systemctl cat tailscaled.service >/de
   if ! systemctl is-active --quiet tailscaled; then
     echo "NodeRoost: служба tailscaled остановлена - запускаю."
     systemctl start tailscaled || {
-      echo "NodeRoost: служба tailscaled не запустилась. Причина: journalctl -u tailscaled -n 30" >&2
+      no_tun || echo "NodeRoost: служба tailscaled не запустилась. Причина: journalctl -u tailscaled -n 30" >&2
+      exit 1
+    }
+    sleep 2
+  fi
+elif command -v rc-service >/dev/null 2>&1 && rc-service -e tailscale 2>/dev/null; then
+  # Alpine: то же самое через OpenRC
+  rc-update add tailscale default >/dev/null 2>&1 || true
+  if ! rc-service -q tailscale status >/dev/null 2>&1; then
+    echo "NodeRoost: служба tailscale остановлена - запускаю."
+    rc-service tailscale start || {
+      no_tun || echo "NodeRoost: служба tailscale не запустилась. Причина: rc-service tailscale start" >&2
       exit 1
     }
     sleep 2
@@ -160,26 +194,7 @@ if [ -f "$AGENT_SH" ]; then
     systemctl stop noderoost-agent.service >/dev/null 2>&1 || true
 fi
 rm -f "$AGENT_STATE"
-# Машину удалили из панели, а клиент на ней работал: обычный up тогда не завершался,
-# хотя нода уже была в сети.
-REAUTH=""
-case "$(tailscale status --json --peers=false 2>/dev/null || true)" in
-  *'"BackendState": "NeedsLogin"'*'"HaveNodeKey": true'*) REAUTH=--force-reauth ;;
-esac
-if ! tailscale up --reset --login-server="$LOGIN" $REAUTH --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
-    if grep -q "force-reauth" "$NRTMP/nr-up.err"; then
-        echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
-        tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@
-    else
-        cat "$NRTMP/nr-up.err" >&2
-        if grep -q "failed to connect to local" "$NRTMP/nr-up.err"; then
-            echo "NodeRoost: служба tailscaled на машине не запущена. Запустите ее и повторите команду." >&2
-        fi
-        rm -f "$NRTMP/nr-up.err"
-        exit 1
-    fi
-fi
-rm -f "$NRTMP/nr-up.err" "$AGENT_STATE"
+@@UP@@rm -f "$NRTMP/nr-up.err" "$AGENT_STATE"
 AGENT_ON=""
 # Своего агента узнаем и по прежним именам control-сервера: он поставлен до их
 # смены и продолжает работать.
@@ -242,7 +257,7 @@ if [ "$REAL" != "$NAME" ]; then
         echo "Переименовать её можно в панели.";;
       *)
         echo "NodeRoost: машина уже была в этой сети как \"$REAL\" ($ADDR) — использована её запись."
-        echo "В панели она останется под своим именем, новая нода \"$NAME\" не появится.";;
+        echo "Панель переименует её в \"$NAME\" в течение минуты, если это имя свободно.";;
     esac
 else
     echo "NodeRoost: нода \"$REAL\" подключена ($ADDR)."
@@ -376,15 +391,17 @@ if ($svc -and $svc.Status -ne 'Running') {
 # раньше проверки кода возврата, даже на предупреждении удачного подключения.
 $ErrorActionPreference = 'Continue'
 # Машину удалили из панели, а клиент на ней работал: обычный up тогда не завершался.
-$reauth = @()
+$reauth = @(@@REAUTH@@)
 $before = "$(& $ts status --json --peers=false 2>$null)"
-if ($before -match '"BackendState":\s*"NeedsLogin"' -and $before -match '"HaveNodeKey":\s*true') { $reauth = @('--force-reauth') }
-$err = & $ts up --reset --login-server=$login @reauth --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
+if (($before -match '"BackendState":\s*"NeedsLogin"' -and $before -match '"HaveNodeKey":\s*true') -or
+    $before -match '"BackendState":\s*"Stopped"') { $reauth = @('--force-reauth') }
+$err = & $ts up --reset --login-server=$login --timeout=120s @reauth --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
 if ($LASTEXITCODE -ne 0) {
-  if ("$err" -match "force-reauth") {
+  if ("$err" -match "without --force-reauth") {
     Write-Host "NodeRoost: машина была подключена к другому control-серверу — переключаю."
-    $err = & $ts up --reset --force-reauth --login-server=$login --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
+    $err = & $ts up --reset --force-reauth --login-server=$login --timeout=120s --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
   }
+  if ("$err" -match 'authkey.*used') { throw "$err`nNodeRoost: по этой команде уже подключили машину. Для каждой машины возьмите в панели свою команду." }
   if ($LASTEXITCODE -ne 0) { throw "$err" }
 }
 $ErrorActionPreference = 'Stop'
@@ -410,11 +427,58 @@ if (-not $real) {
   Write-Host "Переименовать её можно в панели."
 } elseif ($real -ne $name) {
   Write-Host "NodeRoost: машина уже была в этой сети как `"$real`" ($addr) — использована её запись."
-  Write-Host "В панели она останется под своим именем, новая нода `"$name`" не появится."
+  Write-Host "Панель переименует её в `"$name`" в течение минуты, если это имя свободно."
 } else {
   Write-Host "NodeRoost: нода `"$real`" подключена ($addr)."
 }
 }
+"""
+
+# --- вызов tailscale up, общий для Linux и macOS ---
+_UP_SH = r"""# Машину удалили из панели, а клиент на ней работал: обычный up тогда не завершался,
+# хотя нода уже была в сети. После tailscale down up отвечал «готово» по прежней
+# сети, не проверив ключ, и скрипт докладывал о подключении, которого не было.
+REAUTH="@@REAUTH@@"
+case "$(tailscale status --json --peers=false 2>/dev/null || true)" in
+  *'"BackendState": "NeedsLogin"'*'"HaveNodeKey": true'*|*'"BackendState": "Stopped"'*) REAUTH=--force-reauth ;;
+esac
+# Старому клиенту control-сервер не отвечает отказом, и без срока up ждал бы вечно.
+TSV="$(tailscale version 2>/dev/null | head -1 || true)"
+WAIT=120s; OLD=""
+case "$TSV" in 1.[0-9].*|1.[1-7][0-9].*) OLD=1; WAIT=45s ;; esac
+nr_up() {
+    tailscale up --reset --login-server="$LOGIN" --timeout="$WAIT" "$@" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"
+}
+echo "NodeRoost: подключаюсь к $LOGIN"
+UP=1
+nr_up $REAUTH || UP=""
+if [ -z "$UP" ] && grep -q "without --force-reauth" "$NRTMP/nr-up.err"; then
+    echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
+    UP=1
+    nr_up --force-reauth || UP=""
+fi
+if [ -z "$UP" ]; then
+    cat "$NRTMP/nr-up.err" >&2
+    if grep -q "failed to connect to local" "$NRTMP/nr-up.err"; then
+        no_tun || echo "NodeRoost: служба tailscaled на машине не запущена. Запустите ее и повторите команду." >&2
+    elif grep -q "accept-risk=lose-ssh" "$NRTMP/nr-up.err"; then
+        echo "NodeRoost: вы зашли на машину через ту сеть Tailscale, которую меняете, и связь оборвалась бы." >&2
+        echo "  Зайдите по внешнему адресу или через консоль и повторите команду. Ничего не изменено." >&2
+    elif grep -qi "authkey.*used" "$NRTMP/nr-up.err"; then
+        echo "NodeRoost: по этой команде уже подключили машину. Для каждой машины возьмите в панели свою команду." >&2
+    elif grep -qi "authkey.*expired" "$NRTMP/nr-up.err"; then
+        echo "NodeRoost: срок команды вышел. Возьмите в панели новую." >&2
+    elif grep -q "tailscaled server version" "$NRTMP/nr-up.err"; then
+        echo "NodeRoost: Tailscale на машине обновили, а его служба работает прежней версии." >&2
+        echo "  Перезапустите ее (systemctl restart tailscaled) и повторите команду." >&2
+    elif [ -n "$OLD" ]; then
+        echo "NodeRoost: Tailscale $TSV скорее всего слишком старый для этой сети. Обновите его:" >&2
+        echo "  tailscale update (или пакет tailscale через apt, dnf, apk, brew) - и повторите команду." >&2
+    elif grep -qi "timeout" "$NRTMP/nr-up.err"; then
+        echo "NodeRoost: $LOGIN не ответил за $WAIT. Проверьте, что с машины он открывается: curl -I $LOGIN" >&2
+    fi
+    exit 1
+fi
 """
 
 # --- macOS (Терминал, CLI-клиент через Homebrew) ---
@@ -481,26 +545,8 @@ fi
 # или из чужого тайлнета). Tailscale в этом случае отказывается менять сервер и
 # просит --force-reauth — раньше скрипт просто падал с его английской строкой.
 # Пробуем как обычно, а на этом отказе переспрашиваем с force-reauth, сказав почему.
-# Машину удалили из панели, а клиент на ней работал: обычный up тогда не завершался,
-# хотя нода уже была в сети.
-REAUTH=""
-case "$(tailscale status --json --peers=false 2>/dev/null || true)" in
-  *'"BackendState": "NeedsLogin"'*'"HaveNodeKey": true'*) REAUTH=--force-reauth ;;
-esac
-if ! tailscale up --reset --login-server="$LOGIN" $REAUTH --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"; then
-    if grep -q "force-reauth" "$NRTMP/nr-up.err"; then
-        echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
-        tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@
-    else
-        cat "$NRTMP/nr-up.err" >&2
-        if grep -q "failed to connect to local" "$NRTMP/nr-up.err"; then
-            echo "NodeRoost: служба tailscaled на машине не запущена. Запустите ее и повторите команду." >&2
-        fi
-        rm -f "$NRTMP/nr-up.err"
-        exit 1
-    fi
-fi
-rm -f "$NRTMP/nr-up.err"
+no_tun() { return 1; }
+@@UP@@rm -f "$NRTMP/nr-up.err"
 # Докладываем то, ЧТО ЕСТЬ, а не то, что просили. На машине, уже подключённой к
 # этой сети, `tailscale up` возвращает 0 при любом ключе — ключ ей не нужен, и
 # скрипт с просроченным ключом бодро писал «нода подключена», хотя в панели не
@@ -532,7 +578,7 @@ if [ "$REAL" != "$NAME" ]; then
         echo "Переименовать её можно в панели.";;
       *)
         echo "NodeRoost: машина уже была в этой сети как \"$REAL\" ($ADDR) — использована её запись."
-        echo "В панели она останется под своим именем, новая нода \"$NAME\" не появится.";;
+        echo "Панель переименует её в \"$NAME\" в течение минуты, если это имя свободно.";;
     esac
 else
     echo "NodeRoost: нода \"$REAL\" подключена ($ADDR)."
@@ -736,7 +782,7 @@ def build_script(
     без ругани с первой минуты, а не после похода по машинам с файлом."""
     server_url = settings.headscale_server_url or "https://hs.example.com"
     pkgbase = server_url.rstrip("/") + "/pkgs"
-    tpl = _TEMPLATES.get(os_name, _LINUX_TEMPLATE)
+    tpl = _TEMPLATES.get(os_name, _LINUX_TEMPLATE).replace("@@UP@@", _UP_SH)
     # --accept-routes по умолчанию: без него направления («кто → куда через ноду»
     # и полный туннель) молча не действуют на источнике — он игнорирует маршрут,
     # который панель раздаёт и одобряет, и трафик идёт напрямую. В headscale 0.29
@@ -748,8 +794,12 @@ def build_script(
     # в разделе DNS заданы свои DNS-серверы; там об этом и предупреждаем, вместо
     # выбора у каждой ноды по отдельности.
     flags = ["--accept-routes"]
-    if force_reauth:
-        flags.append("--force-reauth")
+    # Не в общих флагах: скрипт добавляет его и сам, а повтор клиент отвергает, и
+    # «Переподключить» падало, если нода уже заметила, что ее запись удалили.
+    reauth = "--force-reauth" if force_reauth else ""
+    if os_name == "windows" and reauth:
+        reauth = f"'{reauth}'"
+    tpl = tpl.replace("@@REAUTH@@", reauth)
     return _fill(
         tpl,
         version=version or settings.tailscale_version,

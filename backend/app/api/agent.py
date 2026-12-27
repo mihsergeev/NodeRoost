@@ -168,8 +168,8 @@ def _out(cfg: dict, wanted_hash: str = "", *, secret: bool = False) -> AgentOut:
         # (до отчётов о применении), либо на ноде его нет, а токен утёк, - и то и
         # другое лечится переустановкой, поэтому молчать об этом нельзя.
         polling_only=alive and not applied_ever,
-        setup_oneline=f"curl -fsSL {url}/setup | sh" if url else "",
-        remove_oneline=f"curl -fsSL {url}/remove | sh" if url else "",
+        setup_oneline=f"curl -fsSL {url}/setup | sudo sh" if url else "",
+        remove_oneline=f"curl -fsSL {url}/remove | sudo sh" if url else "",
         # Агент, поставленный до появления новой возможности, о ней не знает и
         # молча её игнорирует. Пока панель этого не показывала, выглядело это как
         # «включил — ничего не произошло». Свежие агенты обновляются сами.
@@ -530,9 +530,16 @@ async def _state_body(session, node_id: str, cfg: dict) -> str:
 
 @public_router.get("/agent/{token}/setup")
 async def agent_setup(token: AgentToken, request: Request, session: SessionDep) -> Response:
-    await _known(request, session, token)
+    node_id, _ = await _known(request, session, token)
+    try:
+        node = await get_client(get_settings()).get_node(node_id) or {}
+    except HeadscaleError:
+        node = {}  # не ответил - ставим без сверки адреса, как раньше
     return Response(
-        content=agent.build_setup(_state_url(token)), media_type="text/plain"
+        content=agent.build_setup(
+            _state_url(token), str(node.get("givenName") or ""), node.get("ipAddresses") or []
+        ),
+        media_type="text/plain",
     )
 
 
@@ -571,7 +578,15 @@ async def agent_setup_template(token: AgentToken, request: Request, session: Ses
 @public_router.get("/agent/{token}/remove")
 async def agent_remove(token: AgentToken, request: Request, session: SessionDep) -> Response:
     await _known(request, session, token)
-    return Response(content=agent.build_remove(), media_type="text/plain")
+    return Response(content=agent.build_remove(_state_url(token)), media_type="text/plain")
+
+
+@public_router.post("/agent/{token}/removed")
+async def agent_removed(token: AgentToken, request: Request, session: SessionDep) -> Response:
+    """Команда снятия отработала на ноде: агента больше нет, ждать его незачем."""
+    node_id, _ = await _known(request, session, token)
+    await settings_store.mark_agent_removed(session, node_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @public_router.post("/agent/{token}/applied")

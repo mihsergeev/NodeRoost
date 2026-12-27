@@ -5,6 +5,58 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.44.3] - 2026-12-27
+
+### Fixed
+
+Adding and reconnecting:
+
+- The "Reconnect" script failed with "flag provided multiple times" if the node had already noticed that its record was deleted. The old record was gone by then, so the node stayed out of the network.
+- The name chosen for a machine that was already in the network was applied only while the window was open. The panel now sets it itself within a minute after the machine connects.
+- A machine that had left the network and was added again with an invitation silently lost its roles, and access granted to those roles stopped working. The panel now gives the roles back to the same machine.
+- A machine added as a device by mistake and then added again with "Add server" stayed a device if the window was closed.
+- During the first minute after connecting, a new server could not be given an access rule, and a role given to it made it a device for good.
+- Starting "Reconnect" and closing the window made the server vanish from the panel without a trace, and a day later its rules were silently removed. It is now shown at the top of the pages, where you can get a new script or remove the node for good. "Add server" with the same name warns about it.
+- After "Reconnect" a server spent up to a minute among devices, without its rules. The settings now move over as soon as the window says it is reconnected.
+- Removing the last role turned a server without an explicit type into a device. Roles no longer change the type.
+- On a new panel, the first two invitations issued at the same moment failed with error 502.
+
+Join command:
+
+- On a machine with an old Tailscale the command hung without a word. The wait now has a limit, and the script says that the client has to be updated.
+- After `tailscale down`, the command with an invalid key reported that the node was connected although it was not.
+- In an LXC container without `/dev/net/tun` the script advised starting a service that could not start. It now says what to allow on the host.
+- On Alpine a stopped Tailscale service is now started automatically.
+- Clear messages instead of raw errors: the key is already used or expired, you are logged in over SSH through the very network being changed, the client comes from snap, the service still runs the old version after the client was updated.
+
+Agent:
+
+- After the agent was removed with the command from the panel, an "agent is silent" alert arrived.
+- Removing the agent without root reported success while the agent kept running. The install and remove commands now include `sudo`.
+- The agent command pasted on the wrong server installed the agent with the routes of another node. It now stops and says which node it is for.
+
+Panel:
+
+- If the alert channel was set up while headscale was down, only "available again" arrived. The message about the outage now comes first.
+- The windows for editing a node, alerts and bulk access closed without asking and lost what was typed. Removing a rule or a route with the cross now asks for confirmation too.
+- A window opened from the node card could close by itself when the list refreshed and the node moved to another section.
+- When the session ends, the sign-in page says so.
+- The log shows the name of a deleted node, not just its number.
+
+Installation and upgrades:
+
+- `ops/install.sh` started from a panel installed outside `/opt/noderoost` set up a second, empty one over the running one. It now works with its own panel, and stops if it finds another one next to it.
+- A typo in `NODEROOST_ALLOW_IPS` kept Caddy from starting, and the control server with it. `ops/update.sh` now checks the list before it begins, and the documentation has a command to check it.
+- On servers without cron the panel watchdog and the offsite backup did not run, while the installer reported success. Cron is now installed, and there is a warning if it is not running.
+- Running `install.sh` again showed the original password even if it had been changed long ago, and dropped your own commits from the directory.
+- With your own changes in the directory, `update.sh` prints ready commands to upgrade and put them back.
+- `install.sh` warns if a domain does not point to the server yet.
+
+### Changed
+
+- Before "Reconnect" the panel warns that the node drops off the network right away, before the script is run.
+- For a server on Windows or macOS the window no longer offers to install the agent: it runs on Linux only.
+
 ## [0.44.2] - 2026-12-27
 
 ### Fixed

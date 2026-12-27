@@ -45,7 +45,7 @@ _ALERT_TEXT_FIELDS = ("telegram_token", "telegram_chat", "telegram_api", "webhoo
 # сбоя архиве лежит «о сбое сообщили», и следующий сбой прошел бы молча.
 _SKIPPED_KEYS = frozenset({
     "join_scripts", "alerts_backup_failed", "alerts_agents_silent", "alerts_hs_down",
-    "enroll_kinds",
+    "enroll_kinds", "enroll_names", "enroll_roles",
 })
 
 

@@ -63,7 +63,9 @@ export function NodesPage({
   const [gone, setGone] = useState<GoneNode[]>([])
   // растет, когда закрыли окно подключения: выданных приглашений могло прибавиться
   const [invitesRev, setInvitesRev] = useState(0)
-  const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  // ошибка действия: опрос списка ее не снимает, иначе ее не успевали прочитать
+  const [actionError, setActionError] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
   const [hiddenOpen, setHiddenOpen] = useState(() => {
@@ -96,9 +98,9 @@ export function NodesPage({
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 800px)').matches)
   const requestedOpen = useRef(openNodeId ?? null)
   const [missingNodeId, setMissingNodeId] = useState<string | null>(null)
-  // Нода, карточку которой держим, даже если она пропала из списка: так живет
-  // окно «Переподключить» - старая нода удалена сразу, а скрипт и одноразовый
-  // ключ нужны еще несколько минут. Раньше ближайший опрос списка закрывал окно.
+  // Нода, карточку которой держим, пока открыто ее окно, даже если она пропала из
+  // списка или ушла в другой раздел. Раньше ближайший опрос закрывал окно: и
+  // «Переподключить» с одноразовым скриптом, и «Изменить» с введенным.
   const [pinnedNode, setPinnedNode] = useState<Node | null>(null)
   const rowButtons = useRef(new Map<string, HTMLButtonElement>())
   const detailPanel = useRef<HTMLDivElement>(null)
@@ -153,7 +155,7 @@ export function NodesPage({
       const next = await listNodes()
       if (sequence !== loadSequence.current) return
       setNodes(next)
-      setError(null)
+      setLoadError(null)
       // Плашка о пропавших - дополнение к списку: ее ошибка список не портит.
       const missing = await listGoneNodes().catch(() => null)
       if (missing && sequence === loadSequence.current) setGone(missing)
@@ -169,7 +171,7 @@ export function NodesPage({
       }
       // Список не подменяем пустым: при первой загрузке это выглядело как
       // «Серверов пока нет» с кнопкой добавления, будто ноды пропали.
-      setError(err instanceof Error ? err.message : t('Не удалось загрузить ноды'))
+      setLoadError(err instanceof Error ? err.message : t('Не удалось загрузить ноды'))
     }
   }, [onUnauthorized, t])
 
@@ -193,6 +195,7 @@ export function NodesPage({
       return
     }
     setUpgBusy(true)
+    setActionError(null)
     try {
       await updateOutdatedAgents()
       setUpgOrdered(true)
@@ -202,7 +205,7 @@ export function NodesPage({
         onUnauthorized()
         return
       }
-      setError(err instanceof Error ? err.message : t('Ошибка'))
+      setActionError(err instanceof Error ? err.message : t('Ошибка'))
     } finally {
       setUpgBusy(false)
     }
@@ -329,7 +332,9 @@ export function NodesPage({
   // переключаемся, только если нода действительно исчезла (как и удержание
   // pinnedNode для «Переподключить» - его проверяем следом).
   const selectedNode = all.find((n) => n.id === detailNodeId)
-    ?? (pinnedNode && pinnedNode.id === detailNodeId ? pinnedNode : undefined)
+    ?? (pinnedNode && pinnedNode.id === detailNodeId
+      ? nodes?.find((n) => n.id === detailNodeId) ?? pinnedNode
+      : undefined)
   // Открытой ноде сменили тип: она в другом разделе, идем за ней. Иначе на месте ее
   // карточки молча оказывалась чужая, и следующее действие доставалось не той ноде.
   const movedKind = selectedNode || openingLink || (narrow && !mobileDetailOpen)
@@ -339,12 +344,12 @@ export function NodesPage({
     ?? (!narrow && !openingLink && !missingNodeId && !movedKind ? listed[0] : undefined)
 
   useEffect(() => {
-    if (error || nodes === null || !requestedOpen.current) return
+    if (loadError || nodes === null || !requestedOpen.current) return
     const target = nodes.find((n) => n.id === requestedOpen.current)
     const id = requestedOpen.current
     requestedOpen.current = null
     if (target && target.kind !== kind) {
-      onOpenOtherKind(target.kind)
+      onOpenOtherKind(target.kind, target.id)
       return
     }
     if (target) {
@@ -361,7 +366,7 @@ export function NodesPage({
       setMobileDetailOpen(false)
     }
     onOpened?.()
-  }, [nodes, error, kind, onOpened, onOpenOtherKind])
+  }, [nodes, loadError, kind, onOpened, onOpenOtherKind])
 
   useEffect(() => {
     if (nodes === null || openingLink || missingNodeId) return
@@ -391,6 +396,14 @@ export function NodesPage({
     }
   }, [detailNodeId, narrow, mobileDetailOpen])
 
+  // Открыть ноду, которой в загруженном списке может еще не быть.
+  const openNode = useCallback((id: string) => {
+    requestedOpen.current = id
+    setMissingNodeId(null)
+    setDetailNodeId(id)
+    load()
+  }, [load])
+
   function selectNode(n: Node) {
     setMissingNodeId(null)
     setDetailNodeId(n.id)
@@ -406,6 +419,7 @@ export function NodesPage({
   async function doHide(n: Node, hidden: boolean) {
     if (hideBusy.current.has(n.id)) return
     hideBusy.current.add(n.id)
+    setActionError(null)
     setNodes((prev) => (prev ?? []).map((x) => (x.id === n.id ? { ...x, hidden } : x)))
     try {
       await stepUp.run(
@@ -425,7 +439,7 @@ export function NodesPage({
         return
       }
       await load()
-      setError(err instanceof Error ? err.message : t('Ошибка'))
+      setActionError(err instanceof Error ? err.message : t('Ошибка'))
     } finally {
       hideBusy.current.delete(n.id)
     }
@@ -665,7 +679,8 @@ export function NodesPage({
       </div>
 
 
-      {error && <p className="form-error">{error}</p>}
+      {loadError && <p className="form-error">{loadError}</p>}
+      {actionError && <p className="form-error" role="alert">{actionError}</p>}
       {/* Несколько занятых id разом - обычно база headscale поднята заново:
           одна плашка на всех, а не по карточке на каждую. */}
       {(nodes ?? []).filter((n) => n.reused).length > 1 && (
@@ -676,7 +691,7 @@ export function NodesPage({
         />
       )}
       <GoneBanner nodes={gone} onForgotten={load} onUnauthorized={onUnauthorized} />
-      <InvitesBanner reload={invitesRev} onChanged={load} onUnauthorized={onUnauthorized} />
+      <InvitesBanner reload={invitesRev} onChanged={load} onOpenNode={openNode} onUnauthorized={onUnauthorized} />
       {missingNodeId && (
         <p className="form-error" role="alert">{t('Нода из ссылки не найдена (ID {id}).', { id: missingNodeId })}</p>
       )}
@@ -691,9 +706,14 @@ export function NodesPage({
             {n.error && <p className="form-error" role="alert">{n.error}</p>}
             {different && <p className="form-error">{t('Этот ID теперь относится к другой ноде.')}</p>}
             {!n.busy && (
-              <button className="ghost small" disabled={nodes === null || !!error || different} onClick={() => doDelete(n, true)}>
-                {t('Повторить удаление')}
-              </button>
+              <div className="enroll-actions">
+                <button className="ghost small" disabled={nodes === null || !!loadError || different} onClick={() => doDelete(n, true)}>
+                  {t('Повторить удаление')}
+                </button>
+                <button className="ghost small" onClick={() => { deletions.forget(n.id); load() }}>
+                  {nodes && !found ? t('Убрать') : t('Не удалять')}
+                </button>
+              </div>
             )}
           </div>
         )
@@ -733,7 +753,7 @@ export function NodesPage({
 
       <div className="nodes-side-list">
       {nodes === null ? (
-        error ? null : <p className="muted">{t('загрузка…')}</p>
+        loadError ? null : <p className="muted">{t('загрузка…')}</p>
       ) : all.length === 0 ? (
         <div className="card">
           <div className="empty-state">
@@ -874,6 +894,7 @@ export function NodesPage({
             onDelete={() => doDelete(detailNode)}
             onUnauthorized={onUnauthorized}
             onPin={setPinnedNode}
+            onOpenNode={openNode}
           />
         ) : (
           <div className="card node-detail-empty">
@@ -881,7 +902,7 @@ export function NodesPage({
             <h3>
               {nodes !== null
                 ? t('Выберите ноду')
-                : error
+                : loadError
                   ? t('Не удалось загрузить ноды')
                   : t('загрузка…')}
             </h3>

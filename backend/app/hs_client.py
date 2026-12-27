@@ -566,7 +566,14 @@ class HeadscaleClient:
         for u in await self.get_users():
             if u.get("name") == name:
                 return u
-        return await self.create_user(name)
+        try:
+            return await self.create_user(name)
+        except HeadscaleError:
+            # новая панель, две выдачи сразу: пользователя только что завел соседний запрос
+            for u in await self.get_users():
+                if u.get("name") == name:
+                    return u
+            raise
 
     # --- pre-auth-ключи ---
 

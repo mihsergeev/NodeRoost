@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import {
   ApiError,
   expireNode,
@@ -45,8 +45,10 @@ type Props = {
   onDelete: () => void
   onUnauthorized: () => void
   embedded?: boolean
-  // держать карточку, пока открыто окно, которое переживает удаление ноды
+  // держать карточку, пока открыто любое ее окно: в нем введенное, а при
+  // переподключении - одноразовый скрипт
   onPin?: (node: Node | null) => void
+  onOpenNode?: (id: string) => void
 }
 
 export function NodeDetail({
@@ -58,6 +60,7 @@ export function NodeDetail({
   onUnauthorized,
   embedded = false,
   onPin,
+  onOpenNode,
 }: Props) {
   const { t, lang } = useI18n()
   const {
@@ -88,6 +91,16 @@ export function NodeDetail({
   const [agentBusy, setAgentBusy] = useState(false)
   const [agentMsg, setAgentMsg] = useState<string | null>(null)
 
+  // Ноде сменили тип или она пропала, пока открыто окно: автообновление закрывало
+  // его вместе с введенным и ошибкой и уводило в другой раздел.
+  const windowOpen =
+    editOpen || routesOpen || reconnectOpen || !!addRole || !!dnsGrant || !!editRule || checkOpen
+  useEffect(() => {
+    onPin?.(windowOpen ? node : null)
+  }, [windowOpen, node, onPin])
+  // id ноды, вернувшейся после «Переподключить»: карточку откроем ее, а не первую в списке
+  const returned = useRef<string | null>(null)
+
   // ушли с карточки - удержание снимаем, иначе удаленная нода вернулась бы в список
   useEffect(() => () => onPin?.(null), [onPin])
 
@@ -116,6 +129,19 @@ export function NodeDetail({
   // карточка до перезахода писала бы «от прошлого релиза». Дольше пяти минут не
   // ждем: нода может быть и не на связи.
   const [agentOrdered, setAgentOrdered] = useState(false)
+  // Агента ставят при открытой карточке: без опроса она так и писала «не установлен».
+  const awaitingAgent = !!agent && !agent.installed
+  useEffect(() => {
+    if (!awaitingAgent) return
+    let alive = true
+    const poll = setInterval(() => {
+      getAgent(node.id).then((a) => alive && setAgentCfg(a), () => {})
+    }, 20_000)
+    return () => {
+      alive = false
+      clearInterval(poll)
+    }
+  }, [awaitingAgent, node.id])
   const agentUpdated = useEffectEvent((a: AgentCfg) => {
     setAgentCfg(a)
     if (!a.script_current) return
@@ -317,7 +343,7 @@ export function NodeDetail({
             label={<span className="menu-gear">⋯</span>}
             items={[
               { label: t('Маршруты'), onClick: () => setRoutesOpen(true) },
-              { label: t('Переподключить'), onClick: () => { onPin?.(node); setReconnectOpen(true) } },
+              { label: t('Переподключить'), onClick: () => setReconnectOpen(true) },
               { label: t('Отозвать ключ'), onClick: doExpire },
               { divider: true },
               { label: t('Удалить'), danger: true, onClick: onDelete },
@@ -736,10 +762,14 @@ tailscale set --exit-node=`}</pre>
           // нода могла переоформиться (новый id/IP), пока модалка была открыта
           onClose={() => {
             setReconnectOpen(false)
-            onPin?.(null)
+            onChanged()
+            if (returned.current) onOpenNode?.(returned.current)
+            returned.current = null
+          }}
+          onDone={(id) => {
+            returned.current = id
             onChanged()
           }}
-          onDone={onChanged}
           onUnauthorized={onUnauthorized}
         />
       )}

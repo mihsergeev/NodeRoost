@@ -52,7 +52,7 @@ esac
     expected = hashlib.sha256(b"test archive").hexdigest()
     checksum = {"empty": "", "malformed": "1234", "mismatch": "0" * 64}.get(checksum_case, expected.upper())
     result = subprocess.run(
-        ["/bin/sh"], input=enroll.build_script("linux", _S, "test-key", "lab"),
+        ["/bin/sh"], input=enroll.build_script("linux", _S, "test-key", "lab").replace("/dev/net/tun", "/dev/null"),
         env={**os.environ, "PATH": str(tools), "TMPDIR": str(tmp_path),
              "CHECKSUM_CASE": checksum_case, "CHECKSUM": checksum},
         text=True, capture_output=True, timeout=15,
@@ -192,8 +192,8 @@ class _ReuseClient:
 
 
 def _issued(name):
-    async def get(_session, key_id):
-        return name if key_id == "5" else ""
+    async def get(_session):
+        return {"5": {"name": name, "by": "admin", "key_created": "", "done": False, "was": "", "busy": False}}
     return get
 
 
@@ -206,7 +206,7 @@ async def _status(client, monkeypatch, hostname):
     r = await client.post("/api/auth/login",
                           json={"username": "admin", "password": ADMIN_PASSWORD})
     tok = r.json()["access_token"]
-    monkeypatch.setattr(settings_store, "get_enroll_name", _issued(hostname))
+    monkeypatch.setattr(settings_store, "get_enroll_names", _issued(hostname))
     resp = await client.get("/api/enroll/status?key_id=5",
                             headers={"Authorization": f"Bearer {tok}"})
     return resp.json(), hs

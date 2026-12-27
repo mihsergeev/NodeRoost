@@ -69,7 +69,10 @@ if [ -e .git ]; then
     GIT_ERR="$(git diff --quiet HEAD 2>&1)" || GIT_RC=$?
     if [ "$GIT_RC" = 1 ]; then
         echo "В $APP есть незакоммиченные изменения — обновление остановлено."
-        echo "Посмотрите 'git status', сохраните или отмените их и запустите снова."
+        echo "Посмотреть их: cd $APP && sudo git diff HEAD"
+        echo "Обновиться и вернуть их на место:"
+        echo "  cd $APP && sudo git stash && sudo ops/update.sh && sudo git stash pop"
+        echo "Если меняли Caddyfile, после этого: sudo docker compose restart caddy"
         exit 1
     elif [ "$GIT_RC" != 0 ]; then
         # Не правки, а отказ git: чаще всего каталог принадлежит другому пользователю.
@@ -96,7 +99,17 @@ fi
 # Перейти на $1. Сорвалось на полпути (кончилось место) - вернуть каталог как был:
 # иначе следующий запуск видел «незакоммиченные изменения», которых никто не делал.
 move_code() {
-    local file keep=()
+    local file base keep=()
+    if ! git merge-base --is-ancestor HEAD "$1" && ! git merge-base --is-ancestor "$1" HEAD; then
+        base="$(git merge-base HEAD "$1" || true)"
+        echo "В $APP есть свои коммиты, которых нет в NodeRoost: обновить код поверх них нельзя." >&2
+        if [ -n "$base" ]; then
+            echo "Панель не тронута. Обновиться и вернуть эти правки на место:" >&2
+            echo "  cd $APP && sudo git diff --output=.git/my.patch $base HEAD && sudo git reset --hard $base" >&2
+            echo "  sudo ops/update.sh && sudo git apply --3way .git/my.patch" >&2
+        fi
+        return 1
+    fi
     while IFS= read -r -d '' file; do
         # свой файл админа под именем нового: git откажется сам, его не трогаем
         if [ -e "$file" ] || [ -L "$file" ]; then keep+=("$file"); fi
@@ -225,7 +238,7 @@ chmod o-rwx .env
 # Пропуск между caddy-docker-proxy и nginx фронта (compose.caddy.yml): без него
 # compose в этом режиме не стартует. Создаем один раз до первого вызова compose,
 # дальше значение не меняется. С compose.tls.yml он лежит в .env без дела.
-if ! grep -q '^NODEROOST_EDGE_SECRET=..*' .env; then
+if ! grep -q '^NODEROOST_EDGE_SECRET=[^[:cntrl:]]' .env; then
     EDGE_SECRET="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
     [ "${#EDGE_SECRET}" -eq 64 ] || { echo "не удалось создать NODEROOST_EDGE_SECRET"; exit 1; }
     if grep -q '^NODEROOST_EDGE_SECRET=' .env; then
@@ -247,6 +260,26 @@ if [ -n "$EDGE_CHECK" ] && ! [[ "$EDGE_CHECK" =~ ^[A-Za-z0-9]{32,}$ ]]; then
     exit 1
 fi
 unset EDGE_CHECK
+
+# Опечатка в списке адресов (запятая, /33) не дает Caddy стартовать, а с ним пропадают
+# и панель, и control-сервер. Пока контейнер не пересоздан, это незаметно.
+valid_ip() {
+    local ip="${1%/*}" max=128 o IFS=.
+    if [[ "$ip" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]]; then
+        max=32
+        for o in $ip; do [ "$o" -le 255 ] || return 1; done
+    elif ! [[ "$ip" =~ ^[0-9A-Fa-f:.]+$ && "$ip" == *:*:* ]]; then
+        return 1
+    fi
+    [ "$ip" = "$1" ] || { [[ "${1#*/}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${1#*/}))" -le "$max" ]; }
+}
+for a in $(sed -n 's/^NODEROOST_ALLOW_IPS=//p' .env | tail -1 | sed 's/[[:space:]]#.*//' | tr -d "\r\"'"); do
+    if [ "$a" != private_ranges ] && ! valid_ip "$a"; then
+        echo "NODEROOST_ALLOW_IPS в $APP/.env: «$a» - не адрес и не подсеть. Нужны адреса через" >&2
+        echo "пробел, например: 203.0.113.10 198.51.100.0/24. С этой ошибкой Caddy не запустится." >&2
+        exit 1
+    fi
+done
 
 # Пароль базы compose подставляет в строку подключения бэкенда как есть
 # (NODEROOST_DB_URL в compose.yml): @ / # ? % и подобные ломают ее разбор, и

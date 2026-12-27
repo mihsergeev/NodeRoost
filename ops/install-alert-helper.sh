@@ -6,6 +6,16 @@ if ! command -v python3 >/dev/null 2>&1; then
     apt-get update -qq </dev/null
     apt-get install -y -qq python3 </dev/null
 fi
+# Сторож и выгрузка бэкапов запускаются из cron, а в минимальных образах Ubuntu и
+# Debian его нет: файлы в /etc/cron.d лежали, но ничего не работало.
+if ! command -v cron >/dev/null 2>&1 && ! command -v crond >/dev/null 2>&1; then
+    { apt-get update -qq && apt-get install -y -qq cron; } </dev/null >/dev/null 2>&1 || true
+    systemctl enable --now cron >/dev/null 2>&1 || true
+fi
+if ! systemctl is-active --quiet cron 2>/dev/null && ! systemctl is-active --quiet crond 2>/dev/null; then
+    echo "   ! cron is not running: the panel watchdog and the offsite backup will not start." >&2
+    echo "     Install and enable it: apt-get install cron && systemctl enable --now cron" >&2
+fi
 target=/lib65/scripts/noderoost
 install -d -m755 "$target"
 # Рядом и переименованием: оборванная запись (кончилось место) оставила бы сторожа

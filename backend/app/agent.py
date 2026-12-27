@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
+import re
 
 # Подписанный релиз скрипта: манифест, подпись и публичный ключ. Кладёт сюда
 # agent-signing/release.py, приватного ключа на сервере панели НЕТ и быть не
@@ -1134,7 +1136,7 @@ fi"""
 _REMOVE = r"""#!/bin/sh
 # NodeRoost — снять агента (нода перестанет получать маршруты из панели).
 set +e
-systemctl disable --now noderoost-agent.timer 2>/dev/null
+@@ROOT@@systemctl disable --now noderoost-agent.timer 2>/dev/null
 # Идущий прогон вернул бы правила, корень CA или самого агента уже после снятия.
 # KILL, а не обычная остановка: агент до релиза 19 по TERM продолжал работу.
 systemctl kill -s KILL noderoost-agent.service 2>/dev/null
@@ -1153,6 +1155,9 @@ systemctl daemon-reload 2>/dev/null
 systemctl reset-failed noderoost-agent.service 2>/dev/null
 @@CLEANUP@@
 rm -rf /lib65/noderoost-agent
+# Панель должна узнать, иначе через несколько минут пришлет алерт «агент молчит».
+curl -fsS -m 15 -o /dev/null -X POST "@@STATE_URL@@/removed" 2>/dev/null \
+  || echo "NodeRoost: панель не узнала о снятии и может прислать алерт, что агент молчит." >&2
 echo "NodeRoost: агент снят."
 echo "Маршруты и роль шлюза нода объявляет прежние; убрать: tailscale set --advertise-routes= --advertise-exit-node=false"
 echo "Сертификаты сервисов в /etc/noderoost/certs оставлены — они ещё работают, пока не истекут."
@@ -1234,7 +1239,42 @@ def whole(script: str) -> str:
     return f"{head}\n{{\n{body.rstrip()}\n}}\n"
 
 
-def build_setup(state_url: str) -> str:
+_ROOT_ONLY = """if [ "$(id -u)" != 0 ]; then
+  echo "NodeRoost: нужны права root: выполните команду целиком, вместе с sudo в конце." >&2
+  exit 1
+fi
+"""
+
+# Команды агентов для нескольких серверов похожи: вставленная не в то окно ставила
+# агента с чужими маршрутами и отчитывалась об успехе. Вне подписанного шаблона:
+# это проверка места установки, а не часть агента.
+_RIGHT_NODE = """HERE="$(tailscale ip 2>/dev/null || true)"
+if [ -n "$HERE" ] && ! printf '%s\\n' "$HERE" | grep -qxF @@ADDRS@@; then
+  echo "NodeRoost: эта команда - для ноды @@NODE@@ (@@SHOWN@@), а вы на машине с адресом" $HERE >&2
+  echo "  Агент не установлен. Возьмите команду из карточки этой машины." >&2
+  exit 1
+fi
+"""
+
+
+def _right_node(name: str, addrs: list[str]) -> str:
+    good = []
+    for a in addrs:
+        try:
+            good.append(str(ipaddress.ip_address(a)))
+        except ValueError:
+            continue
+    if not good:
+        return ""
+    # имя пришло из headscale, а скрипт идет под root
+    name = re.sub(r"[^A-Za-z0-9.-]", "", name)
+    return (
+        _RIGHT_NODE.replace("@@ADDRS@@", " ".join(f"-e {a}" for a in good))
+        .replace("@@NODE@@", name).replace("@@SHOWN@@", good[0])
+    )
+
+
+def build_setup(state_url: str, name: str = "", addrs: list[str] | None = None) -> str:
     # Ключ без номера релиза (манифест потерян или битый) не вшиваем: нода с
     # AGENT_RELEASE=0 приняла бы любой подписанный релиз выше нуля, то есть
     # захваченная панель могла бы откатить ее на самый старый. Без ключа нода
@@ -1257,11 +1297,12 @@ def build_setup(state_url: str) -> str:
             'echo "  Агент работает, но обновить его будет нечем: проверять подпись нечем." >&2\n'
             'echo "  Выпустите релиз агента с подписью и переустановите агента здесь." >&2\n'
         )
-    return whole(script)
+    head, _, body = script.partition("\n")
+    return whole(f"{head}\n{_ROOT_ONLY}{_right_node(name, addrs or [])}{body}")
 
 
-def build_remove() -> str:
-    return whole(_REMOVE)
+def build_remove(state_url: str = "") -> str:
+    return whole(_REMOVE.replace("@@STATE_URL@@", state_url).replace("@@ROOT@@", _ROOT_ONLY))
 
 
 def extra_lines(

@@ -188,7 +188,8 @@ install -m 600 .env.example .env
 ```
 
 Заполните `.env` — как минимум случайный `NODEROOST_JWT_SECRET`
-(`openssl rand -hex 32`), надёжный `NODEROOST_ADMIN_PASSWORD`,
+(`openssl rand -hex 32`), надёжный `NODEROOST_ADMIN_PASSWORD`
+(`openssl rand -hex 16`; пароль с `$` или `#` возьмите в одинарные кавычки),
 `NODEROOST_DB_PASSWORD`, свои домены и адреса, которым разрешён доступ к панели.
 Затем положите на место конфиг headscale:
 

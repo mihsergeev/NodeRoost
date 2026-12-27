@@ -449,6 +449,8 @@ async def reconcile_selfcheck(
         # поднимает headscale дольше пары циклов, и это не повод будить.
         if _minutes_since(_hs_down_since, now) < int(cfg.get("down_delay_minutes") or 0):
             return None
+        if not alerts_enabled(cfg):
+            return None  # сообщить некуда: настроят канал - скажем, если еще лежит
         was_up = _hs_up
         _hs_up = False
         text = (
@@ -460,17 +462,16 @@ async def reconcile_selfcheck(
                 "🔥 NodeRoost: headscale отвечает, но список нод пуст, хотя ноды были. "
                 "Похоже на потерю базы headscale. Статусы и доступы панель пока не трогает"
             )
-        if alerts_enabled(cfg):
-            errors = await send_alert(cfg, text, settings.panel_url or None)
-            if all_failed(cfg, errors):
-                # Ни один канал не принял: отметку «отчитались» снимаем, и
-                # следующий цикл повторит. Иначе о самом важном падении никто
-                # не узнавал, пока headscale не поднимется и не упадет снова.
-                _hs_up = was_up
-                _hs_maybe = _hs_maybe or _maybe_seen(errors)
-                return None
+        errors = await send_alert(cfg, text, settings.panel_url or None)
+        if all_failed(cfg, errors):
+            # Ни один канал не принял: отметку «отчитались» снимаем, и
+            # следующий цикл повторит. Иначе о самом важном падении никто
+            # не узнавал, пока headscale не поднимется и не упадет снова.
+            _hs_up = was_up
+            _hs_maybe = _hs_maybe or _maybe_seen(errors)
+            return None
         await settings_store.set_hs_down_sent(session, True)
-        return text if alerts_enabled(cfg) else None
+        return text
 
 
 async def reconcile_agents(

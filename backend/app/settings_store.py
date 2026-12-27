@@ -335,6 +335,16 @@ async def stash_node_meta(
     await _set_raw(session, PENDING_META_KEY, json.dumps(pending, ensure_ascii=False))
 
 
+async def lapsed_reconnects(session: AsyncSession) -> dict[str, str]:
+    """{прежний id: имя} всех начатых переподключений, в том числе просроченных."""
+    raw = await _get_raw(session, PENDING_META_KEY)
+    return {
+        str(e["old_id"]): str(e.get("name") or name)
+        for name, e in (json.loads(raw) if raw else {}).items()
+        if isinstance(e, dict) and e.get("old_id")
+    }
+
+
 @serialized
 async def drop_pending(session: AsyncSession, key_id: str) -> None:
     """Забыть переподключение, которое не состоялось: нода осталась на месте."""
@@ -354,6 +364,18 @@ async def pending_reconnect(session: AsyncSession, old_id: str) -> tuple[str, di
         if isinstance(entry, dict) and entry.get("old_id") == str(old_id) and "roles" in entry:
             return str(entry.get("name") or name), entry
     return None
+
+
+async def list_reconnecting(session: AsyncSession) -> list[dict]:
+    """Начатые переподключения, скрипт для которых можно выдать еще раз."""
+    raw = await _get_raw(session, PENDING_META_KEY)
+    now = datetime.now(timezone.utc)
+    return [
+        {"id": entry["old_id"], "name": str(entry.get("name") or name),
+         "key_id": str(entry.get("key_id") or ""), "until": str(entry.get("until") or "")}
+        for name, entry in (json.loads(raw) if raw else {}).items()
+        if _waits(entry, now) and "roles" in entry
+    ]
 
 
 # Нода могла подключиться в последний момент, а перенос ждать headscale.
@@ -386,40 +408,91 @@ async def waiting_ids(session: AsyncSession, now: datetime | None = None) -> set
     return {str(entry["old_id"]) for entry in pending.values() if _waits(entry, now)}
 
 
-# {id ключа: {name, until}} - под каким именем подключали машину этим ключом
+# Имя, под которым подключали машину этим ключом: {id ключа: {name, until, by,
+# key_created, done, was, busy}}. done - имя уже применили: второй раз не меняем,
+# иначе переименованную потом вручную ноду вернули бы к имени из приглашения.
+# was и busy - чем кончилось: применить могла и панель без окна, а окну это показать.
 ENROLL_NAMES_KEY = "enroll_names"
 
 
-@serialized
-async def save_enroll_name(session: AsyncSession, key_id: str, name: str, until: str) -> None:
+async def get_enroll_names(session: AsyncSession) -> dict[str, dict]:
     raw = await _get_raw(session, ENROLL_NAMES_KEY)
-    now = datetime.now(timezone.utc).isoformat()
-    data = {
-        k: v for k, v in (json.loads(raw) if raw else {}).items()
-        if str(v.get("until", "")) > now
-    }
-    data[str(key_id)] = {"name": name, "until": until}
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    now = datetime.now(timezone.utc) - _PENDING_SLACK
+    out: dict[str, dict] = {}
+    for key_id, item in data.items():
+        try:
+            if item["name"] and datetime.fromisoformat(item["until"]) > now:
+                out[str(key_id)] = {
+                    "name": str(item["name"]), "until": item["until"],
+                    "by": str(item.get("by") or "panel"),
+                    "key_created": str(item.get("key_created") or ""),
+                    "done": bool(item.get("done")), "was": str(item.get("was") or ""),
+                    "busy": bool(item.get("busy")),
+                }
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+@serialized
+async def save_enroll_name(
+    session: AsyncSession, key_id: str, name: str, until: str, *, by: str = "", key_created: str = ""
+) -> None:
+    data = await get_enroll_names(session)
+    data[str(key_id)] = {"name": name, "until": until, "by": by, "key_created": key_created}
     await _set_raw(session, ENROLL_NAMES_KEY, json.dumps(data, ensure_ascii=False))
 
 
-async def get_enroll_name(session: AsyncSession, key_id: str) -> str:
-    """Имя, выданное вместе с ключом, пока ключ жив и имя не применили."""
-    raw = await _get_raw(session, ENROLL_NAMES_KEY)
-    item = (json.loads(raw) if raw else {}).get(str(key_id)) or {}
-    alive = str(item.get("until", "")) > datetime.now(timezone.utc).isoformat()
-    return str(item.get("name") or "") if alive else ""
+@serialized
+async def enroll_name_done(session: AsyncSession, key_id: str, *, was: str = "", busy: bool = False) -> None:
+    data = await get_enroll_names(session)
+    if key_id in data:
+        data[key_id] |= {"done": True, "was": was, "busy": busy}
+        await _set_raw(session, ENROLL_NAMES_KEY, json.dumps(data, ensure_ascii=False))
 
 
 @serialized
 async def drop_enroll_name(session: AsyncSession, key_id: str) -> None:
-    raw = await _get_raw(session, ENROLL_NAMES_KEY)
-    data = json.loads(raw) if raw else {}
+    data = await get_enroll_names(session)
     if data.pop(str(key_id), None) is not None:
         await _set_raw(session, ENROLL_NAMES_KEY, json.dumps(data, ensure_ascii=False))
 
 
+# Роли нод, пока есть неиспользованные приглашения: {id: {key, pak, tags}}. Машина,
+# вышедшая из сети и подключенная приглашением, возвращается под прежней записью, но
+# headscale при этом снимает с нее роли: у ключа приглашения их нет.
+ENROLL_ROLES_KEY = "enroll_roles"
+
+
+async def get_enroll_roles(session: AsyncSession) -> dict[str, dict]:
+    raw = await _get_raw(session, ENROLL_ROLES_KEY)
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@serialized
+async def set_enroll_roles(session: AsyncSession, roles: dict[str, dict]) -> None:
+    await _set_raw(session, ENROLL_ROLES_KEY, json.dumps(roles, ensure_ascii=False))
+
+
+@serialized
+async def forget_enroll_roles(session: AsyncSession, node_id: str) -> None:
+    """Роли ноды только что правил человек: прежние возвращать нельзя."""
+    roles = await get_enroll_roles(session)
+    if roles.pop(node_id, None) is not None:
+        await set_enroll_roles(session, roles)
+
+
 # Тип ноды, выбранный вместе с ключом: {id ключа: {kind, by, key_created, until}}.
-# Отдельно от имени: имя применяет окно и сразу стирает, а тип ждет и коллектора.
 ENROLL_KINDS_KEY = "enroll_kinds"
 
 
@@ -601,6 +674,18 @@ async def claim_pending_meta(
             await _set_raw(session, NODE_META_KEY, json.dumps(meta, ensure_ascii=False))
             await _set_raw(session, PENDING_META_KEY, json.dumps(pending, ensure_ascii=False))
         return moved
+
+
+@serialized
+async def mark_agent_removed(session: AsyncSession, node_id: str) -> None:
+    """Агента сняли командой из панели: без этого панель ждала его опросов и слала
+    алерт «агент молчит». Токен остается: им же агента ставят снова."""
+    agents = await get_agent_all(session)
+    cfg = agents.get(node_id)
+    if isinstance(cfg, dict):
+        for k in ("last_poll", "last_applied", "applied", "applied_hash", "script"):
+            cfg.pop(k, None)
+        await set_agent_all(session, agents)
 
 
 @serialized

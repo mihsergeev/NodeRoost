@@ -102,7 +102,7 @@ async def test_kind_waits_until_headscale_takes_the_policy(session, pushed):
     assert await _kind(session) == "server"
 
 
-@pytest.mark.parametrize("known", [{"kind": "device"}, {"admin": True}])
+@pytest.mark.parametrize("known", [{"admin": True}, {"kind": "device", "admin": True}])
 async def test_a_choice_made_for_the_machine_is_kept(session, pushed, known):
     """Машина уже была в сети: ее тип и права меняет только человек."""
     await settings_store.set_node_meta(session, "5", **known)
@@ -166,7 +166,8 @@ esac
     for name in ("systemctl", "tailscale"):
         (tmp_path / name).chmod(0o755)
     done = subprocess.run(
-        [SH], input=enroll.build_script("linux", _S, "test-key", "lab"), text=True, capture_output=True,
+        [SH], input=enroll.build_script("linux", _S, "test-key", "lab").replace("/dev/net/tun", "/dev/null"),
+        text=True, capture_output=True,
         timeout=30, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
     calls = (tmp_path / "systemctl.log").read_text().splitlines()
     joined = active or starts

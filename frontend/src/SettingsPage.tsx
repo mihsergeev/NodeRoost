@@ -205,7 +205,8 @@ export function SettingsPage({
   const netDirty =
     !!info &&
     (netV4.trim() !== info.ipv4_prefix || netAlloc !== (info.allocation || 'sequential'))
-  const leaving = companyDirty || (!netLocked && netDirty)
+  // ключ headscale показывают один раз: уходя, его теряют
+  const leaving = companyDirty || (!netLocked && netDirty) || !!newKey
   useEffect(() => {
     setUnsaved(leaving)
     return () => setUnsaved(false)

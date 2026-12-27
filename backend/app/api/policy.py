@@ -8,7 +8,7 @@ from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import ValidationError
 
-from app import accesscheck, audit, noderefs, policy_apply, ruleterm, settings_store
+from app import accesscheck, audit, enrollkind, noderefs, policy_apply, ruleterm, settings_store
 from app.api.auth import confirm_step_up
 from app.config import get_settings
 from app.deps import CurrentUser, SessionDep
@@ -288,6 +288,7 @@ async def put_rules(
             raise _rules_conflict()
         # Запросы к headscale - без замка настроек и открытой транзакции:
         # медленный headscale иначе останавливал опросы агентов и все правки.
+        await hs_call(enrollkind.apply_now(session, client, settings))
         nodes = await hs_call(client.get_nodes())
         added = new_rule_nodes(rules_dicts, prev)
         await noderefs.refuse_taken(session, nodes, added)

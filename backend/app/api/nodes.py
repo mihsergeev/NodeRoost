@@ -7,7 +7,7 @@ from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import select
 
-from app import aclgen, audit, ca, dnsrecords, enroll, exitvia, geoip, hostinfo, noderefs, routing, settings_store
+from app import aclgen, audit, ca, dnsrecords, enroll, enrollkind, exitvia, geoip, hostinfo, noderefs, routing, settings_store
 from app.clientip import client_ip
 from app.config import get_settings
 from app.api.agent import cuts_sessions
@@ -27,6 +27,7 @@ from app.schemas import (  # noqa: I001
     ForgetGoneIn,
     ForgetGoneOut,
     GoneNodeOut,
+    ReconnectingOut,
     NodeMetaIn,
     NodeOut,
     NodeRenameIn,
@@ -206,6 +207,49 @@ async def list_gone(_: CurrentUser, session: SessionDep) -> list[GoneNodeOut]:
         return []  # обычный случай: лишний раз headscale не спрашиваем
     nodes = await hs_call(get_client(settings).get_nodes())
     return [GoneNodeOut(**x) for x in await noderefs.gone_list(session, nodes)]
+
+
+async def not_returned(session: SessionDep, client: HeadscaleClient) -> list[dict]:
+    """Ноды, которые начали переподключать, а они не вернулись."""
+    started = await settings_store.list_reconnecting(session)
+    if not started:
+        return []
+    nodes = await hs_call(client.get_nodes())
+    # вернулась, а коллектор еще не перенес настройки - или удаление не прошло
+    back = {str((n.get("preAuthKey") or {}).get("id") or "") for n in nodes}
+    ids = {str(n.get("id", "")) for n in nodes}
+    return [x for x in started if x["key_id"] not in back and x["id"] not in ids]
+
+
+@router.get("/reconnecting", response_model=list[ReconnectingOut])
+async def list_reconnecting(_: CurrentUser, session: SessionDep) -> list[ReconnectingOut]:
+    """Карточки у таких нод уже нет, и закрытое окно со скриптом иначе ничем было
+    не заменить."""
+    settings = get_settings()
+    require_hs(settings)
+    return [ReconnectingOut(**x) for x in await not_returned(session, get_client(settings))]
+
+
+@router.delete("/reconnecting/{node_id}", status_code=204)
+async def drop_reconnecting(node_id: NodeIdPath, user: CurrentUser, session: SessionDep) -> None:
+    """Нода не вернется: снять ее настройки сейчас, а не через сутки."""
+    settings = get_settings()
+    require_hs(settings)
+    client = get_client(settings)
+    async with write_lock():
+        found = [x for x in await not_returned(session, client) if x["id"] == node_id]
+        if not found:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
+        await _withdraw_key(session, client, found[0]["key_id"])
+        async with settings_store.atomic_update(session):
+            await settings_store.drop_pending(session, found[0]["key_id"])
+            for nid in await settings_store.drop_gateway(session, node_id):
+                await settings_store.set_agent_use_exit(session, nid, "")
+            await settings_store.clear_node_meta(session, node_id)
+            await settings_store.forget_node_refs(session, node_id)
+        await audit.record(session, user.username, "node_delete", node_id, found[0]["name"])
+        await apply_policy(session, client, settings)
+        await _release_dns_routes(session)
 
 
 @router.get("/{node_id}", response_model=NodeOut)
@@ -419,6 +463,7 @@ async def _set_meta(
             raise HTTPException(status.HTTP_404_NOT_FOUND, NODE_GONE)
         previous_tags = editable_tags(node)
         await settings_store.claim_pending_meta(session, [node])  # см. _set_tags
+        await hs_call(enrollkind.apply_now(session, client, settings))
         # Проверки - до записи, без замка настроек и открытой транзакции: в них
         # есть запросы к headscale. Всё, что влияет на политику (тип, флаги,
         # шлюзы, выход, правила, exit агента), меняется только под замком
@@ -931,7 +976,10 @@ async def _issue_reconnect(
             session, name, note or {}, old_id=node_id, key_id=key_id, until=exp.isoformat(),
             roles=roles, key_created=str(key.get("createdAt") or ""),
         )
-        await settings_store.save_enroll_name(session, key_id, name, exp.isoformat())
+        await settings_store.save_enroll_name(
+            session, key_id, name, exp.isoformat(), by=user.username,
+            key_created=str(key.get("createdAt") or ""),
+        )
         url, cmd = await _join_link(
             session, settings, script, body.os, exp_iso,
             key_id=key_id, name=name, by=user.username, reconnect=True,
@@ -1060,6 +1108,7 @@ async def _set_tags(
         # коллектора: без типа она выглядела устройством, роль закрепляла это
         # навсегда, и сервер выпадал из целей своих же правил.
         await settings_store.claim_pending_meta(session, [current])
+        await hs_call(enrollkind.apply_now(session, client, settings))
         previous = editable_tags(current)
         if body.base is not None:
             # Только то, что изменили в этом окне: роли, которые за это время
@@ -1086,12 +1135,16 @@ async def _set_tags(
             # нему «*». Админ видел в карточке «Устройство» и тип не менял, значит
             # такой и фиксируем. Сервером нода становится только явным выбором типа.
             stored_kind = (meta.get(node_id) or {}).get("kind")
-            pin_device = (
-                stored_kind not in ("server", "device")
-                and effective_kind(current, meta) == "device"
-                and effective_kind(proposed, meta) == "server"
+            # Со снятием последней роли - то же в другую сторону: сервер становился
+            # устройством, и доступы к нему вместе с алертами молча пропадали.
+            kind_now = effective_kind(current, meta)
+            pin = (
+                kind_now
+                if stored_kind not in ("server", "device")
+                and effective_kind(proposed, meta) != kind_now
+                else ""
             )
-            new_meta = _kind_ctx(meta, node_id, "device") if pin_device else meta
+            new_meta = _kind_ctx(meta, node_id, pin) if pin else meta
             await _require_server_for_routes(
                 session, proposed, new_meta, node_id in exitvia.gateways(meta),
                 (await settings_store.get_agent_all(session)).get(node_id),
@@ -1116,8 +1169,8 @@ async def _set_tags(
             # «устройство». Запросы к headscale идут после записи, без замка
             # настроек, а при сбое тип возвращается вместе с тегами.
             async with settings_store.tracked_update(session) as written:
-                if pin_device:
-                    await settings_store.set_node_meta(session, node_id, kind="device")
+                if pin:
+                    await settings_store.set_node_meta(session, node_id, kind=pin)
             try:
                 node = await _set_policy_tags(session, client, settings, node_id, previous, want)
                 await hs_call(require_policy(session, client, settings))
@@ -1127,6 +1180,7 @@ async def _set_tags(
                         session, client, settings, node_id, written, previous
                     )
                 raise
+        await settings_store.forget_enroll_roles(session, node_id)
     await audit.record(session, user.username, "node_tags", node_id, ", ".join(tags))
     meta = await settings_store.get_node_meta(session)
     hinfo = await hostinfo.read_all_async(get_settings().headscale_db_path)
@@ -1314,6 +1368,7 @@ async def delete_node(
     require_hs(settings)
     client = get_client(settings)
     async with write_lock():
+        name = (await noderefs.status_names(session)).get(node_id, "")
         try:
             await hs_call(_delete_if_present(client, node_id))
         except HTTPException:
@@ -1326,7 +1381,7 @@ async def delete_node(
                 await settings_store.set_agent_use_exit(session, nid, "")
             await settings_store.clear_node_meta(session, node_id)
             await settings_store.forget_node_refs(session, node_id)
-        await audit.record(session, user.username, "node_delete", node_id, client_ip(request))
+        await audit.record(session, user.username, "node_delete", node_id, f"{name} {client_ip(request)}".strip())
         await _note_empty_network(session, client)
         # Набор серверов мог измениться после удаления.
         await apply_policy(session, client, settings)

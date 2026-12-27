@@ -7,6 +7,7 @@
 // проверяет backend/tests/test_error_translations.py. Частный шаблон - раньше общего.
 export const SERVER_EN: [string, string][] = [
   // api/agent.py
+  ['Нода «{a}» ждет переподключения, и ее настройки вернет только «Новый скрипт» в приглашениях на странице нод. Если это другая машина, выберите другое имя или уберите там прежнюю.', 'Node “{a}” is waiting to be reconnected, and only “New script” in the invitations on the nodes page brings its settings back. If this is a different machine, choose another name or remove the old one there.'],
   ['Слишком много запросов', 'Too many requests'],
   ['Нода не найдена', 'Node not found'],
   [

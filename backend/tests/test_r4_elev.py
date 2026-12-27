@@ -306,8 +306,9 @@ async def test_auto_kind_and_group_directions_count_as_widening(api, hs):
         }})
         await s.commit()
     _refused(await api.post("/api/nodes/7/meta", json={"kind": "device"}, headers=h))
-    # снятие последней роли делает ноду без явного типа устройством
-    _refused(await api.post("/api/nodes/7/tags", json={"tags": []}, headers=h))
+    # снятие последней роли типа не меняет: сервер остается сервером
+    ok = await api.post("/api/nodes/7/tags", json={"tags": []}, headers=h)
+    assert ok.status_code == 200 and ok.json()["kind"] == "server", ok.text
 
 
 async def test_rights_of_another_machine_with_the_same_id_are_not_kept_silently(api, hs):

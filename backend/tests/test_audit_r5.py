@@ -339,7 +339,7 @@ def test_removal_lifts_the_forced_exit_first(tmp_path):
     text = agent.build_remove()
     head = text[: text.index("rm -f /etc/systemd/system")]
     head += "\n}\n"  # скрипт - один блок (0.38)
-    script.write_text(TOOLS + head.replace("/lib65/noderoost-agent", home.as_posix()),
+    script.write_text(TOOLS + "id() { echo 0; }\n" + head.replace("/lib65/noderoost-agent", home.as_posix()),
                       encoding="utf-8", newline="\n")
     (tmp_path / "calls").write_text("", encoding="utf-8")
     subprocess.run([SH, str(script)], check=True, timeout=30,
@@ -488,6 +488,9 @@ async def test_losing_the_server_kind_does_not_mute_rules(api, net, how):  # noq
     await _seed(api.factory, [_rule(dst=target)])
     await _pushed(api.factory, net)
     r = await api.post(f"/api/nodes/{target}/{how}", headers=h, json={how: []})
+    if how == "tags":  # последняя роль снята, а нода осталась сервером
+        assert r.status_code == 200 and r.json()["kind"] == "server", r.text
+        return
     assert r.status_code == 400 and "цель правил доступа" in r.json()["detail"], r.text
     await _seed(api.factory, [])
     r = await api.post(f"/api/nodes/{target}/{how}", headers=h, json={how: [], **STEP_UP})

@@ -7,8 +7,8 @@ from app import audit, ca, enroll, enrollkind, hostinfo, noderefs, policy_apply,
 from app.config import get_settings
 from app.deps import CurrentUser, PublicRateLimit, SessionDep
 from app.api.auth import confirm_step_up
-from app.api.nodes import _map_node, refuse_record_name
-from app.hs_client import get_client
+from app.api.nodes import _map_node, not_returned, refuse_record_name
+from app.hs_client import HeadscaleError, get_client
 from app.hs_util import hs_call, require_hs
 from app.schemas import EnrollIn, EnrollOut, EnrollStatusOut, InviteOut
 
@@ -73,10 +73,17 @@ async def enroll_node(
     require_hs(settings)
     # Имя, занятое DNS-записью, - отказ сразу: потом у него было бы два ответа.
     await refuse_record_name(session, settings, body.name)
+    client = get_client(settings)
+    if body.name in {r["name"].lower() for r in await not_returned(session, client)}:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Нода «{body.name}» ждет переподключения, и ее настройки вернет только «Новый "
+            "скрипт» в приглашениях на странице нод. Если это другая машина, выберите "
+            "другое имя или уберите там прежнюю.",
+        )
     # Ключ подключения - это новая машина в сети. Угнанного токена сессии для
     # него мало: нужен пароль, а при 2FA и код (без них 400 «stepup_required»).
     await confirm_step_up(session, request, user, body.password, body.otp)
-    client = get_client(settings)
 
     # Сущность «пользователь» из панели убрана: субъект доступа — сама нода
     # (устройство), доступ выдаётся ей напрямую. headscale обязан привязать ноду
@@ -117,7 +124,16 @@ async def enroll_node(
             session, key_id, body.kind, until=exp.isoformat(), by=user.username,
             key_created=str(key.get("createdAt") or ""),
         )
-    await settings_store.save_enroll_name(session, key_id, body.name, exp.isoformat())
+    await settings_store.save_enroll_name(
+        session, key_id, body.name, exp.isoformat(), by=user.username,
+        key_created=str(key.get("createdAt") or ""),
+    )
+    # Роли запоминаем сразу; не вышло - запомнит коллектор, приглашение уже выдано.
+    try:
+        async with policy_apply.write_lock():
+            await enrollkind.keep_roles(session, client, settings, await client.get_nodes())
+    except HeadscaleError:
+        pass
     await audit.record(session, user.username, "node_enroll", body.name)
     return EnrollOut(
         os=body.os,
@@ -225,10 +241,20 @@ async def enroll_status(
         # будто не сработало. Переименовываем запись под запрошенное имя и
         # говорим, чью запись переиспользовали. Найдена она по НАШЕМУ ключу,
         # выданному минуту назад, так что подменить чужую ноду этим нельзя.
-        n, reused, busy = await _apply_name(session, client, settings, user, n, key_id)
-        # Тип тоже ставит панель, не дожидаясь коллектора: окно сразу покажет
-        # команду агента. Сбой не мешает: коллектор повторит.
+        # Имя и тип ставит и коллектор; здесь - не дожидаясь его, чтобы окно сразу
+        # показало имя и команду агента.
         async with policy_apply.write_lock():
+            fresh = await hs_call(client.get_nodes())
+            # Переподключенная: тип, правила и заметку - тоже сейчас. Окно уже пишет
+            # «Переподключена», а сервер до прохода коллектора лежал среди устройств.
+            back = [f for f in fresh if str((f.get("preAuthKey") or {}).get("id") or "") == key_id]
+            moved = await settings_store.claim_pending_meta(session, back)
+            if await enrollkind.keep_roles(session, client, settings, fresh) or moved:
+                await policy_apply.apply_policy(session, client, settings)
+            n = next((f for f in fresh if str(f.get("id", "")) == str(n.get("id", ""))), n)
+            n, reused, busy = await hs_call(
+                enrollkind.apply_name(session, client, settings, n, fresh)
+            )
             await enrollkind.apply(session, client, settings, nodes)
         # Мету и сведения о хосте передаём как в остальных ручках: интерфейс
         # перерисовывает карточку ЭТИМ ответом, и без них у ноды пропадали тип,
@@ -238,40 +264,10 @@ async def enroll_status(
         return EnrollStatusOut(
             connected=True,
             node=_map_node(n, meta, hinfo, await noderefs.taken_ids(session, [n])),
-            reused_from=reused,
+            reused_from=reused or None,
             name_busy=busy,
         )
     return EnrollStatusOut(connected=False)
-
-
-async def _apply_name(session, client, settings, user, node: dict, key_id: str):
-    """Дать ноде имя, под которым ее подключали. Ответ: (нода, прежнее имя, если
-    переименовали, занято ли имя). Занятое имя - не отказ: машина уже в сети, а с
-    409 окно ждало ее бесконечно и не доходило ни до типа, ни до агента."""
-    async with policy_apply.write_lock():
-        name = await settings_store.get_enroll_name(session, key_id)
-        if not name:
-            return node, None, False
-        was = str(node.get("givenName") or "")
-        node_id = str(node.get("id", ""))
-        busy = was != name and any(
-            str(o.get("givenName") or "").lower() == name and str(o.get("id", "")) != node_id
-            for o in await hs_call(client.get_nodes())
-        )
-        if was != name and not busy:
-            try:
-                await refuse_record_name(session, settings, name)
-            except HTTPException:
-                busy = True
-        reused = None
-        if was and was != name and not busy:
-            renamed = await hs_call(client.rename_node(node_id, name))
-            node = (renamed or {}).get("node") or renamed or node
-            reused = was
-            await audit.record(session, user.username, "node_rename", node_id, name)
-        # Один раз: переименованную потом вручную ноду опрос обратно не вернет.
-        await settings_store.drop_enroll_name(session, key_id)
-    return node, reused, busy
 
 
 # --- Сертификат CA: поставить одной командой ---

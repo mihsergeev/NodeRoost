@@ -192,7 +192,8 @@ install -m 600 .env.example .env
 ```
 
 Fill in `.env` — at minimum a random `NODEROOST_JWT_SECRET` (`openssl rand -hex 32`),
-a strong `NODEROOST_ADMIN_PASSWORD`, `NODEROOST_DB_PASSWORD`, your two domains and
+a strong `NODEROOST_ADMIN_PASSWORD` (`openssl rand -hex 16`; single-quote a password
+with `$` or `#` in it), `NODEROOST_DB_PASSWORD`, your two domains and
 the addresses allowed to reach the panel. Then put the headscale config in place:
 
 ```bash

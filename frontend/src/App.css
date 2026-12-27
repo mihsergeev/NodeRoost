@@ -3410,12 +3410,14 @@ button.node-row-select {
 }
 .invites li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 6px 0;
 }
 .invites li > span {
+  /* на телефоне кнопки уходят под текст, а не сжимают его в столбец */
+  flex: 1 1 240px;
   min-width: 0;
   overflow-wrap: anywhere;
 }

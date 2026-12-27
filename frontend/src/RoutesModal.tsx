@@ -388,7 +388,10 @@ export function RoutesModal({ node, onClose, onSaved, onChanged, onUnauthorized 
                       className="chip-x"
                       disabled={busy}
                       aria-label={t('Убрать')}
-                      onClick={() => saveAgent(agent.routes.filter((x) => x !== r), agent.exit_node)}
+                      onClick={() => {
+                        if (window.confirm(t('Убрать маршрут {cidr}? Ноды перестанут ходить на эти адреса через «{name}».', { cidr: r, name: node.name })))
+                          saveAgent(agent.routes.filter((x) => x !== r), agent.exit_node)
+                      }}
                     >
                       ×
                     </button>
