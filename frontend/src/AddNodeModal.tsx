@@ -108,9 +108,10 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
         // id занят другой машиной: тип ждет принятия (кнопка ниже), а не 409
         let isTaken = !!s.node?.reused
         let cancelled = false
-        if (s.node && !isTaken) {
-          // Записываем только тип и ждём ответа до обновления списка. При
-          // повторном подключении описание, группа и подгруппа сохраняются.
+        if (s.node && !isTaken && s.node.kind !== kind) {
+          // Новой ноде тип уже поставила панель. Сюда попадает машина, которая
+          // была в сети с другим типом: записываем только его и ждём ответа до
+          // обновления списка, описание, группа и подгруппа сохраняются.
           try {
             await saveKind(s.node.id)
           } catch (err) {
@@ -199,7 +200,7 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
             hint: t('Скрипт содержит ключ, которым любая машина подключится к сети. Подтвердите паролем.'),
             action: t('Получить скрипт'),
           },
-          () => enrollNode(name, os),
+          () => enrollNode(name, os, kind),
         ),
       )
     } catch (err) {
@@ -326,9 +327,8 @@ export function AddNodeModal({ kind, onClose, onEnrolled, onUnauthorized }: Prop
             </p>
             <p className="muted small">
               {t('Пока создан только одноразовый ключ. Нода появится в списке, когда подключится.')}
-              {kind === 'server' && ' '}
-              {kind === 'server' &&
-                t('Не закрывайте окно до подключения: оно запишет тип «Сервер». Если закрыть раньше, нода окажется в «Устройствах», и тип надо будет сменить в ее карточке.')}
+              {' '}
+              {t('Окно можно закрыть: нода появится в том разделе, из которого ее добавили.')}
             </p>
             {os === 'windows' && (
               <p className="muted small">

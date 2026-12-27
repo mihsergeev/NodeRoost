@@ -5,6 +5,20 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.44.2] - 2026-12-27
+
+### Fixed
+
+- A server added with "Add server" ended up in Devices if the window was closed before the machine connected. The window itself was saving the type. The panel now remembers it, and the window can be closed right away. For nodes that already landed in the wrong section, set the type to Server in the node card.
+- The join command failed on a machine where Tailscale was installed but its service was turned off: `failed to connect to local tailscaled`. Repeating the command did not help. The script now starts the service and enables it at boot, and if the service does not start, it says where to look for the reason.
+- "Back online" was not sent if a server that went down was brought back with "Reconnect".
+- The warning that access is about to expire was not sent if the alert channel was set up after the moment to warn had come. The same applied to the message about access that cannot be removed.
+- If the session ended while editing the DNS section, everything typed was lost. The changes now come back after signing in with the same username. They are kept only in the memory of the browser tab.
+
+### Changed
+
+- The list of invitations shows what is being added: a server or a device.
+
 ## [0.44.1] - 2026-12-27
 
 ### Fixed

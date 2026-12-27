@@ -23,6 +23,7 @@ import { PasswordModal } from './PasswordModal'
 import { AlertsModal } from './AlertsModal'
 import { BackupsModal } from './BackupsModal'
 import { LogsModal } from './LogsModal'
+import { clearDraft } from './dnsdraft'
 import { useI18n } from './i18n'
 import { mayLeave } from './unsaved'
 import { DELETIONS_KEY, useNodeDeletion } from './useNodeDeletion'
@@ -155,6 +156,7 @@ function App() {
     const revocation = logoutServer(controller.signal)
     clearSession()
     deletions.clear()
+    clearDraft()
     try {
       // Не пускаем новый вход, пока сервер отзывает прежние токены.
       await revocation

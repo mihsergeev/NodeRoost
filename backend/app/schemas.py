@@ -472,6 +472,8 @@ class EnrollIn(StepUpFields):
 
     _norm_name = field_validator("name")(normalize_node_name)
     os: Literal["linux", "windows", "macos", "android"] = "linux"
+    # раздел, из которого добавляют; без него тип определяется сам
+    kind: Literal["server", "device"] | None = None
 
 
 class EnrollOut(BaseModel):
@@ -559,6 +561,8 @@ class InviteOut(BaseModel):
     opened: bool = False
     # приглашение для ноды, которую переподключают: ее прежняя запись удалена
     reconnect: bool = False
+    # server или device; пусто - выдано до 0.44.2 или это переподключение
+    kind: str = ""
 
 
 # --- ACL-политика ---

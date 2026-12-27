@@ -265,6 +265,42 @@ async def test_a_stuck_expiry_is_reported_once(session_factory, hs, monkeypatch)
     assert len(sent) == 1 and "headscale недоступен" in sent[0]
 
 
+async def test_warnings_wait_for_a_channel(session_factory, hs, monkeypatch):
+    """Канал настроили, когда время предупредить уже подошло: сообщение не приходило."""
+    sent: list[str] = []
+
+    async def send(cfg, text, link=None):
+        sent.append(text)
+        return []
+
+    monkeypatch.setattr(alerts, "send_alert", send)
+    monkeypatch.setattr(access_expiry, "_stuck_alerted", False)
+    clock = [NOW]
+    monkeypatch.setattr(ruleterm, "now_utc", lambda: clock[0])
+    await _seed(session_factory, [_rule(expires_at=_at(days=3))])
+    await access_expiry.warn_expiring(session_factory, SETTINGS)
+    with monkeypatch.context() as m:
+        m.setattr(alerts, "alerts_enabled", lambda _cfg: False)
+        clock[0] = NOW + timedelta(days=2, hours=1)
+        await access_expiry.warn_expiring(session_factory, SETTINGS)
+    assert sent == []
+    for _ in range(2):
+        await access_expiry.warn_expiring(session_factory, SETTINGS)
+    assert len(sent) == 1
+
+    hs.fail = "headscale недоступен"
+    clock[0] = NOW + timedelta(days=3, minutes=1)
+    await access_expiry.expire_due(session_factory, SETTINGS)
+    clock[0] += timedelta(minutes=11)
+    with monkeypatch.context() as m:
+        m.setattr(alerts, "alerts_enabled", lambda _cfg: False)
+        await access_expiry.expire_due(session_factory, SETTINGS)
+    assert len(sent) == 1
+    for _ in range(2):
+        await access_expiry.expire_due(session_factory, SETTINGS)
+    assert len(sent) == 2 and "headscale недоступен" in sent[1]
+
+
 async def test_a_day_long_access_from_a_fast_clock_does_not_warn(session_factory, hs, monkeypatch):
     clock = [NOW]
     monkeypatch.setattr(ruleterm, "now_utc", lambda: clock[0])

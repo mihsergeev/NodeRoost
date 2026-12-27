@@ -5,6 +5,7 @@ import {
   setCa,
   getDnsRecords,
   getHsInfo,
+  getToken,
   isNoAnswer,
   listNodes,
   reusedIds,
@@ -16,6 +17,7 @@ import {
 } from './api'
 import { dnsGrantTarget, dnsTargetIsDevice } from './aclui'
 import { GrantModal } from './GrantModal'
+import { keepDraft, takeDraft, type DnsDraft } from './dnsdraft'
 import { mergeRows, type DnsRow as RecRow } from './dnsrows'
 import { useI18n } from './i18n'
 import { setUnsaved } from './unsaved'
@@ -44,6 +46,14 @@ function rowsOf(r: DnsRecords): RecRow[] {
 
 export function DnsPage({ onUnauthorized }: Props) {
   const { t } = useI18n()
+  // Сессия кончилась посреди правки: страница закроется, а правка вернется после
+  // входа. Все 401 этой страницы идут сюда.
+  const draftNow = useRef<DnsDraft>({ names: null, resolvers: null })
+  const expired = useCallback(() => {
+    keepDraft(getToken(), draftNow.current)
+    onUnauthorized()
+  }, [onUnauthorized])
+  const [restored, setRestored] = useState(false)
   const [recs, setRecs] = useState<DnsRecords | null>(null)
   const [rows, setRows] = useState<RecRow[]>([])
   const [nodes, setNodes] = useState<Node[]>([])
@@ -61,10 +71,10 @@ export function DnsPage({ onUnauthorized }: Props) {
   const [caBusy, setCaBusy] = useState(false)
   // Доступ к цели имени прямо из предупреждения: окно «кто может подключаться»
   // к ноде-цели, где уже отмечены все, кто до нее не дойдет.
-  const acl = useAclRules(onUnauthorized)
+  const acl = useAclRules(expired)
   // Резолверы, новые имена и корень CA решают, куда ходят и чему верят все ноды:
   // сервер принимает их только после пароля. Снятие имени проходит сразу.
-  const stepUp = useStepUp(onUnauthorized)
+  const stepUp = useStepUp(expired)
   const caTexts = {
     title: t('Центр сертификации (CA)'),
     hint: t('Ноды доверяют корневому сертификату панели. Подтвердите паролем.'),
@@ -89,26 +99,26 @@ export function DnsPage({ onUnauthorized }: Props) {
     setInfo((prev) => prev && { ...prev, restart_pending: false })
     setRecs((prev) => prev && { ...prev, restart_pending: false })
   }, [])
-  useHeadscaleRestart(pending && !busy && !srvBusy, markApplied, onUnauthorized)
+  useHeadscaleRestart(pending && !busy && !srvBusy, markApplied, expired)
 
   // Отказы сервера идут через t(): у известных текстов есть перевод, а
   // отказы с подставленными именем и зоной переводит шаблон (serverErrors.ts).
   const handle = useCallback(
     (err: unknown) => {
       if (err instanceof StepUpCancelled) return
-      if (err instanceof ApiError && err.status === 401) onUnauthorized()
+      if (err instanceof ApiError && err.status === 401) expired()
       else setError(err instanceof Error ? t(err.message) : t('Ошибка'))
     },
-    [onUnauthorized, t],
+    [expired, t],
   )
   const handleLoadError = useEffectEvent(handle)
   const handleNodesError = useEffectEvent((err: unknown) => {
-    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+    if (err instanceof ApiError && err.status === 401) expired()
     else setNodesErr(err instanceof Error ? err.message : t('Ошибка'))
   })
 
   const handleInfoError = useEffectEvent((err: unknown) => {
-    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+    if (err instanceof ApiError && err.status === 401) expired()
     else setSrvErr(err instanceof Error ? err.message : t('Ошибка'))
   })
 
@@ -121,6 +131,10 @@ export function DnsPage({ onUnauthorized }: Props) {
 
   useEffect(() => {
     let active = true
+    // В режиме разработки React запускает эффект дважды: забираем правку, когда
+    // пришел первый ответ, а не сразу.
+    let draft: DnsDraft | null | undefined
+    const draftOnce = () => (draft === undefined ? (draft = takeDraft(getToken())) : draft)
     listNodes()
       .then((next) => {
         if (!active) return
@@ -133,9 +147,11 @@ export function DnsPage({ onUnauthorized }: Props) {
     getDnsRecords()
       .then((r) => {
         if (!active) return
+        const names = draftOnce()?.names
         setRecs(r)
         setBase(rowsOf(r))
-        setRows(rowsOf(r))
+        setRows(names ? mergeRows(names.base, names.rows, rowsOf(r)) : rowsOf(r))
+        if (names) setRestored(true)
       })
       .catch((err) => {
         if (active) handleLoadError(err)
@@ -145,6 +161,15 @@ export function DnsPage({ onUnauthorized }: Props) {
         if (!active) return
         setInfo(i)
         seed(i)
+        // Настройки успели изменить: правку поверх чужой не накладываем.
+        const mine = draftOnce()?.resolvers
+        if (!mine || mine.revision !== i.dns.revision) return
+        setMagic(mine.magic)
+        setOverride(mine.override)
+        setDomain(mine.domain)
+        setServers(mine.servers)
+        setSrvLocked(false)
+        setRestored(true)
       })
       .catch((err) => {
         if (active) handleInfoError(err)
@@ -332,6 +357,17 @@ export function DnsPage({ onUnauthorized }: Props) {
   const srvDirty = srvEdited || !!info?.dns.split_repair_required
 
   const leaving = dirty || (!srvLocked && srvEdited)
+  // сохранили или вернули как было: следующая правка уже обычная
+  if (restored && !leaving) setRestored(false)
+  useEffect(() => {
+    draftNow.current = {
+      names: dirty ? { base, rows } : null,
+      resolvers:
+        !srvLocked && srvEdited
+          ? { magic, override, domain, servers, revision: info?.dns.revision }
+          : null,
+    }
+  })
   useEffect(() => {
     setUnsaved(leaving)
     return () => setUnsaved(false)
@@ -387,7 +423,7 @@ export function DnsPage({ onUnauthorized }: Props) {
       setSrvSaved(true)
     } catch (err) {
       if (err instanceof StepUpCancelled) return
-      if (err instanceof ApiError && err.status === 401) onUnauthorized()
+      if (err instanceof ApiError && err.status === 401) expired()
       else setSrvErr(err instanceof Error ? t(err.message) : t('Ошибка'))
       // Настройки изменили в другом окне: показываем их, правку человек повторит.
       if (err instanceof ApiError && err.status === 409) {
@@ -409,6 +445,12 @@ export function DnsPage({ onUnauthorized }: Props) {
       <div className="page-head">
         <h2>DNS</h2>
       </div>
+
+      {restored && leaving && (
+        <p className="muted" role="status">
+          {t('Сессия закончилась до сохранения. Правка восстановлена: проверьте ее и сохраните.')}
+        </p>
+      )}
 
       <section className="card settings-section">
         <div className="clients-head">
@@ -612,7 +654,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                       (e) => {
                         // сессия сменилась на ходу - не наша ошибка, молчим
                         if (e instanceof DOMException && e.name === 'AbortError') return
-                        if (e instanceof ApiError && e.status === 401) onUnauthorized()
+                        if (e instanceof ApiError && e.status === 401) expired()
                         else setCaErr(e instanceof Error ? e.message : t('Ошибка'))
                       },
                     )
@@ -646,7 +688,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                     setRecs((prev) => prev && { ...prev, ca: info })
                   } catch (err) {
                     if (err instanceof StepUpCancelled) return
-                    if (err instanceof ApiError && err.status === 401) onUnauthorized()
+                    if (err instanceof ApiError && err.status === 401) expired()
                     else caFailed(err)
                   } finally {
                     setCaBusy(false)
@@ -741,7 +783,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                         setRotOpen(false)
                       } catch (err) {
                         if (err instanceof StepUpCancelled) return
-                        if (err instanceof ApiError && err.status === 401) onUnauthorized()
+                        if (err instanceof ApiError && err.status === 401) expired()
                         else caFailed(err)
                       } finally {
                         setCaBusy(false)
@@ -953,7 +995,7 @@ export function DnsPage({ onUnauthorized }: Props) {
           rules={acl.rules}
           initialPicked={grant.picked}
           initialPort="443"
-          onUnauthorized={onUnauthorized}
+          onUnauthorized={expired}
           onClose={() => setGrant(null)}
           onApply={applyGrant}
         />

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from app import audit, ca, enroll, hostinfo, noderefs, policy_apply, settings_store
+from app import audit, ca, enroll, enrollkind, hostinfo, noderefs, policy_apply, settings_store
 from app.config import get_settings
 from app.deps import CurrentUser, PublicRateLimit, SessionDep
 from app.api.auth import confirm_step_up
@@ -30,7 +30,7 @@ async def _join_link(session, settings, script: str, os_name: str, expires_at: s
     Ссылка живёт столько же, сколько одноразовый ключ внутри неё: она ровно
     настолько же секретна, и переживать его ей незачем.
 
-    issued (key_id, name, by, reconnect) - кому выдано: см. invites.
+    issued (key_id, name, by, reconnect, kind) - кому выдано: см. invites.
     """
     token = secrets.token_urlsafe(24)
     await settings_store.save_join_script(session, token, script, os_name, expires_at, **issued)
@@ -110,8 +110,13 @@ async def enroll_node(
     )
     url, cmd = await _join_link(
         session, settings, script, body.os, exp_iso,
-        key_id=key_id, name=body.name, by=user.username,
+        key_id=key_id, name=body.name, by=user.username, kind=body.kind or "",
     )
+    if body.kind:
+        await settings_store.save_enroll_kind(
+            session, key_id, body.kind, until=exp.isoformat(), by=user.username,
+            key_created=str(key.get("createdAt") or ""),
+        )
     await settings_store.save_enroll_name(session, key_id, body.name, exp.isoformat())
     await audit.record(session, user.username, "node_enroll", body.name)
     return EnrollOut(
@@ -140,6 +145,7 @@ async def invites(_: CurrentUser, session: SessionDep) -> list[InviteOut]:
             key_id=i["key_id"], name=i.get("name", ""), os=i.get("os", ""), by=i.get("by", ""),
             created_at=i.get("created_at", ""), expires_at=i["expires_at"],
             opened=bool(i.get("first_at")), reconnect=bool(i.get("reconnect")),
+            kind=str(i.get("kind") or ""),
         )
         for i in sorted(issued, key=lambda i: str(i.get("created_at", "")), reverse=True)
         if i["key_id"] in keys and not keys[i["key_id"]].get("used")
@@ -220,6 +226,10 @@ async def enroll_status(
         # говорим, чью запись переиспользовали. Найдена она по НАШЕМУ ключу,
         # выданному минуту назад, так что подменить чужую ноду этим нельзя.
         n, reused, busy = await _apply_name(session, client, settings, user, n, key_id)
+        # Тип тоже ставит панель, не дожидаясь коллектора: окно сразу покажет
+        # команду агента. Сбой не мешает: коллектор повторит.
+        async with policy_apply.write_lock():
+            await enrollkind.apply(session, client, settings, nodes)
         # Мету и сведения о хосте передаём как в остальных ручках: интерфейс
         # перерисовывает карточку ЭТИМ ответом, и без них у ноды пропадали тип,
         # описание, группа, ОС и флаг страны - выглядело как потеря настроек.

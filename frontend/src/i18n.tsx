@@ -110,8 +110,10 @@ const EN: Record<string, string> = {
   'Скрипт подключения готов': 'Enrollment script ready',
   'Пока создан только одноразовый ключ. Нода появится в списке, когда подключится.':
     'So far only a one-time key was issued. The node will appear in the list once it connects.',
-  'Не закрывайте окно до подключения: оно запишет тип «Сервер». Если закрыть раньше, нода окажется в «Устройствах», и тип надо будет сменить в ее карточке.':
-    'Keep this window open until it connects: the window sets the type to Server. If you close it earlier, the node ends up in Devices and its type has to be changed in its card.',
+  'Окно можно закрыть: нода появится в том разделе, из которого ее добавили.':
+    'You can close this window: the node will appear in the section it was added from.',
+  'Сессия закончилась до сохранения. Правка восстановлена: проверьте ее и сохраните.':
+    'The session ended before saving. Your changes are restored: check them and save.',
   'У одной из строк нет имени: впишите его или удалите строку.':
     'One of the rows has no name: enter it or delete the row.',
   'Изменения не сохранены и пропадут. Уйти со страницы?': 'Your changes are not saved and will be lost. Leave the page?',

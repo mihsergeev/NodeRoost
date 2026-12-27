@@ -116,6 +116,20 @@ if ! command -v tailscale >/dev/null 2>&1; then
   install -m755 "$D/tailscale" /usr/bin/.tailscale.noderoost
   mv -f /usr/bin/.tailscale.noderoost /usr/bin/tailscale
 fi
+# Клиент мог уже стоять с остановленной или выключенной службой: без нее up падал
+# с «failed to connect to local tailscaled», и повтор команды не помогал. Включаем
+# и автозапуск, иначе нода пропала бы из сети после перезагрузки.
+if command -v systemctl >/dev/null 2>&1 && systemctl cat tailscaled.service >/dev/null 2>&1; then
+  systemctl enable tailscaled >/dev/null 2>&1 || true
+  if ! systemctl is-active --quiet tailscaled; then
+    echo "NodeRoost: служба tailscaled остановлена - запускаю."
+    systemctl start tailscaled || {
+      echo "NodeRoost: служба tailscaled не запустилась. Причина: journalctl -u tailscaled -n 30" >&2
+      exit 1
+    }
+    sleep 2
+  fi
+fi
 @@CAROOT@@
 # --reset обязателен: если на машине уже стояли какие-то настройки Tailscale
 # (например --exit-node-allow-lan-access от прошлого выхода через шлюз),
@@ -158,6 +172,9 @@ if ! tailscale up --reset --login-server="$LOGIN" $REAUTH --authkey="file:$NRTMP
         tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@
     else
         cat "$NRTMP/nr-up.err" >&2
+        if grep -q "failed to connect to local" "$NRTMP/nr-up.err"; then
+            echo "NodeRoost: служба tailscaled на машине не запущена. Запустите ее и повторите команду." >&2
+        fi
         rm -f "$NRTMP/nr-up.err"
         exit 1
     fi
@@ -344,6 +361,13 @@ if (-not $ts) {
 }
 }
 @@CAROOT@@
+# Клиент новее нашего мог стоять с остановленной службой (см. linux-шаблон).
+$svc = Get-Service -Name Tailscale -ErrorAction SilentlyContinue
+if ($svc -and $svc.Status -ne 'Running') {
+  Write-Host "NodeRoost: служба Tailscale остановлена - запускаю."
+  Set-Service -Name Tailscale -StartupType Automatic
+  Start-Service -Name Tailscale
+}
 # --reset: см. пояснение в linux-шаблоне — без него `tailscale up` не меняет
 # настройки на машине, где уже был задан любой неявный флаг.
 # Машина могла быть привязана к ДРУГОМУ control-серверу (см. пояснение в
@@ -440,6 +464,11 @@ if ! command -v tailscale >/dev/null 2>&1; then
   fi
   sudo brew services start tailscale
   sleep 2
+elif command -v brew >/dev/null 2>&1 && tailscale status 2>&1 | grep -q "failed to connect"; then
+  # клиент стоит, а служба остановлена (см. linux-шаблон)
+  echo "NodeRoost: служба tailscaled остановлена - запускаю."
+  sudo brew services start tailscale || true
+  sleep 2
 fi
 @@CAROOT@@
 
@@ -464,6 +493,9 @@ if ! tailscale up --reset --login-server="$LOGIN" $REAUTH --authkey="file:$NRTMP
         tailscale up --reset --force-reauth --login-server="$LOGIN" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@
     else
         cat "$NRTMP/nr-up.err" >&2
+        if grep -q "failed to connect to local" "$NRTMP/nr-up.err"; then
+            echo "NodeRoost: служба tailscaled на машине не запущена. Запустите ее и повторите команду." >&2
+        fi
         rm -f "$NRTMP/nr-up.err"
         exit 1
     fi

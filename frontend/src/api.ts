@@ -1073,10 +1073,10 @@ export type EnrollStatus = {
   name_busy?: boolean
 }
 
-export function enrollNode(name: string, os: NodeOs): Promise<EnrollResult> {
+export function enrollNode(name: string, os: NodeOs, kind: Node['kind']): Promise<EnrollResult> {
   return elevated<EnrollResult>('/api/enroll', {
     method: 'POST',
-    body: JSON.stringify({ name, os }),
+    body: JSON.stringify({ name, os, kind }),
   })
 }
 
@@ -1105,6 +1105,8 @@ export type Invite = {
   expires_at: string
   opened: boolean
   reconnect: boolean
+  // раздел, из которого выдали; пусто - переподключение
+  kind: Node['kind'] | ''
 }
 
 export function listInvites(): Promise<Invite[]> {

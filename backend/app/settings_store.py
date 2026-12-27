@@ -418,7 +418,53 @@ async def drop_enroll_name(session: AsyncSession, key_id: str) -> None:
         await _set_raw(session, ENROLL_NAMES_KEY, json.dumps(data, ensure_ascii=False))
 
 
-def _same_moment(a: object, b: object) -> bool:
+# Тип ноды, выбранный вместе с ключом: {id ключа: {kind, by, key_created, until}}.
+# Отдельно от имени: имя применяет окно и сразу стирает, а тип ждет и коллектора.
+ENROLL_KINDS_KEY = "enroll_kinds"
+
+
+async def get_enroll_kinds(session: AsyncSession) -> dict[str, dict]:
+    """Срок - с запасом сверх ключа: нода могла войти в последнюю минуту, а
+    headscale или панель в это время лежали."""
+    raw = await _get_raw(session, ENROLL_KINDS_KEY)
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    now = datetime.now(timezone.utc) - _PENDING_SLACK
+    out: dict[str, dict] = {}
+    for key_id, item in data.items():
+        try:
+            if item["kind"] in ("server", "device") and datetime.fromisoformat(item["until"]) > now:
+                out[str(key_id)] = {
+                    "kind": item["kind"], "by": str(item.get("by") or "panel"),
+                    "key_created": str(item.get("key_created") or ""), "until": item["until"],
+                }
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+@serialized
+async def save_enroll_kind(
+    session: AsyncSession, key_id: str, kind: str, *, until: str, by: str = "", key_created: str = ""
+) -> None:
+    data = await get_enroll_kinds(session)
+    data[str(key_id)] = {"kind": kind, "by": by, "key_created": key_created, "until": until}
+    await _set_raw(session, ENROLL_KINDS_KEY, json.dumps(data, ensure_ascii=False))
+
+
+@serialized
+async def drop_enroll_kinds(session: AsyncSession, key_ids: list[str]) -> None:
+    data = await get_enroll_kinds(session)
+    left = {k: v for k, v in data.items() if k not in key_ids}
+    if len(left) != len(data):
+        await _set_raw(session, ENROLL_KINDS_KEY, json.dumps(left, ensure_ascii=False))
+
+
+def same_moment(a: object, b: object) -> bool:
     try:
         one, two = (datetime.fromisoformat(str(x).replace("Z", "+00:00")) for x in (a, b))
         return abs((one - two).total_seconds()) < 2
@@ -452,7 +498,7 @@ def _pending_claims(pending: dict, meta: dict, nodes: list[dict]):
         if nid == old_id or (expected_key and expected_key != key):
             continue
         created = (n.get("preAuthKey") or {}).get("createdAt")
-        if entry.get("key_created") and created and not _same_moment(entry["key_created"], created):
+        if entry.get("key_created") and created and not same_moment(entry["key_created"], created):
             continue
         note = entry.get("meta", entry) or {}  # старый формат: только заметка
         if not expected_key:
@@ -547,6 +593,7 @@ async def claim_pending_meta(
                 meta[nid] = merged
             if old_id:
                 await _repoint_node_id(session, old_id, nid, meta=meta, gateway_ip=gateway_ip)
+                await _move_down_mark(session, old_id, nid)
                 meta.pop(old_id, None)
             pending.pop(name)
             moved += 1
@@ -1114,6 +1161,17 @@ async def set_alerted_down(session: AsyncSession, data: dict[str, str]) -> None:
     await _set_raw(session, ALERTS_DOWN_KEY, json.dumps(data, sort_keys=True))
 
 
+async def _move_down_mark(session: AsyncSession, old: str, new: str) -> None:
+    """О падении сервера сообщили, а вернули его через «Переподключить»: id новый.
+    Отметку переносим, иначе «снова онлайн» не приходило никогда."""
+    down = await get_alerted_down(session)
+    if not down or old not in down:
+        return
+    if down.pop(old) != "quiet":
+        down[new] = "back"
+    await set_alerted_down(session, down)
+
+
 # Об упавшем headscale уже сообщили. В БД, как и у серверов: после перезапуска
 # панели «снова доступен» терялся, а о все еще лежащем сообщали второй раз.
 HS_DOWN_KEY = "alerts_hs_down"
@@ -1240,20 +1298,20 @@ JOIN_KEY = "join_scripts"  # {токен: {script, os, expires_at}} — ссыл
 @serialized
 async def save_join_script(
     session: AsyncSession, token: str, script: str, os_name: str, expires_at: str,
-    *, key_id: str = "", name: str = "", by: str = "", reconnect: bool = False,
+    *, key_id: str = "", name: str = "", by: str = "", reconnect: bool = False, kind: str = "",
 ) -> None:
     """Положить скрипт подключения под токеном, чтобы его можно было скачать одной
     командой. Живёт столько же, сколько одноразовый ключ внутри него: ссылка ровно
     настолько же секретна, и переживать ключ ей незачем.
 
-    key_id, name, by и reconnect - для списка выданных приглашений (list_invites)."""
+    key_id, name, by, reconnect и kind - для списка выданных приглашений (list_invites)."""
     raw = await _get_raw(session, JOIN_KEY)
     data = json.loads(raw) if raw else {}
     now = datetime.now(timezone.utc).isoformat()
     data = {t: v for t, v in data.items() if str(v.get("expires_at", "")) > now}
     data[token] = {
         "script": script, "os": os_name, "expires_at": expires_at, "created_at": now,
-        "key_id": str(key_id), "name": name, "by": by, "reconnect": reconnect,
+        "key_id": str(key_id), "name": name, "by": by, "reconnect": reconnect, "kind": kind,
     }
     await _set_raw(session, JOIN_KEY, json.dumps(data, ensure_ascii=False))
 
@@ -1279,6 +1337,7 @@ async def drop_invite(session: AsyncSession, key_id: str) -> None:
     if len(left) != len(data):
         await _set_raw(session, JOIN_KEY, json.dumps(left, ensure_ascii=False))
     await drop_enroll_name(session, key_id)
+    await drop_enroll_kinds(session, [str(key_id)])
 
 
 # Сколько ссылка живет ПОСЛЕ первой выдачи. Прямая одноразовость здесь вредит:

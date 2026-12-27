@@ -98,11 +98,11 @@ async def _drop(session: AsyncSession, due: list[dict], now, names: dict[str, st
 async def _alert_stuck(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings, count: int, err: str
 ) -> bool:
-    """False - ни один канал не принял, повторим на следующем проходе."""
+    """False - ни один канал не принял или каналов нет, повторим на следующем проходе."""
     async with session_factory() as session:
         cfg = await settings_store.get_alert_config(session, settings)
     if not alerts.alerts_enabled(cfg):
-        return True
+        return False
     text = (
         f"⚠️ NodeRoost: срок доступа вышел, а снять его не удается (правил: {count}). "
         f"headscale не принимает политику, доступ еще действует.{alerts.NL}{err}"
@@ -149,7 +149,7 @@ async def warn_expiring(
                 soon.append((key, r))
         if soon:
             cfg = await settings_store.get_alert_config(session, settings)
-            errors: list[str] = []
+            # Каналов нет - предупреждение ждет: их могут настроить до срока.
             if alerts.alerts_enabled(cfg):
                 try:
                     names = _names(await get_client(settings).get_nodes())
@@ -162,8 +162,8 @@ async def warn_expiring(
                 text += f"{alerts.NL}и еще {rest}" if rest > 0 else ""
                 # предел сообщения Telegram - 4096 символов, заметки длинные
                 errors = await alerts.send_alert(cfg, text[:3500], settings.panel_url or None)
-            if not alerts.all_failed(cfg, errors):
-                marks.update({key: "done" for key, _ in soon})
+                if not alerts.all_failed(cfg, errors):
+                    marks.update({key: "done" for key, _ in soon})
         if marks != before:
             await settings_store.set_raw(session, WARNED_KEY, json.dumps(marks, ensure_ascii=False))
         return len(soon)

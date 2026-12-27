@@ -103,6 +103,7 @@ export function InvitesBanner({ reload, onChanged, onUnauthorized }: {
               <span className="muted small">
                 {[
                   i.reconnect && t('переподключение'),
+                  i.kind && (i.kind === 'server' ? t('сервер') : t('устройство')),
                   t('выдано в {time}', { time: time(i.created_at) }) + (i.by ? ` (${i.by})` : ''),
                   t('действует до {time}', { time: time(i.expires_at) }),
                   i.opened && t('скрипт уже скачан'),

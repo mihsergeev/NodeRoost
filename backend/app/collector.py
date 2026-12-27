@@ -10,7 +10,7 @@ from math import ceil
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import alerts, ca, certs, dnsrecords, exitvia, noderefs, policy_apply, routing, settings_store
+from app import alerts, ca, certs, dnsrecords, enrollkind, exitvia, noderefs, policy_apply, routing, settings_store
 
 from app.config import Settings
 from app.hs_client import HeadscaleError, get_client
@@ -148,6 +148,8 @@ async def collect_once(
         # Привязки вступают в силу только после установки тега нового шлюза.
         if await settings_store.claim_pending_meta(session, raw, prepare_gateway):
             await policy_apply.apply_policy(session, client, settings)
+        if raw:
+            await enrollkind.apply(session, client, settings, raw)
         if raw and await _drop_gone_gateways(session, raw):
             await policy_apply.apply_policy(session, client, settings)
         # Шлюз без своего тега: headscale отказал посреди правки, и вернуть тег

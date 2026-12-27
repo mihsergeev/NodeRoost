@@ -587,3 +587,43 @@ async def test_selfcheck_waits_for_the_down_delay(session, monkeypatch):
     assert await alerts.reconcile_selfcheck(session, st, False) is None
     assert await alerts.reconcile_selfcheck(session, st, True) is None
     assert len(sent) == 2
+
+
+@pytest.mark.parametrize("told, seen_down_first", [(True, False), (True, True), (False, False)])
+async def test_recovery_through_reconnect_is_told(session, monkeypatch, told, seen_down_first):
+    """Упавший сервер вернули через «Переподключить»: у него новый id."""
+    from app import settings_store
+
+    sent = _capture(monkeypatch, {"webhook": "https://hook.example"})
+    alerts._down_streak.clear()
+    st = Settings(node_down_misses=1)
+    muted = set() if told else {"1"}
+    names, kinds = {"1": "srv-1", "2": "srv-1", "9": "x"}, {"1": "server", "2": "server", "9": "server"}
+    await alerts.reconcile_nodes(session, st, {"1": True, "9": True}, names, kinds, muted)
+    await alerts.reconcile_nodes(session, st, {"1": False, "9": True}, names, kinds, muted)
+    assert len(sent) == int(told)
+    await settings_store.stash_node_meta(
+        session, "srv-1", {"kind": "server"}, old_id="1", key_id="7", until="2999-01-01T00:00:00+00:00")
+    # прежняя запись удалена, новой еще нет
+    await alerts.reconcile_nodes(session, st, {"9": True}, names, kinds)
+    assert await settings_store.claim_pending_meta(
+        session, [{"id": "2", "givenName": "srv-1", "preAuthKey": {"id": "7"}}]) == 1
+    if seen_down_first:  # вошла и пропала раньше, чем ее увидели
+        await alerts.reconcile_nodes(session, st, {"2": False, "9": True}, names, kinds)
+        assert len(sent) == 1
+    await alerts.reconcile_nodes(session, st, {"2": True, "9": True}, names, kinds)
+    assert [t for t, _ in sent[1:]] == (["✅ NodeRoost: сервер «srv-1» снова онлайн"] if told else [])
+    await alerts.reconcile_nodes(session, st, {"2": True, "9": True}, names, kinds)
+    assert len(sent) == (2 if told else 0)
+    assert await settings_store.get_alerted_down(session) == {}
+
+
+async def test_mark_of_an_abandoned_reconnect_is_dropped(session, monkeypatch):
+    from app import settings_store
+
+    _capture(monkeypatch, {"webhook": "https://hook.example"})
+    await settings_store.set_alerted_down(session, {"1": "sent"})
+    await settings_store.stash_node_meta(
+        session, "srv-1", {}, old_id="1", key_id="7", until="2026-01-01T00:00:00+00:00")
+    await alerts.reconcile_nodes(session, Settings(), {"9": True}, {"9": "x"})
+    assert await settings_store.get_alerted_down(session) == {}

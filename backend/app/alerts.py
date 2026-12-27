@@ -694,7 +694,8 @@ async def reconcile_nodes(
             statuses[nid] = fresh
             _down_streak.pop(nid, None)
             if not online:  # впервые увидели уже лежащим — не будим
-                handled[nid] = "quiet"
+                # отметку могли перенести с прежнего id (переподключение)
+                handled.setdefault(nid, "quiet")
             continue
         statuses[nid] = prev
         prev.name = name  # держим имя актуальным
@@ -719,8 +720,10 @@ async def reconcile_nodes(
         if nid not in online_map:
             await session.delete(known[nid])
             _down_streak.pop(nid, None)
+    # Ждет переподключения - отметку переведет на новый id claim_pending_meta.
+    waiting = await settings_store.waiting_ids(session) if handled else set()
     for nid in list(handled):
-        if nid not in online_map:
+        if nid not in online_map and nid not in waiting:
             handled.pop(nid)
 
     cfg = await settings_store.get_alert_config(session, settings)
