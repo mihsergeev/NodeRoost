@@ -5,6 +5,17 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.44.5] - 2026-12-28
+
+### Fixed
+
+The join script was tested on a real Windows 11 machine for the first time:
+
+- A Windows server dropped off the network after a reboot until someone signed in. A machine added or reconnected as a server now stays in the network all the time. On servers that are already connected, run `tailscale set --unattended` as administrator once: the node edit window shows a reminder.
+- "Reconnect" and a repeated join command switched off this mode if you had turned it on yourself. It is now kept, for devices too.
+- A repeated command downloaded and installed the same version of Tailscale again, and that cut a remote session going through the network. An up-to-date client is now left alone.
+- Errors were buried in PowerShell's own output and printed twice. There is now one clear message, including for an expired key, a control server that does not answer, a failed download and a command that is no longer valid.
+
 ## [0.44.4] - 2026-12-28
 
 ### Fixed

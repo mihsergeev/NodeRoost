@@ -290,6 +290,8 @@ _WINDOWS_TEMPLATE = r"""# NodeRoost — подключение этой маши
 $ErrorActionPreference = 'Stop'
 # Одноразовый ключ не должен попасть в историю PSReadLine (ConsoleHost_history.txt)
 try { Set-PSReadLineOption -HistorySaveStyle SaveNothing } catch {}
+# Не throw: PowerShell обкладывает его текст своими строками и печатает дважды.
+function Write-Bad { foreach ($line in $args) { Write-Host $line -ForegroundColor Red } }
 $ver   = '@@VER@@'
 $login = '@@LOGIN@@'
 $key   = '@@KEY@@'
@@ -303,7 +305,7 @@ $admin = ([Security.Principal.WindowsPrincipal] `
 if (-not $admin) {
   Write-Host "NodeRoost: нужен PowerShell ОТ АДМИНИСТРАТОРА." -ForegroundColor Red
   Write-Host "  Пуск → «Windows PowerShell» → правой кнопкой → «Запуск от имени администратора»,"
-  Write-Host "  затем вставьте скрипт заново."
+  Write-Host "  затем вставьте команду заново."
   return
 }
 
@@ -322,12 +324,13 @@ function Find-Tailscale {
     Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Tailscale\tailscale.exe' } |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 }
-# Клиент новее нашего оставляем: установщик не ставит версию ниже имеющейся.
+# Клиент не старше нашего оставляем: ниже имеющейся установщик не ставит, а та же
+# версия поставилась бы заново и оборвала бы вход на машину через эту сеть.
 $ts = Find-Tailscale
 $have = $null
 if ($ts) { try { $have = [version]((@(& $ts version)[0] -split '-')[0].Trim()) } catch {} }
-if ($have -and $have -gt [version]$ver) {
-  Write-Host "NodeRoost: Tailscale $have уже установлен, он новее $ver - оставляю."
+if ($have -and $have -ge [version]$ver) {
+  Write-Host "NodeRoost: Tailscale $have уже установлен."
 } else {
 # С полосой загрузки PowerShell 5.1 качает установщик минутами.
 $ProgressPreference = 'SilentlyContinue'
@@ -338,7 +341,13 @@ try {
   Write-Host "NodeRoost: скачиваю Tailscale $ver ($arch)…"
   # Сначала наше зеркало, при ошибке загрузки - официальный pkgs.tailscale.com.
   try { Invoke-WebRequest "@@PKGBASE@@/tailscale-setup-$ver-$arch.msi" -OutFile $msi }
-  catch { Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-$ver-$arch.msi" -OutFile $msi }
+  catch {
+    try { Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-$ver-$arch.msi" -OutFile $msi }
+    catch {
+      Write-Bad "NodeRoost: Tailscale не скачался ни с $login, ни с pkgs.tailscale.com. Проверьте доступ в интернет." $_.Exception.Message
+      return
+    }
+  }
   # Формат MSI ничего не говорит об издателе. Проверяем Authenticode и
   # регистрацию Tailscale Inc. в Канаде, не закрепляя сменяемый сертификат.
   $signature = Get-AuthenticodeSignature -LiteralPath $msi
@@ -349,7 +358,8 @@ try {
       $subject -cnotmatch '(?:^|,\s*)O=Tailscale Inc\.(?:,|$)' -or
       $subject -cnotmatch '(?:^|,\s*)C=CA(?:,|$)' -or
       $subject -cnotmatch '(?:^|,\s*)SERIALNUMBER=1131559-5(?:,|$)') {
-    throw "NodeRoost: не удалось подтвердить подпись установщика Tailscale ($($signature.Status)). Установка остановлена."
+    Write-Bad "NodeRoost: не удалось подтвердить подпись установщика Tailscale ($($signature.Status)). Установка остановлена."
+    return
   }
   # Проверяем код возврата и сохраняем подробный лог для диагностики.
   $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList `
@@ -367,12 +377,14 @@ if ($p.ExitCode -eq 3010) {
     1619 { 'установщик не читается (битая загрузка)' }
     default { 'см. лог' }
   }
-  throw "NodeRoost: установка Tailscale не удалась (msiexec $($p.ExitCode): $why). Подробности: $log"
+  Write-Bad "NodeRoost: установка Tailscale не удалась (msiexec $($p.ExitCode): $why). Подробности: $log"
+  return
 }
 
 $ts = Find-Tailscale
 if (-not $ts) {
-  throw "NodeRoost: Tailscale установился, но tailscale.exe не найден. Загляните в $log."
+  Write-Bad "NodeRoost: Tailscale установился, но tailscale.exe не найден. Загляните в $log."
+  return
 }
 }
 @@CAROOT@@
@@ -395,14 +407,28 @@ $reauth = @(@@REAUTH@@)
 $before = "$(& $ts status --json --peers=false 2>$null)"
 if (($before -match '"BackendState":\s*"NeedsLogin"' -and $before -match '"HaveNodeKey":\s*true') -or
     $before -match '"BackendState":\s*"Stopped"') { $reauth = @('--force-reauth') }
-$err = & $ts up --reset --login-server=$login --timeout=120s @reauth --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
+# Без --unattended Windows выходит из сети, как только никто не вошел в систему:
+# сервер пропадал после каждой перезагрузки. Устройству не включаем, но и
+# включенное человеком --reset снимать не должен.
+$stay = @(@@STAY@@)
+if ("$(& $ts debug prefs 2>$null)" -match '"ForceDaemon":\s*true') { $stay = @('--unattended') }
+$err = & $ts up --reset --login-server=$login --timeout=120s @reauth @stay --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
+if ($LASTEXITCODE -ne 0 -and "$err" -match "without --force-reauth") {
+  Write-Host "NodeRoost: машина была подключена к другому control-серверу — переключаю."
+  $err = & $ts up --reset --force-reauth --login-server=$login --timeout=120s @stay --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
+}
 if ($LASTEXITCODE -ne 0) {
-  if ("$err" -match "without --force-reauth") {
-    Write-Host "NodeRoost: машина была подключена к другому control-серверу — переключаю."
-    $err = & $ts up --reset --force-reauth --login-server=$login --timeout=120s --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
+  Write-Bad ("$err".Trim())
+  if ("$err" -match 'authkey.*used') {
+    Write-Bad "NodeRoost: по этой команде уже подключили машину. Для каждой машины возьмите в панели свою команду."
+  } elseif ("$err" -match 'authkey.*expired') {
+    Write-Bad "NodeRoost: срок команды вышел. Возьмите в панели новую."
+  } elseif ("$err" -match 'timeout') {
+    Write-Bad "NodeRoost: $login не ответил за 2 минуты. Проверьте, что он открывается с этой машины в браузере."
+  } else {
+    Write-Bad "NodeRoost: машина не подключена."
   }
-  if ("$err" -match 'authkey.*used') { throw "$err`nNodeRoost: по этой команде уже подключили машину. Для каждой машины возьмите в панели свою команду." }
-  if ($LASTEXITCODE -ne 0) { throw "$err" }
+  return
 }
 $ErrorActionPreference = 'Stop'
 # Докладываем то, ЧТО ЕСТЬ (см. пояснение в linux-шаблоне): на машине, уже
@@ -421,7 +447,7 @@ for ($i = 0; $i -lt 10; $i++) {
   Start-Sleep -Seconds 1
 }
 if (-not $real) {
-  throw "NodeRoost: подключение не подтвердилось — проверьте '$ts status'."
+  Write-Bad "NodeRoost: подключение не подтвердилось — проверьте '$ts status'."
 } elseif ($real -match ('^' + [regex]::Escape($name) + '-\d+$')) {
   Write-Host "NodeRoost: имя `"$name`" в сети уже занято, эта машина записана как `"$real`" ($addr)."
   Write-Host "Переименовать её можно в панели."
@@ -771,6 +797,7 @@ def build_script(
     version: str | None = None,
     force_reauth: bool = False,
     ca_pem: str = "",
+    kind: str = "",
 ) -> str:
     """version=None → пиновая из настроек. force_reauth — для переподключения
     (переоформить регистрацию под новым ключом → новый IP из текущего диапазона).
@@ -779,7 +806,9 @@ def build_script(
     подключения, а когда уже понятно, зачем сервер нужен. Бинарь — с нашего мирора
     (server_url + /pkgs), при неудаче — с офиц. ca_pem — корень своей CA панели:
     он ставится в доверенные прямо здесь, чтобы имена внутри сети открывались
-    без ругани с первой минуты, а не после похода по машинам с файлом."""
+    без ругани с первой минуты, а не после похода по машинам с файлом.
+    kind — кем машина станет в панели: Windows-сервер обязан быть в сети и тогда,
+    когда в систему никто не вошел."""
     server_url = settings.headscale_server_url or "https://hs.example.com"
     pkgbase = server_url.rstrip("/") + "/pkgs"
     tpl = _TEMPLATES.get(os_name, _LINUX_TEMPLATE).replace("@@UP@@", _UP_SH)
@@ -800,6 +829,7 @@ def build_script(
     if os_name == "windows" and reauth:
         reauth = f"'{reauth}'"
     tpl = tpl.replace("@@REAUTH@@", reauth)
+    tpl = tpl.replace("@@STAY@@", "'--unattended'" if kind == "server" else "")
     return _fill(
         tpl,
         version=version or settings.tailscale_version,

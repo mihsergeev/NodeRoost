@@ -368,6 +368,19 @@ async def test_reconnected_server_is_complete_when_the_window_says_so(world):
     assert (await w.rules())["rules"][0]["dst"]["value"] == new
 
 
+async def test_windows_server_is_reconnected_as_a_server(world):
+    """Скрипт должен знать тип ноды и в первый раз, и когда она уже удалена."""
+    w = world
+    r = await w.c.post("/api/enroll", json={"name": "win-1", "os": "windows", "kind": "server", **PW})
+    always = "$stay = @('--unattended')\nif ("
+    assert always in r.json()["script"]
+    nid = w.hs.join(r.json()["key_id"], "win-1", "m1")
+    await w.tick()
+    for _ in range(2):
+        r = await w.c.post(f"/api/nodes/{nid}/reconnect", json={"os": "windows", **PW})
+        assert r.status_code == 200 and always in r.json()["script"], r.text
+
+
 async def test_dropped_reconnect_frees_the_name(world):
     w = world
     a = w.hs.join(await w.invite("laptop", "device"), "laptop", "m0")

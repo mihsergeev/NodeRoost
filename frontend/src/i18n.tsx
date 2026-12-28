@@ -446,6 +446,8 @@ const EN: Record<string, string> = {
   'скрыта': 'hidden',
   'Нода скрыта: не в счётчиках и без алертов': 'The node is hidden: out of the counters and silent',
   'Скрыть: пока не нужна': 'Hide: not needed for now',
+  'Windows пропадает из сети, когда в систему никто не вошёл. Чтобы сервер был на связи всегда, выполните на нём в PowerShell от администратора:':
+    'Windows drops off the network while nobody is signed in. To keep the server reachable at all times, run this on it in PowerShell as administrator:',
   'Вернуть в список': 'Bring back to the list',
   // id ноды раньше принадлежал другой машине (AcceptMachine.tsx и окрестности)
   'Принять машины: {names}?\n\nЭти id раньше принадлежали другим машинам. Все, что панель хранила для прежних машин, будет снято: правила доступа, описание, тип и флаг «админ», шлюз выхода и выход через него, направления, агент, имена внутри сети. Маршруты, которые панель одобряла прежним машинам, будут отозваны.\n\nОтменить это нельзя. Новые машины начнут без доступов - выдайте их заново.':

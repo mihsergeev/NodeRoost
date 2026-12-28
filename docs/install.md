@@ -174,6 +174,11 @@ Joining is one command; the panel hands it to you under "Add" in **Servers** or
 irm https://hs.example.com/join/<token> | iex
 ```
 
+A Windows machine added as a server stays in the network even when nobody is
+signed in. If you added it as a device and changed the type later, run
+`tailscale set --unattended` on it yourself, or it disappears after a reboot
+until someone signs in.
+
 Linux and macOS:
 
 ```

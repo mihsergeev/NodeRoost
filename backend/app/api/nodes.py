@@ -956,9 +956,10 @@ async def _issue_reconnect(
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Headscale не вернул ключ переподключения")
     version = await settings_store.get_tailscale_version(session, settings)
     ca_pem = await ca.root_cert(session) if await ca.auto_install(session) else ""
+    kind = effective_kind(node, await settings_store.get_node_meta(session)) if node else (note or {}).get("kind")
     script = enroll.build_script(
         body.os, settings, key.get("key", ""), name, version=version,
-        force_reauth=True, ca_pem=ca_pem,
+        force_reauth=True, ca_pem=ca_pem, kind=kind or "",
     )
     from app.api.enroll import _join_link
 

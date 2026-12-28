@@ -120,7 +120,7 @@ async def enroll_node(
     ca_pem = await ca.root_cert(session) if await ca.auto_install(session) else ""
     script = enroll.build_script(
         body.os, settings, key_str, body.name, version=version,
-        ca_pem=ca_pem,
+        ca_pem=ca_pem, kind=body.kind or "",
     )
     url, cmd = await _join_link(
         session, settings, script, body.os, exp_iso,

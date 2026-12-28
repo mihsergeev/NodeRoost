@@ -356,6 +356,12 @@ export function NodeEditModal({ node, nodes, onClose, onSaved, onUnauthorized }:
             <option value="device">{t('Устройство')}</option>
           </select>
         </label>
+        {kind === 'server' && node.os?.startsWith('Windows') && (
+          <p className="muted small">
+            {t('Windows пропадает из сети, когда в систему никто не вошёл. Чтобы сервер был на связи всегда, выполните на нём в PowerShell от администратора:')}{' '}
+            <code>tailscale set --unattended</code>
+          </p>
+        )}
 
         <label className="field field-check">
           <input

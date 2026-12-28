@@ -297,6 +297,37 @@ def test_reconnect_on_windows_asks_for_reauth_once():
     assert "--accept-routes --force-reauth" not in again and "@@" not in again
 
 
+def test_windows_server_stays_without_a_signed_in_user():
+    """После перезагрузки Windows-сервер пропадал из сети до первого входа, а
+    «Переподключить» выключало этот режим и там, где его включил человек."""
+    server, device = (enroll.build_script("windows", _S, "k", "lab", kind=k) for k in ("server", "device"))
+    assert "$stay = @('--unattended')\n$" not in device and "$stay = @()\n" in device
+    assert "$stay = @('--unattended')\nif (" in server
+    for text in (server, device):
+        assert text.count(" @stay ") == text.count("& $ts up ") == 2 and "ForceDaemon" in text and "@@" not in text
+        assert "throw " not in text.replace("Не throw", "")
+    assert "--unattended" not in enroll.build_script("linux", _S, "k", "lab", kind="server")
+
+
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="requires PowerShell")
+@pytest.mark.parametrize("kind", ["server", ""])
+def test_windows_script_is_parsed_by_powershell(tmp_path, kind):
+    script = enroll.build_script("windows", _S, "k", "lab", force_reauth=True, kind=kind)
+    (tmp_path / "join.ps1").write_text(script, encoding="utf-8")
+    done = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", "$e = $null; [void][Management.Automation.Language.Parser]::ParseFile("
+         f"'{tmp_path / 'join.ps1'}', [ref]$null, [ref]$e); $e | % Message; exit $e.Count"],
+        capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+async def test_dead_command_explains_itself_in_powershell(client):
+    ua = {"User-Agent": "Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.26100.6584"}
+    r = await client.get("/join/gone", headers=ua)
+    assert r.status_code == 200 and "больше не действует" in r.text
+    assert all(x.startswith("Write-Host '") and x.endswith("' -ForegroundColor Red") for x in r.text.splitlines())
+
+
 @needs_sh
 def test_usage_text_is_not_taken_for_a_refusal(tmp_path):
     """В справке клиента есть и force-reauth, и lose-ssh."""

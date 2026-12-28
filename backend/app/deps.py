@@ -76,12 +76,16 @@ def from_curl(request: Request) -> bool:
 
 
 def told_in_shell(request: Request, *lines: str) -> Response | None:
-    """Отказ для «curl -fsSL … | sudo sh», который человек увидит.
+    """Отказ для «curl -fsSL … | sudo sh» и «irm … | iex», который человек увидит.
 
     С кодом 404 curl -f тело не показывает, sh получает пустой ввод, и команда
     завершается успешно, ничего не сделав. Поэтому curl отдаем скрипт, который
-    объясняет причину и выходит с ошибкой; остальным (None) - обычный 404.
+    объясняет причину и выходит с ошибкой; остальным (None) - обычный 404. А
+    PowerShell причину показывает, но внутри JSON и пяти строк о самом себе.
     """
+    if "PowerShell/" in request.headers.get("user-agent", ""):
+        said = "".join("Write-Host '" + line.replace("'", "''") + "' -ForegroundColor Red\n" for line in lines)
+        return Response(said, media_type="text/plain; charset=utf-8")
     if not from_curl(request):
         return None
     said = "".join(f"echo {shlex.quote(line)} >&2\n" for line in lines)
