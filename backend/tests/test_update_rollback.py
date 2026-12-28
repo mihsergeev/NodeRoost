@@ -79,6 +79,20 @@ exit 0
 """
 
 
+# Время в именах копий - до секунды, а с подставным sleep два обновления подряд
+# укладывались в одну, и вторая копия падала на готовом каталоге. Здесь каждый
+# такой вызов на секунду позже прошлого.
+FAKE_DATE = """#!/bin/sh
+case "$*" in
+  *+%Y%m%d-%H%M%S*)
+    n=$(($(cat "$TEST_STATE/clock" 2>/dev/null || echo "$(/bin/date +%s)") + 1))
+    echo "$n" > "$TEST_STATE/clock"
+    exec /bin/date -d "@$n" "$@" ;;
+esac
+exec /bin/date "$@"
+"""
+
+
 @unittest.skipUnless(LINUX, "requires Linux bash and git")
 class TestUpdateRollback(unittest.TestCase):
     def setUp(self):
@@ -91,7 +105,7 @@ class TestUpdateRollback(unittest.TestCase):
         (self.state / "rev").write_text("rev1\n")
         bin_dir = root / "bin"
         bin_dir.mkdir()
-        for name, text in (("docker", FAKE_DOCKER), ("sleep", "#!/bin/sh\nexit 0\n")):
+        for name, text in (("docker", FAKE_DOCKER), ("date", FAKE_DATE), ("sleep", "#!/bin/sh\nexit 0\n")):
             (bin_dir / name).write_text(text, encoding="utf-8")
             (bin_dir / name).chmod(0o755)
         self.env = dict(
