@@ -1,3 +1,4 @@
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -117,7 +118,7 @@ async def enroll_node(
     version = await settings_store.get_tailscale_version(session, settings)
     # Корень своей CA едет прямо в скрипте: имя внутри сети должно открываться
     # без ругани с первой минуты, а не после отдельного похода с файлом.
-    ca_pem = await ca.root_cert(session) if await ca.auto_install(session) else ""
+    ca_pem = await ca.root_for(session, body.os) if await ca.auto_install(session) else ""
     script = enroll.build_script(
         body.os, settings, key_str, body.name, version=version,
         ca_pem=ca_pem, kind=body.kind or "",
@@ -296,13 +297,30 @@ async def _ca_or_404(session) -> str:
 
 
 @public_router.get("/ca/noderoost-ca.crt")
-async def ca_file(session: SessionDep) -> Response:
-    """Сам сертификат — для телефонов и для `curl --cacert`."""
+async def ca_file(request: Request, session: SessionDep) -> Response:
+    """Сам сертификат — для телефонов и для `curl --cacert`.
+
+    iPhone, iPad и Mac, открывшие общую ссылку, получают свой экземпляр: с
+    обычным у них не откроется ни одно имя.
+    """
     pem = await _ca_or_404(session)
+    if re.search("iPhone|iPad|Macintosh", request.headers.get("user-agent", "")):
+        return await ca_file_apple(session)
+    return _crt(pem, "noderoost-ca.crt")
+
+
+@public_router.get("/ca/noderoost-ca-apple.crt")
+async def ca_file_apple(session: SessionDep) -> Response:
+    """Тот же корень для iPhone, iPad и Mac, см. ca.apple_variant."""
+    await _ca_or_404(session)
+    return _crt(await ca.apple_variant(session), "noderoost-ca-apple.crt")
+
+
+def _crt(pem: str, name: str) -> Response:
     return Response(
         content=pem,
         media_type="application/x-pem-file",
-        headers={"Content-Disposition": 'attachment; filename="noderoost-ca.crt"'},
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "Vary": "User-Agent"},
     )
 
 
@@ -310,8 +328,10 @@ async def ca_file(session: SessionDep) -> Response:
 async def ca_install_sh(session: SessionDep) -> Response:
     pem = await _ca_or_404(session)
     fp = ca.root_info(pem).get("fingerprint", "")
+    apple = await ca.apple_variant(session)
+    apple_fp = ca.root_info(apple).get("fingerprint", "")
     return Response(
-        content=enroll.ca_install_script("linux", pem, fp),
+        content=enroll.ca_install_script("linux", pem, fp, apple, apple_fp),
         media_type="text/plain; charset=utf-8",
     )
 

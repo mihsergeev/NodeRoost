@@ -509,7 +509,7 @@ async def _hs_nodes() -> list[dict]:
         return []
 
 
-def _ca_info(cert_pem: str, auto: bool = True) -> CaInfo:
+def _ca_info(cert_pem: str, auto: bool = True, apple_pem: str = "") -> CaInfo:
     if not cert_pem:
         return CaInfo(auto=auto)
     info = ca.root_info(cert_pem)
@@ -521,6 +521,7 @@ def _ca_info(cert_pem: str, auto: bool = True) -> CaInfo:
         auto=auto,
         install_sh=f"curl -fsSL {base}/ca/install.sh | sudo sh" if base else "",
         install_ps1=f"irm {base}/ca/install.ps1 | iex" if base else "",
+        apple_fingerprint=ca.root_info(apple_pem).get("fingerprint", ""),
         **info,
     )
 
@@ -596,7 +597,7 @@ async def _records_out(
                 unreachable=[DnsNodeRef(**x) for x in lost.get(str(rec.get("name") or ""), [])],
             )
         )
-    root = _ca_info(cfg_root, await ca.auto_install(session))
+    root = _ca_info(cfg_root, await ca.auto_install(session), await ca.apple_variant(session))
     return DnsRecordsOut(
         records=out,
         revision=_records_revision(stored),
@@ -609,13 +610,13 @@ async def _records_out(
 
 
 @router.get("/ca")
-async def download_ca(_: CurrentUser, session: SessionDep) -> Response:
+async def download_ca(_: CurrentUser, session: SessionDep, apple: bool = False) -> Response:
     """Корневой сертификат панели — тот самый файл, который ставят на устройства.
 
     Секрета в нём нет (приватный ключ остаётся в панели), но и раздавать его без
     входа незачем: он говорит, какие внутренние имена вообще существуют.
     """
-    pem = await ca.root_cert(session)
+    pem = await (ca.apple_variant(session) if apple else ca.root_cert(session))
     if not pem:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -625,7 +626,9 @@ async def download_ca(_: CurrentUser, session: SessionDep) -> Response:
     return Response(
         content=pem,
         media_type="application/x-pem-file",
-        headers={"Content-Disposition": 'attachment; filename="noderoost-ca.crt"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="noderoost-ca{"-apple" if apple else ""}.crt"'
+        },
     )
 
 
@@ -659,7 +662,9 @@ async def update_ca(
         await audit.record(
             session, user.username, "ca_auto", "включена" if body.auto else "выключена"
         )
-    return _ca_info(await ca.root_cert(session), await ca.auto_install(session))
+    return _ca_info(
+        await ca.root_cert(session), await ca.auto_install(session), await ca.apple_variant(session)
+    )
 
 
 @router.get("/hs-info/dns-records", response_model=DnsRecordsOut)

@@ -1,5 +1,9 @@
 """Сертификаты имён внутри сети: что панель отдаёт ноде и чего не отдаёт никому."""
 
+import os
+import shutil
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -298,6 +302,35 @@ async def test_certificate_is_installed_by_a_command_not_by_instructions(client)
 
     crt = await client.get("/ca/noderoost-ca.crt")
     assert crt.status_code == 200 and crt.text.startswith("-----BEGIN CERTIFICATE-----")
+
+    # у Apple свой экземпляр: отдельной ссылкой и по общей, если открыта с iPhone
+    apple = await client.get("/ca/noderoost-ca-apple.crt")
+    phone = await client.get("/ca/noderoost-ca.crt", headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0)"})
+    assert apple.text == phone.text != crt.text and "apple" in phone.headers["content-disposition"]
+    assert crt.text in sh.text and apple.text in sh.text
+    assert ca.root_info(apple.text)["fingerprint"] in sh.text
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="нужен sh")
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_ca_command_picks_the_certificate(tmp_path, system):
+    from app import ca, enroll
+
+    key, full = ca.build_root("NodeRoost internal CA", 1)
+    apple = ca._apple_variant(full, key)
+    for name, body in {
+        "uname": f"echo {system}", "id": "echo 0", "sudo": 'exec "$@"',
+        "security": f'case "$1" in delete*) exit 1;; esac; for F; do :; done; cp "$F" "{tmp_path}/got"',
+        "install": f'cp "$2" "{tmp_path}/got"', "update-ca-certificates": "exit 0", "update-ca-trust": "exit 0",
+    }.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    done = subprocess.run(["sh"], input=enroll.ca_install_script("linux", full, "FULL", apple, "SHORT"), text=True,
+                          capture_output=True, timeout=20, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    mac = system == "Darwin"
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "got").read_text() == (apple if mac else full)
+    assert ("SHORT" if mac else "FULL") in done.stdout and ("FULL" if mac else "SHORT") not in done.stdout
 
 
 def test_renewal_check_survives_dates_without_a_timezone():

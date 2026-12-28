@@ -4,6 +4,7 @@ import datetime
 import os
 import shutil
 import subprocess
+from unittest.mock import patch
 
 import pytest
 from cryptography import x509
@@ -305,6 +306,47 @@ def _tld_file(name: str) -> list[str]:
     path = os.path.join(os.path.dirname(ca.__file__), "data", name)
     with open(path, encoding="utf-8") as f:
         return [ln.strip().lower() for ln in f if ln.strip() and not ln.startswith("#")]
+
+
+async def test_apple_gets_the_same_root_with_a_short_list(session, tmp_path):
+    """macOS и iOS отвергают цепочку с 1024 запретами: корень ставился, а имена не
+    открывались. Проверено на живой macOS, см. tests/macos."""
+    full = await ca.ensure_root(session)
+    apple = await ca.apple_variant(session)
+    a, b = (x509.load_pem_x509_certificate(p.encode()) for p in (full, apple))
+    assert (a.subject, a.not_valid_after_utc, a.public_key()) == (b.subject, b.not_valid_after_utc, b.public_key())
+    assert a.serial_number != b.serial_number
+    ncs = [c.extensions.get_extension_for_class(x509.NameConstraints) for c in (a, b)]
+    assert len(ncs[0].value.excluded_subtrees) > 1023 >= len(ncs[1].value.excluded_subtrees)
+    assert ncs[1].critical and {type(e.value) for e in a.extensions} == {type(e.value) for e in b.extensions}
+    left = {d.value for d in ncs[1].value.excluded_subtrees}
+    assert {"com", "ru", "kz", "app", "google", "apple", "xn--p1ai"} <= left
+    assert sum(isinstance(d, x509.IPAddress) for d in ncs[1].value.excluded_subtrees) == 2
+    # нигде не хранится, поэтому обязан выходить одинаковым: по отпечатку его сверяют
+    ca._apple_variant.cache_clear()
+    assert await ca.apple_variant(session) == apple
+    assert await ca.root_for(session, "macos") == apple
+    assert await ca.root_for(session, "windows") == full
+    if shutil.which("openssl"):
+        leaf = await ca.sign_csr(session, "nas.mesh", _csr("nas.mesh"))
+        assert _openssl_verify(tmp_path, apple, leaf, "sslserver")
+
+
+async def test_apple_variant_leaves_other_roots_alone(session):
+    assert await ca.apple_variant(session) == ""
+    key, short = ca.build_root("a", 1)
+    assert ca._apple_variant(short, "не ключ") == short  # ключ не читается - отдаем что есть
+    assert ca._apple_variant(short, ca.build_root("b", 1)[0]) == short
+    with patch.object(ca, "public_tlds", lambda: ["com", "ru"]):
+        key, short = ca.build_root("c", 1)
+    assert ca._apple_variant(short, key) == short
+
+
+def test_apple_list_fits():
+    """Упал после обновления public_tlds.txt - допишите apple_skipped_tlds.txt."""
+    skipped = ca.apple_skipped_tlds()
+    assert skipped < set(ca.public_tlds())
+    assert len(set(ca.public_tlds()) - skipped) + 2 <= ca.APPLE_MAX_EXCLUDED
 
 
 def test_agent_checks_roots_against_a_frozen_list():

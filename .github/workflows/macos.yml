@@ -1,0 +1,35 @@
+name: macOS
+
+# The join script and the panel's certificate on a real Mac. Run by hand when they
+# change and before a release: arm64 runners are scarce and may keep a job waiting for
+# an hour. Intel ones start at once, but Homebrew builds Tailscale there for 15 minutes.
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        type: choice
+        default: macos-latest
+        options: [macos-latest, macos-15, macos-15-intel]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: ${{ matrix.check }} (${{ inputs.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [join, trust]
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - run: pip install -q --require-hashes -r backend/requirements.lock
+      - run: pip install -q --no-deps -e backend
+      - run: bash backend/tests/macos/${{ matrix.check }}.sh

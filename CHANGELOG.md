@@ -5,6 +5,23 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.44.6] - 2026-12-29
+
+### Fixed
+
+Joining has been tried on a real macOS for the first time:
+
+- Names with the panel's certificate did not open on Mac, iPhone and iPad, although the certificate installed without errors: Apple systems refuse a root that excludes 1024 domains or more, and ours excludes 1438. They now get their own copy of the same root with a shorter list. Nothing has to be reissued, and nothing changes on other machines.
+- On a Mac, run the certificate command from the DNS section once more. On iPhone and iPad, install the certificate from the new "For iPhone, iPad and Mac" button; its fingerprint is different.
+- The Mac script asked to install Homebrew when it was already there but not in PATH.
+- If the Tailscale app is installed on the Mac, the script says so at once and does not put a second client next to it.
+- On Intel Macs the script warns that the installation takes 15-20 minutes: Homebrew no longer ships ready-made builds for them.
+- The hint about restarting the service on a Mac named the Linux command.
+- The Tailscale client sometimes sends the key twice, mostly after `tailscale down`, and is refused the second time. The script then said that the command had already been used, and the machine was left without a connection although it had joined. It now checks with the server and finishes the job, on Linux and Windows too.
+- After a node was deleted in the panel, a repeated old command reported that the machine had joined, although it had no connection. The same happened when the control server did not answer. The script now waits for the connection, up to 15 seconds, and only then reports success, on every system.
+- The certificate command left old panel certificates on the Mac if there were several of them.
+- A command with a key the network no longer has ended on Linux and macOS with a bare English line and no explanation.
+
 ## [0.44.5] - 2026-12-28
 
 ### Fixed

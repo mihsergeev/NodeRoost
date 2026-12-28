@@ -226,7 +226,7 @@ def test_agent_is_quiet_while_the_machine_changes_network(tmp_path, api, own, up
         [SH, "-c", f"""exec 3>&1; set -e
 NRTMP="{tmp_path}/tmp"; LOGIN=https://hs.example.test/; NAME=web-1; mkdir -p "$NRTMP"
 systemctl() {{ echo "systemctl $*" >&3; }}
-tailscale() {{ echo "tailscale $1" >&3; return {up}; }}
+tailscale() {{ echo "tailscale $1" >&3; [ "$1" != status ] || echo '"Online": true'; return {up}; }}
 ip() {{ return 1; }}
 iptables() {{ return 1; }}
 ip6tables() {{ return 1; }}

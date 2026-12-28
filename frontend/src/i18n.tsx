@@ -823,6 +823,8 @@ const EN: Record<string, string> = {
     'Asked — the node will check the signature and update within a minute',
   'Центр сертификации (CA)': 'Certificate authority (CA)',
   'Скачать сертификат': 'Download the certificate',
+  'Для iPhone, iPad и Mac': 'For iPhone, iPad and Mac',
+  'Отпечаток для iPhone, iPad и Mac': 'Fingerprint for iPhone, iPad and Mac',
   'Подписывает сертификаты для имён внутри сети. Его сертификат должен стоять на устройствах — иначе браузер ругается на каждое имя.':
     'It signs the certificates for names inside the network. Its own certificate has to be installed on your devices, or the browser complains about every name.',
   'Действует до': 'Valid until',
@@ -835,8 +837,8 @@ const EN: Record<string, string> = {
   'Ноды панель обслуживает сама. Машину, которую подключали руками, проще всего научить доверять одной командой — она снимет прежний сертификат панели и поставит текущий:':
     'Nodes are handled by the panel itself. A machine you joined by hand is easiest to teach with a single command — it removes the panel’s previous certificate and installs the current one:',
   'Linux и macOS': 'Linux and macOS',
-  'Скрипт печатает отпечаток поставленного сертификата — сверьте с тем, что выше. Android и iOS скриптом не научить: скачайте сертификат кнопкой, перенесите на устройство и включите полное доверие в настройках.':
-    'The script prints the fingerprint of what it installed — compare it with the one above. Android and iOS cannot be scripted: download the certificate with the button, move it to the device and switch on full trust in settings.',
+  'Скрипт печатает отпечаток поставленного сертификата — сверьте с тем, что выше. Android и iOS скриптом не научить: скачайте сертификат кнопкой (для iPhone и iPad он отдельный), перенесите на устройство и включите полное доверие в настройках.':
+    'The script prints the fingerprint of what it installed — compare it with the one above. Android and iOS cannot be scripted: download the certificate with the button (iPhone and iPad have their own), move it to the device and switch on full trust in settings.',
   'любые внутренние имена, кроме {n} публичного домена|любые внутренние имена, кроме {n} публичных доменов|любые внутренние имена, кроме {n} публичных доменов':
     'any internal name except {n} public domain|any internal name except {n} public domains',
   'только {zones} (CA старого образца)': 'only {zones} (CA of the older kind)',

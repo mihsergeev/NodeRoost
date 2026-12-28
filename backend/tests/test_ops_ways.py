@@ -159,7 +159,7 @@ esac''')
     _tool(tmp_path, "tailscale", f'''[ -e "{tmp_path}/on" ] || {{ echo "failed to connect to local tailscaled" >&2; exit 1; }}
 case "$1" in
   up) touch "{tmp_path}/joined" ;;
-  status) printf '{{\\n  "BackendState": "Running",\\n  "Self": {{\\n    "DNSName": "lab.example.test."\\n  }}\\n}}\\n' ;;
+  status) printf '{{\\n  "BackendState": "Running",\\n  "Self": {{\\n    "Online": true,\\n    "DNSName": "lab.example.test."\\n  }}\\n}}\\n' ;;
   ip) echo 100.64.0.1 ;;
 esac''')
     done = subprocess.run([SH], input=enroll.build_script("linux", _S, "k", "lab").replace("/dev/net/tun", "/dev/null"),
@@ -169,16 +169,18 @@ esac''')
     assert ("tailscale start" in (tmp_path / "log").read_text()) is not running
 
 
-def _join(tmp_path, *, version="1.98.0", state="NoState", fail=(), os_name="linux", **kw):
+def _join(tmp_path, *, version="1.98.0", state="NoState", online=True, note="", fail=(), os_name="linux", **kw):
     """Скрипт подключения с подставным клиентом. fail - ответы up по очереди."""
     for i, text in enumerate(fail, 1):
         (tmp_path / f"fail{i}").write_text(text)
     _tool(tmp_path, "systemctl", "exit 1")
+    _tool(tmp_path, "sleep", "exit 0")
     _tool(tmp_path, "tailscale", f'''case "$1" in
   version) echo "{version}" ;;
-  up) echo "$*" >> "{tmp_path}/ups"; n=$(wc -l < "{tmp_path}/ups")
+  down) touch "{tmp_path}/down" ;;
+  up) echo "$*" >> "{tmp_path}/ups"; n=$(wc -l < "{tmp_path}/ups" | tr -d ' ')
       [ ! -f "{tmp_path}/fail$n" ] || {{ cat "{tmp_path}/fail$n" >&2; exit 1; }} ;;
-  status) printf '{{\\n  "BackendState": "{state}",\\n  "Self": {{\\n    "DNSName": "lab.example.test."\\n  }}\\n}}\\n' ;;
+  status) printf '{{\\n  "BackendState": "{state}",\\n  "Self": {{\\n    "Online": {str(online).lower()},\\n    "Health": "{note}",\\n    "DNSName": "lab.example.test."\\n  }}\\n}}\\n' ;;
   ip) echo 100.64.0.1 ;;
 esac''')
     script = enroll.build_script(os_name, _S, "k", "lab", **kw).replace("/dev/net/tun", "/dev/null")
@@ -194,14 +196,63 @@ esac''')
     ("1.98.0", "timeout waiting for Tailscale service to enter a Running state", "не ответил"),
     ("1.98.0", "backend error: authkey already used", "по этой команде уже подключили"),
     ("1.98.0", "backend error: authkey expired", "срок команды вышел"),
+    ("1.98.0", "backend error: invalid pre auth key", "больше не действует"),
     ("1.98.0", 'Warning: client version "1.98.0" != tailscaled server version "1.66.4"\ntimeout waiting', "прежней версии"),
     ("1.98.0", "aborted; pass --accept-risk=lose-ssh", "через ту сеть Tailscale"),
 ])
 def test_join_explains_a_refusal(tmp_path, os_name, version, fail, says):
-    done, ups = _join(tmp_path, version=version, fail=[fail], os_name=os_name)
+    used = "already used" in fail
+    done, ups = _join(tmp_path, version=version, fail=[fail, "timeout", "timeout"] if used else [fail], os_name=os_name)
     assert done.returncode == 1 and says in done.stderr and fail in done.stderr
     assert "подключена (" not in done.stdout
-    assert len(ups) == 1 and "--timeout=" in ups[0]
+    assert len(ups) == 1 + 2 * used and "--timeout=" in ups[0]
+
+
+@needs_sh
+@pytest.mark.parametrize("os_name", ["linux", "macos"])
+@pytest.mark.parametrize("online, stuck", [(True, False), (True, True), (False, False)])
+def test_join_asks_again_when_the_client_sent_the_key_twice(tmp_path, os_name, online, stuck):
+    """Первый запрос записал машину, второй получил отказ: она в сети, а скрипт говорил «уже подключили»."""
+    done, ups = _join(tmp_path, os_name=os_name, state="Stopped", online=online,
+                      fail=["backend error: authkey already used"] + ["timeout"] * stuck)
+    assert len(ups) == (2 if online and not stuck else 3) and (tmp_path / "down").exists()
+    assert ["--authkey" in u for u in ups] == [True] + [False] * (len(ups) - 1)
+    assert done.returncode == (0 if online else 1), done.stderr
+    assert ("подключена (" in done.stdout) is online and ("уже подключили" in done.stderr) is not online
+
+
+@needs_sh
+@pytest.mark.parametrize("os_name", ["linux", "macos"])
+@pytest.mark.parametrize("note, says", [
+    ("The last login error was: authkey already used", "по этой команде уже подключили"),
+    ("The last login error was: authkey expired", "срок команды вышел"), ("", "связи с "),
+])
+def test_join_waits_for_the_connection(tmp_path, os_name, note, says):
+    """Запись удалили, а ключ использован: up отвечал «готово», и скрипт писал «подключена»."""
+    done, ups = _join(tmp_path, os_name=os_name, online=False, note=note)
+    assert done.returncode == 1 and says in done.stderr and "подключена (" not in done.stdout and len(ups) == 1
+
+
+@needs_sh
+def test_join_on_a_mac(tmp_path):
+    """Подсказка звала systemctl, а Homebrew не находился, если его нет в PATH."""
+    done, _ = _join(tmp_path, os_name="macos", fail=['client version "1.98.0" != tailscaled server version "1.66.4"'])
+    assert "sudo brew services restart tailscale" in done.stderr and "systemctl" not in done.stderr
+    text = enroll.build_script("macos", _S, "k", "lab")
+    brew, app = tmp_path / "opt", tmp_path / "Tailscale.app"
+    brew.mkdir()
+    _tool(brew, "brew", f'echo "$*" >> "{tmp_path}/brew"')
+    _tool(tmp_path, "id", "echo 501")
+    _tool(tmp_path, "sudo", "exit 3")
+    (tmp_path / "tailscale").unlink()
+    text = text.replace("/opt/homebrew/bin", str(brew)).replace("/Applications/Tailscale.app", str(app))
+    run = lambda: subprocess.run([SH], input=text, text=True, capture_output=True, timeout=30,
+                                 env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    assert run().returncode == 3 and (tmp_path / "brew").read_text() == "install tailscale\n"
+    app.mkdir()
+    done = run()
+    assert done.returncode == 1 and "стоит приложение Tailscale" in done.stderr
+    assert (tmp_path / "brew").read_text() == "install tailscale\n"
 
 
 @needs_sh
@@ -304,7 +355,7 @@ def test_windows_server_stays_without_a_signed_in_user():
     assert "$stay = @('--unattended')\n$" not in device and "$stay = @()\n" in device
     assert "$stay = @('--unattended')\nif (" in server
     for text in (server, device):
-        assert text.count(" @stay ") == text.count("& $ts up ") == 2 and "ForceDaemon" in text and "@@" not in text
+        assert text.count(" @stay ") == text.count("& $ts up ") == 3 and "ForceDaemon" in text and "@@" not in text
         assert "throw " not in text.replace("Не throw", "")
     assert "--unattended" not in enroll.build_script("linux", _S, "k", "lab", kind="server")
 

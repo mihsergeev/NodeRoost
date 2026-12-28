@@ -159,7 +159,7 @@ esac
 [ -e "{tmp_path}/on" ] || {{ echo "failed to connect to local tailscaled; it doesn't appear to be running" >&2; exit 1; }}
 case "$1" in
   up) touch "{tmp_path}/joined" ;;
-  status) printf '{{\\n  "BackendState": "Running",\\n  "Self": {{\\n    "DNSName": "lab.example.test."\\n  }}\\n}}\\n' ;;
+  status) printf '{{\\n  "BackendState": "Running",\\n  "Self": {{\\n    "Online": true,\\n    "DNSName": "lab.example.test."\\n  }}\\n}}\\n' ;;
   ip) echo 100.64.0.1 ;;
 esac
 """)

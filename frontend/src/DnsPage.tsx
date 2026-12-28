@@ -658,22 +658,25 @@ export function DnsPage({ onUnauthorized }: Props) {
             <div className="clients-head">
               <h4>{t('Центр сертификации (CA)')}</h4>
               <div className="ca-head-actions">
-                <button
-                  className="ghost small"
-                  onClick={() =>
-                    downloadCa().then(
-                      () => setCaErr(null),
-                      (e) => {
-                        // сессия сменилась на ходу - не наша ошибка, молчим
-                        if (e instanceof DOMException && e.name === 'AbortError') return
-                        if (e instanceof ApiError && e.status === 401) expired()
-                        else setCaErr(e instanceof Error ? e.message : t('Ошибка'))
-                      },
-                    )
-                  }
-                >
-                  {t('Скачать сертификат')}
-                </button>
+                {[false, true].map((apple) => (
+                  <button
+                    key={String(apple)}
+                    className="ghost small"
+                    onClick={() =>
+                      downloadCa(apple).then(
+                        () => setCaErr(null),
+                        (e) => {
+                          // сессия сменилась на ходу - не наша ошибка, молчим
+                          if (e instanceof DOMException && e.name === 'AbortError') return
+                          if (e instanceof ApiError && e.status === 401) expired()
+                          else setCaErr(e instanceof Error ? e.message : t('Ошибка'))
+                        },
+                      )
+                    }
+                  >
+                    {apple ? t('Для iPhone, iPad и Mac') : t('Скачать сертификат')}
+                  </button>
+                ))}
                 <button className="ghost small" onClick={() => setRotOpen(!rotOpen)}>
                   {rotOpen ? t('Свернуть') : t('Настроить')}
                 </button>
@@ -753,6 +756,12 @@ export function DnsPage({ onUnauthorized }: Props) {
               <span className="muted small">{t('Отпечаток SHA-256')}</span>
               <span className="mono small ca-fp">{recs.ca.fingerprint}</span>
             </div>
+            {recs.ca.apple_fingerprint !== recs.ca.fingerprint && (
+              <div className="info-row">
+                <span className="muted small">{t('Отпечаток для iPhone, iPad и Mac')}</span>
+                <span className="mono small ca-fp">{recs.ca.apple_fingerprint}</span>
+              </div>
+            )}
 
             {rotOpen && (
               <div className="ca-rotate">
@@ -831,7 +840,7 @@ export function DnsPage({ onUnauthorized }: Props) {
                 )}
                 <p className="muted small">
                   {t(
-                    'Скрипт печатает отпечаток поставленного сертификата — сверьте с тем, что выше. Android и iOS скриптом не научить: скачайте сертификат кнопкой, перенесите на устройство и включите полное доверие в настройках.',
+                    'Скрипт печатает отпечаток поставленного сертификата — сверьте с тем, что выше. Android и iOS скриптом не научить: скачайте сертификат кнопкой (для iPhone и iPad он отдельный), перенесите на устройство и включите полное доверие в настройках.',
                   )}
                 </p>
               </div>

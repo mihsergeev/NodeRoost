@@ -800,6 +800,8 @@ export type CaInfo = {
   subject: string
   not_after: string
   fingerprint: string
+  // отпечаток того же корня для iPhone, iPad и Mac: им нужен экземпляр с коротким списком запретов
+  apple_fingerprint: string
   // домены старого корня с разрешающим списком (пусто у нынешнего)
   suffixes: string[]
   // сколько публичных доменов верхнего уровня корню запрещено
@@ -857,10 +859,10 @@ export function setDnsRecords(
 // Корневой сертификат — файлом: его ставят на устройства, с которых ходят по
 // внутренним именам. Скачиваем через fetch с токеном: обычная ссылка ушла бы без
 // авторизации и вернула 401.
-export async function downloadCa(): Promise<void> {
+export async function downloadCa(apple: boolean): Promise<void> {
   const token = getToken()
   const res = await received(
-    fetch('/api/ca', { headers: token ? { Authorization: `Bearer ${token}` } : {} }),
+    fetch(`/api/ca${apple ? '?apple=true' : ''}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} }),
     false,
   )
   if (res.status === 401) await checkUnauthorized(token)
@@ -869,7 +871,7 @@ export async function downloadCa(): Promise<void> {
   if (!res.ok) throw new ApiError(tr('Ошибка HTTP {status}', { status: res.status }), res.status)
   const blob = await received(res.blob(), false)
   checkSession(token)
-  saveBlob(blob, 'noderoost-ca.crt')
+  saveBlob(blob, `noderoost-ca${apple ? '-apple' : ''}.crt`)
 }
 
 // Отдать blob браузеру файлом. Ссылка должна быть в документе (Firefox, Safari

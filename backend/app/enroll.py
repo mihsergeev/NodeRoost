@@ -417,7 +417,29 @@ if ($LASTEXITCODE -ne 0 -and "$err" -match "without --force-reauth") {
   Write-Host "NodeRoost: машина была подключена к другому control-серверу — переключаю."
   $err = & $ts up --reset --force-reauth --login-server=$login --timeout=120s @stay --authkey=$key --hostname=$name @@EXTRA@@ 2>&1
 }
-if ($LASTEXITCODE -ne 0) {
+$ok = $LASTEXITCODE -eq 0
+# «Готово» от up еще не связь (см. пояснение в шаблоне для Linux).
+function Wait-Online {
+  for ($i = 0; $i -lt 15; $i++) {
+    if ("$(& $ts status --json --peers=false 2>$null)" -match '"Online":\s*true') { return $true }
+    Start-Sleep -Seconds 1
+  }
+  return $false
+}
+# Клиент порой отправляет ключ дважды, и второй запрос получает отказ, хотя первый
+# уже записал машину в сеть (см. пояснение в шаблоне для Linux).
+if (-not $ok -and "$err" -match 'authkey.*used') {
+  for ($n = 0; $n -lt 2 -and -not $ok; $n++) {
+    & $ts down --accept-risk=lose-ssh 2>&1 | Out-Null
+    & $ts up --reset --login-server=$login --timeout=8s @stay --hostname=$name @@EXTRA@@ 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { $ok = Wait-Online }
+  }
+} elseif ($ok -and -not (Wait-Online)) {
+  $ok = $false
+  $err = @(& $ts status --json --peers=false 2>$null) -match 'login error.*auth ?key'
+  if (-not $err) { $err = "NodeRoost: клиент включен, но связи с $login нет. Проверьте, что он открывается с этой машины в браузере." }
+}
+if (-not $ok) {
   Write-Bad ("$err".Trim())
   if ("$err" -match 'authkey.*used') {
     Write-Bad "NodeRoost: по этой команде уже подключили машину. Для каждой машины возьмите в панели свою команду."
@@ -475,6 +497,15 @@ case "$TSV" in 1.[0-9].*|1.[1-7][0-9].*) OLD=1; WAIT=45s ;; esac
 nr_up() {
     tailscale up --reset --login-server="$LOGIN" --timeout="$WAIT" "$@" --authkey="file:$NRTMP/key" --hostname="$NAME" @@EXTRA@@ 2>"$NRTMP/nr-up.err"
 }
+# «Готово» от up еще не связь: если запись машины удалена, а ключ уже использован,
+# или сервер молчит, клиент отвечает так же. Спрашиваем, на связи ли он.
+nr_online() {
+    for I in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if tailscale status --json --peers=false 2>/dev/null | grep -q '"Online": true'; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
 echo "NodeRoost: подключаюсь к $LOGIN"
 UP=1
 nr_up $REAUTH || UP=""
@@ -482,6 +513,22 @@ if [ -z "$UP" ] && grep -q "without --force-reauth" "$NRTMP/nr-up.err"; then
     echo "NodeRoost: машина была подключена к другому control-серверу — переключаю."
     UP=1
     nr_up --force-reauth || UP=""
+fi
+# Клиент порой отправляет ключ дважды: первый запрос записывает машину в сеть, а
+# второй получает «ключ уже использован», и она остается без связи. Поэтому
+# спрашиваем сервер еще раз, уже без ключа: своей записи он ответит. Через down,
+# иначе up считает, что менять нечего, и к серверу не обращается. Если запись до
+# этого удаляли, после первого захода клиент на связи, но висит в Starting: второй
+# заход это снимает.
+if [ -z "$UP" ] && grep -qi "authkey.*used" "$NRTMP/nr-up.err"; then
+    for N in 1 2; do
+        tailscale down --accept-risk=lose-ssh >/dev/null 2>&1 || true
+        if tailscale up --reset --login-server="$LOGIN" --timeout=8s --hostname="$NAME" @@EXTRA@@ >/dev/null 2>&1 && nr_online; then UP=1; break; fi
+    done
+elif [ -n "$UP" ] && ! nr_online; then
+    UP=""
+    tailscale status --json --peers=false 2>/dev/null | grep -iE "login error.*auth ?key" > "$NRTMP/nr-up.err" ||
+        echo "NodeRoost: клиент включен, но связи с $LOGIN нет. Проверьте, что с машины он открывается: curl -I $LOGIN" > "$NRTMP/nr-up.err"
 fi
 if [ -z "$UP" ]; then
     cat "$NRTMP/nr-up.err" >&2
@@ -494,9 +541,11 @@ if [ -z "$UP" ]; then
         echo "NodeRoost: по этой команде уже подключили машину. Для каждой машины возьмите в панели свою команду." >&2
     elif grep -qi "authkey.*expired" "$NRTMP/nr-up.err"; then
         echo "NodeRoost: срок команды вышел. Возьмите в панели новую." >&2
+    elif grep -qi "invalid pre auth key" "$NRTMP/nr-up.err"; then
+        echo "NodeRoost: ключ из этой команды в сети больше не действует. Возьмите в панели новую." >&2
     elif grep -q "tailscaled server version" "$NRTMP/nr-up.err"; then
         echo "NodeRoost: Tailscale на машине обновили, а его служба работает прежней версии." >&2
-        echo "  Перезапустите ее (systemctl restart tailscaled) и повторите команду." >&2
+        echo "  Перезапустите ее (@@RESTART@@) и повторите команду." >&2
     elif [ -n "$OLD" ]; then
         echo "NodeRoost: Tailscale $TSV скорее всего слишком старый для этой сети. Обновите его:" >&2
         echo "  tailscale update (или пакет tailscale через apt, dnf, apk, brew) - и повторите команду." >&2
@@ -536,12 +585,30 @@ trap 'exit 130' INT TERM HUP
 # этой машины.
 (umask 077; printf '%s' "$KEY" > "$NRTMP/key")
 
+# Homebrew кладет программы в /opt/homebrew (Intel - /usr/local), а в PATH этот
+# каталог есть не в каждом сеансе: скрипт просил поставить уже стоящий Homebrew.
+for D in /opt/homebrew/bin /usr/local/bin; do
+  case ":$PATH:" in
+    *":$D:"*) ;;
+    *) if [ -d "$D" ]; then PATH="$PATH:$D"; fi ;;
+  esac
+done
+
 if ! command -v tailscale >/dev/null 2>&1; then
+  # Два клиента на одном Mac спорят за адреса и DNS сети.
+  if [ -d /Applications/Tailscale.app ]; then
+    echo "NodeRoost: на Mac стоит приложение Tailscale, второй клиент рядом с ним работать не будет." >&2
+    echo "  Закройте приложение, удалите его из папки «Программы» и повторите команду." >&2
+    exit 1
+  fi
   if ! command -v brew >/dev/null 2>&1; then
     echo "NodeRoost: нужен Homebrew — поставьте с https://brew.sh и повторите." >&2
     exit 1
   fi
   echo "NodeRoost: ставлю Tailscale через Homebrew…"
+  if [ "$(uname -m)" = x86_64 ]; then
+    echo "  Для Mac на Intel готовой сборки больше нет: Homebrew соберет клиент сам, это 15-20 минут."
+  fi
   # Команду запускают через sudo, а Homebrew под root работать отказывается:
   # ставим от имени того, кто ее набрал.
   if [ "$(id -u)" != 0 ]; then
@@ -644,14 +711,7 @@ CA_FAIL=""
 rm -f /lib65/noderoost-agent/ca-checked 2>/dev/null || true
 cat > "$NRTMP/noderoost-ca.crt" <<'NRCAEOF'
 @@CAPEM@@NRCAEOF
-if [ "$(uname -s)" = "Darwin" ]; then
-  # прежний сертификат панели убираем — иначе в связке копятся мёртвые
-  security delete-certificate -c "NodeRoost internal CA" \\
-    /Library/Keychains/System.keychain 2>/dev/null || true
-  # -p ssl -p basic: доверие только для TLS, не для подписи кода и почты
-  security add-trusted-cert -d -r trustRoot -p ssl -p basic \\
-    -k /Library/Keychains/System.keychain "$NRTMP/noderoost-ca.crt" || CA_FAIL=1
-elif [ -d /usr/local/share/ca-certificates ]; then
+if [ -d /usr/local/share/ca-certificates ]; then
   install -m644 "$NRTMP/noderoost-ca.crt" /usr/local/share/ca-certificates/noderoost-ca.crt
   update-ca-certificates >/dev/null 2>&1 || CA_FAIL=1
 elif [ -d /etc/pki/ca-trust/source/anchors ]; then
@@ -707,8 +767,11 @@ CA_FAIL=""
 cat > "$NRTMP/noderoost-ca.crt" <<'NRCAEOF'
 @@CAPEM@@NRCAEOF
 # прежний корень панели убираем — иначе в связке копятся мёртвые
-sudo security delete-certificate -c "NodeRoost internal CA" \\
-  /Library/Keychains/System.keychain 2>/dev/null || true
+# (по отпечатку: по имени macOS удаляет, только если такой сертификат один)
+for H in $(security find-certificate -a -Z -c "NodeRoost internal CA" \\
+    /Library/Keychains/System.keychain 2>/dev/null | sed -n 's/^SHA-1 hash: *//p'); do
+  sudo security delete-certificate -Z "$H" /Library/Keychains/System.keychain >/dev/null 2>&1 || true
+done
 # -p ssl -p basic: доверие только для TLS, не для подписи кода и почты
 sudo security add-trusted-cert -d -r trustRoot -p ssl -p basic \\
   -k /Library/Keychains/System.keychain "$NRTMP/noderoost-ca.crt" \\
@@ -829,6 +892,10 @@ def build_script(
     if os_name == "windows" and reauth:
         reauth = f"'{reauth}'"
     tpl = tpl.replace("@@REAUTH@@", reauth)
+    tpl = tpl.replace(
+        "@@RESTART@@",
+        "sudo brew services restart tailscale" if os_name == "macos" else "systemctl restart tailscaled",
+    )
     tpl = tpl.replace("@@STAY@@", "'--unattended'" if kind == "server" else "")
     return _fill(
         tpl,
@@ -891,16 +958,27 @@ Write-Host "Сверьте его с тем, что показывает пан�
 """
 
 
-def ca_install_script(os_name: str, ca_pem: str, fingerprint: str) -> str:
+def ca_install_script(
+    os_name: str, ca_pem: str, fingerprint: str, apple_pem: str = "", apple_fp: str = ""
+) -> str:
     """Скрипт, который ставит сертификат CA панели на машину.
 
     Ставится тот же блок, что и при подключении ноды: прежние сертификаты панели
     снимаются, новый кладётся в системное хранилище. Отпечаток печатается в конце
     — сверить с панелью, иначе установка корня «на глаз» ничем не лучше отсутствия
     проверки вовсе.
+
+    Команда для Linux и macOS одна, а сертификаты разные: apple_pem - см.
+    ca.apple_variant.
     """
     block = ca_block("windows" if os_name == "windows" else os_name, ca_pem)
     if not block:
         return ""
+    if os_name == "linux":
+        block = (
+            f'if [ "$(uname -s)" = "Darwin" ]; then\nFP="{apple_fp or fingerprint}"\n'
+            f'{ca_block("macos", apple_pem or ca_pem)}\nelse\nFP="{fingerprint}"\n{block}\nfi'
+        )
+        fingerprint = "$FP"
     tpl = _CA_INSTALL_PS1 if os_name == "windows" else _CA_INSTALL_SH
     return tpl.replace("@@CABLOCK@@", block.strip("\n")).replace("@@FP@@", fingerprint)

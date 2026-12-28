@@ -70,7 +70,12 @@ as it already is for routing, and it can sign nothing at all for a real site: a 
 for `www.google.com` fails validation with "excluded subtree violation" in every
 client that enforces constraints. Java does not: it ignores the constraints of a root,
 and on Debian and Ubuntu with Java installed the root reaches its trust store as well.
-Where that matters, keep the root off such nodes. Roots issued by earlier versions carry a permit-list
+Where that matters, keep the root off such nodes. Apple systems refuse a root with
+1024 or more exclusions, so Macs, iPhones and iPads get a copy of the same root with
+1021 of them: country and generic zones, large banks and services stay forbidden, while
+about 400 brand zones (`.bmw`, `.lego`) and little-known non-Latin ones do not — on those
+devices a stolen panel could impersonate a site there. The list is in
+`backend/app/data/apple_skipped_tlds.txt`. Roots issued by earlier versions carry a permit-list
 instead; reissue such a root (DNS → "Configure") to get the exclusions. The
 certificates' own private keys are not affected either way: those are generated on the
 nodes and never sent to the panel.

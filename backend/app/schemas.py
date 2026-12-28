@@ -1167,6 +1167,7 @@ class CaInfo(BaseModel):
     subject: str = ""
     not_after: str = ""
     fingerprint: str = ""  # по нему сверяют, что на устройство поставили ТОТ корень
+    apple_fingerprint: str = ""  # то же для экземпляра, который ставят на iPhone, iPad и Mac
     # Домены, разрешённые корню СТАРОГО образца (пусто у нынешнего — он вместо
     # этого запрещает публичные).
     suffixes: list[str] = []

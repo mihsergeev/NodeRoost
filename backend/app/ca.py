@@ -24,12 +24,19 @@ X.509 Name Constraints, и устроены они ЗАПРЕТОМ, а не р�
 интернете, значит он и не запрещён.
 
 Ключ самого сертификата генерит нода: сюда приходит только CSR.
+
+**Устройства Apple.** macOS и iOS отвергают цепочку, в которой запретов 1024 и
+больше (`POLICY_SUBTREES_MAX` в их trustd), а в корневой зоне доменов полторы тысячи:
+корень ставился, но ни одно имя не открывалось. Для них есть второй экземпляр того же
+корня с укороченным списком, см. `apple_variant`.
 """
 
+import hashlib
 import ipaddress
 import logging
 import os
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -50,6 +57,10 @@ CA_AUTO = "ca_auto"  # ставить ли корень на ноды автом
 # Публичные домены верхнего уровня — их корень подписывать не будет.
 # Обновляется `python ops/build-tlds.py`; действует с момента выпуска корня.
 _TLD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "public_tlds.txt")
+
+# Каких из них нет в экземпляре корня для Apple и сколько запретов там помещается.
+_APPLE_SKIP_FILE = os.path.join(os.path.dirname(_TLD_FILE), "apple_skipped_tlds.txt")
+APPLE_MAX_EXCLUDED = 1023
 
 # Корень живёт долго: его ставят руками на каждое устройство, и делать это раз в
 # год никто не будет (срок задаётся при перевыпуске, по умолчанию 20 лет).
@@ -230,6 +241,73 @@ async def rotate(session: AsyncSession, years: int = ROOT_YEARS) -> str:
 async def root_cert(session: AsyncSession) -> str:
     """Корневой сертификат, если он уже есть (иначе пусто — CA не заводили)."""
     return await settings_store.get_raw(session, CA_CERT) or ""
+
+
+def apple_skipped_tlds() -> set[str]:
+    with open(_APPLE_SKIP_FILE, encoding="utf-8") as f:
+        return {ln.strip().lower() for ln in f if ln.strip() and not ln.startswith("#")}
+
+
+@lru_cache(maxsize=2)
+def _apple_variant(cert_pem: str, key_pem: str) -> str:
+    try:
+        root = x509.load_pem_x509_certificate(cert_pem.encode())
+        nc = root.extensions.get_extension_for_class(x509.NameConstraints)
+    except (ValueError, x509.ExtensionNotFound):
+        return cert_pem
+    excluded = list(nc.value.excluded_subtrees or [])
+    if len(excluded) <= APPLE_MAX_EXCLUDED:
+        return cert_pem
+    if not valid_pair(cert_pem, key_pem):
+        return cert_pem
+    key = serialization.load_pem_private_key(key_pem.encode(), password=None)
+    if not isinstance(key, ec.EllipticCurvePrivateKey):
+        return cert_pem
+    skipped = apple_skipped_tlds()
+    names = [d for d in excluded if isinstance(d, x509.DNSName)]
+    kept = [d for d in excluded if not isinstance(d, x509.DNSName)]
+    kept += [d for d in names if d.value.lower() not in skipped]
+    # Корень с незнакомым длинным списком: лучше неполный запрет, чем корень,
+    # с которым не открывается ничего.
+    kept = kept[:APPLE_MAX_EXCLUDED]
+    # Серийный номер свой: два разных сертификата одного издателя с общим номером
+    # клиенты вправе считать ошибкой.
+    serial = int.from_bytes(hashlib.sha256(root.public_bytes(serialization.Encoding.DER)).digest()[:16], "big") >> 1
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(root.subject)
+        .issuer_name(root.issuer)
+        .public_key(root.public_key())
+        .serial_number(serial or 1)
+        .not_valid_before(root.not_valid_before_utc)
+        .not_valid_after(root.not_valid_after_utc)
+    )
+    for ext in root.extensions:
+        value = ext.value
+        if isinstance(value, x509.NameConstraints):
+            value = x509.NameConstraints(value.permitted_subtrees, kept)
+        builder = builder.add_extension(value, ext.critical)
+    cert = builder.sign(key, hashes.SHA256(), ecdsa_deterministic=True)
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+async def apple_variant(session: AsyncSession) -> str:
+    """Тот же корень для macOS и iOS: имя, ключ и срок общие, запретов меньше.
+
+    Сертификаты имен подходят к обоим, поэтому перевыпускать корень и обходить
+    остальные машины не нужно. Нигде не хранится: из одного корня всегда выходит
+    один и тот же файл, иначе отпечаток в панели разошелся бы с тем, что стоит
+    на устройстве. Поэтому правка списка пропусков меняет отпечаток.
+    """
+    cert_pem = await root_cert(session)
+    if not cert_pem:
+        return ""
+    return _apple_variant(cert_pem, await settings_store.get_raw(session, CA_KEY) or "")
+
+
+async def root_for(session: AsyncSession, os_name: str) -> str:
+    """Корень для скрипта подключения машины с этой ОС."""
+    return await (apple_variant(session) if os_name == "macos" else root_cert(session))
 
 
 async def root_not_after(session: AsyncSession) -> datetime | None:

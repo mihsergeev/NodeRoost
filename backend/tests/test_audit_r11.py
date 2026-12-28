@@ -213,7 +213,7 @@ def test_join_after_the_node_was_deleted(tmp_path, state, key, forced):
     (tmp_path / "tailscale").write_text(f"""#!/bin/sh
 echo "$*" >> "{tmp_path}/calls"
 case "$1" in
-  status) printf '{{\\n  "BackendState": "{state}",\\n  "HaveNodeKey": {key},\\n  "Self": {{\\n    "DNSName": "lab.example.test."\\n  }}\\n}}\\n' ;;
+  status) printf '{{\\n  "BackendState": "{state}",\\n  "HaveNodeKey": {key},\\n  "Self": {{\\n    "Online": true,\\n    "DNSName": "lab.example.test."\\n  }}\\n}}\\n' ;;
   ip) echo 100.64.0.1 ;;
 esac
 """)

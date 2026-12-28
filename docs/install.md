@@ -476,6 +476,14 @@ cannot be scripted: download the file (`https://hs.example.com/ca/noderoost-ca.c
 or the button in the panel), move it to the device and switch on full trust in
 settings.
 
+**iPhone, iPad and Mac have their own certificate**: the "For iPhone, iPad and Mac"
+button or `https://hs.example.com/ca/noderoost-ca-apple.crt`. Apple systems refuse a
+root with 1024 or more excluded domains, and the regular one has 1438: it installs,
+but no name opens. This is the same root with the same key, and certificates for names
+match both. It excludes 1021 domains: brand zones (`.bmw`, `.lego`) and little-known
+non-Latin ones are left out. The join and install scripts pick it on a Mac by
+themselves; its fingerprint is different.
+
 **The domains are yours to invent, and there is nothing to add.** The root is
 constrained by EXCLUSION rather than permission: every top-level domain that really
 exists on the internet is forbidden to it (the IANA root zone — 1438 of them at the

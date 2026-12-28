@@ -85,7 +85,7 @@ def test_linux_enroll_warns_only_if_enabled_system_dns_fails(
         """#!/bin/sh
 case "$1" in
   up) exit 0 ;;
-  status) printf '{\n  "Self": {\n    "DNSName": "lab.example.test."\n  },\n  "CurrentTailnet": {\n    "MagicDNSEnabled": %s\n  }\n}\n' "$MAGIC_DNS" ;;
+  status) printf '{\n  "Self": {\n    "Online": true, "DNSName": "lab.example.test."\n  },\n  "CurrentTailnet": {\n    "MagicDNSEnabled": %s\n  }\n}\n' "$MAGIC_DNS" ;;
   ip) printf '100.64.0.1\n' ;;
   debug) printf '{\n  "CorpDNS": %s,\n  "WantRunning": true\n}\n' "$ACCEPT_DNS" ;;
   *) exit 1 ;;
