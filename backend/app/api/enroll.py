@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app import audit, ca, enroll, enrollkind, hostinfo, noderefs, policy_apply, settings_store
 from app.config import get_settings
-from app.deps import CurrentUser, PublicRateLimit, SessionDep
+from app.deps import CurrentUser, PublicRateLimit, SessionDep, told_in_shell
 from app.api.auth import confirm_step_up
 from app.api.nodes import _map_node, not_returned, refuse_record_name
 from app.hs_client import HeadscaleError, get_client
@@ -49,7 +49,7 @@ async def _join_link(session, settings, script: str, os_name: str, expires_at: s
 
 
 @public_router.get("/join/{token}")
-async def join_script(token: str, session: SessionDep) -> Response:
+async def join_script(token: str, request: Request, session: SessionDep) -> Response:
     """Скрипт подключения по ссылке. Секрет здесь — сам токен.
 
     Первый запрос запускает короткий отсчет: повторы того, кто сейчас стоит у
@@ -57,6 +57,13 @@ async def join_script(token: str, session: SessionDep) -> Response:
     """
     script = await settings_store.take_join_script(session, token)
     if script is None:
+        told = told_in_shell(
+            request,
+            "NodeRoost: эта команда больше не действует: вышел срок, ее уже использовали или отозвали.",
+            "  На этой машине ничего не изменено. Возьмите новую команду в панели.",
+        )
+        if told:
+            return told
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             "Ссылка не найдена, устарела или уже была использована — "

@@ -1155,12 +1155,14 @@ systemctl daemon-reload 2>/dev/null
 systemctl reset-failed noderoost-agent.service 2>/dev/null
 @@CLEANUP@@
 rm -rf /lib65/noderoost-agent
-# Панель должна узнать, иначе через несколько минут пришлет алерт «агент молчит».
-curl -fsS -m 15 -o /dev/null -X POST "@@STATE_URL@@/removed" 2>/dev/null \
-  || echo "NodeRoost: панель не узнала о снятии и может прислать алерт, что агент молчит." >&2
-echo "NodeRoost: агент снят."
+@@TELL@@echo "NodeRoost: агент снят."
 echo "Маршруты и роль шлюза нода объявляет прежние; убрать: tailscale set --advertise-routes= --advertise-exit-node=false"
 echo "Сертификаты сервисов в /etc/noderoost/certs оставлены — они ещё работают, пока не истекут."
+"""
+
+_TELL_REMOVED = r"""# Панель должна узнать, иначе через несколько минут пришлет алерт «агент молчит».
+curl -fsS -m 15 -o /dev/null -X POST "@@STATE_URL@@/removed" 2>/dev/null \
+  || echo "NodeRoost: панель не узнала о снятии и может прислать алерт, что агент молчит." >&2
 """
 
 
@@ -1245,6 +1247,15 @@ _ROOT_ONLY = """if [ "$(id -u)" != 0 ]; then
 fi
 """
 
+# Без службы Tailscale агент ничего не применяет, и установка кончалась словами
+# «состояние не получено». Условие то же, что в самом агенте.
+_TAILSCALE_ON = """if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet tailscaled 2>/dev/null; then
+  echo "NodeRoost: служба Tailscale на этой машине не запущена, без нее агент не работает." >&2
+  echo "  Агент не установлен. Запустите ее и повторите: systemctl enable --now tailscaled" >&2
+  exit 1
+fi
+"""
+
 # Команды агентов для нескольких серверов похожи: вставленная не в то окно ставила
 # агента с чужими маршрутами и отчитывалась об успехе. Вне подписанного шаблона:
 # это проверка места установки, а не часть агента.
@@ -1298,11 +1309,13 @@ def build_setup(state_url: str, name: str = "", addrs: list[str] | None = None) 
             'echo "  Выпустите релиз агента с подписью и переустановите агента здесь." >&2\n'
         )
     head, _, body = script.partition("\n")
-    return whole(f"{head}\n{_ROOT_ONLY}{_right_node(name, addrs or [])}{body}")
+    return whole(f"{head}\n{_ROOT_ONLY}{_TAILSCALE_ON}{_right_node(name, addrs or [])}{body}")
 
 
 def build_remove(state_url: str = "") -> str:
-    return whole(_REMOVE.replace("@@STATE_URL@@", state_url).replace("@@ROOT@@", _ROOT_ONLY))
+    # Без адреса - нода панели уже не известна (api/agent.py): сообщать некому.
+    tell = _TELL_REMOVED.replace("@@STATE_URL@@", state_url) if state_url else ""
+    return whole(_REMOVE.replace("@@TELL@@", tell).replace("@@ROOT@@", _ROOT_ONLY))
 
 
 def extra_lines(

@@ -1,6 +1,7 @@
+import shlex
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Path, Request, status
+from fastapi import Depends, HTTPException, Path, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,3 +69,20 @@ async def public_rate_limit(request: Request) -> None:
 
 
 PublicRateLimit = Depends(public_rate_limit)
+
+
+def from_curl(request: Request) -> bool:
+    return request.headers.get("user-agent", "").lower().startswith("curl/")
+
+
+def told_in_shell(request: Request, *lines: str) -> Response | None:
+    """Отказ для «curl -fsSL … | sudo sh», который человек увидит.
+
+    С кодом 404 curl -f тело не показывает, sh получает пустой ввод, и команда
+    завершается успешно, ничего не сделав. Поэтому curl отдаем скрипт, который
+    объясняет причину и выходит с ошибкой; остальным (None) - обычный 404.
+    """
+    if not from_curl(request):
+        return None
+    said = "".join(f"echo {shlex.quote(line)} >&2\n" for line in lines)
+    return Response(f"#!/bin/sh\n{said}exit 1\n", media_type="text/plain; charset=utf-8")

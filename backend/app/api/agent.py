@@ -22,7 +22,7 @@ from app import (
 )
 from app.api.auth import StepUpNeeded, confirm_step_up, with_step_up
 from app.config import get_settings
-from app.deps import CurrentUser, NodeIdPath, PublicRateLimit, SessionDep
+from app.deps import CurrentUser, NodeIdPath, PublicRateLimit, SessionDep, from_curl, told_in_shell
 from app.hs_client import HeadscaleError, get_client
 from app.hs_util import require_hs
 from app.schemas import AgentIn, AgentOut, OutdatedAgentsOut, StepUpFields
@@ -530,7 +530,17 @@ async def _state_body(session, node_id: str, cfg: dict) -> str:
 
 @public_router.get("/agent/{token}/setup")
 async def agent_setup(token: AgentToken, request: Request, session: SessionDep) -> Response:
-    node_id, _ = await _known(request, session, token)
+    try:
+        node_id, _ = await _known(request, session, token)
+    except HTTPException as exc:
+        told = exc.status_code == status.HTTP_404_NOT_FOUND and told_in_shell(
+            request,
+            "NodeRoost: эта команда больше не действует: ее перевыпустили или ноду удалили из панели.",
+            "  Агент не установлен. Возьмите новую команду в карточке этой машины.",
+        )
+        if not told:
+            raise
+        return told
     try:
         node = await get_client(get_settings()).get_node(node_id) or {}
     except HeadscaleError:
@@ -577,7 +587,14 @@ async def agent_setup_template(token: AgentToken, request: Request, session: Ses
 
 @public_router.get("/agent/{token}/remove")
 async def agent_remove(token: AgentToken, request: Request, session: SessionDep) -> Response:
-    await _known(request, session, token)
+    try:
+        await _known(request, session, token)
+    except HTTPException as exc:
+        # Ноду удалили из панели, а агент на машине остался: снять его надо как раз
+        # теперь. Скрипт один для всех, секретов в нем нет.
+        if exc.status_code != status.HTTP_404_NOT_FOUND or not from_curl(request):
+            raise
+        return Response(content=agent.build_remove(), media_type="text/plain")
     return Response(content=agent.build_remove(_state_url(token)), media_type="text/plain")
 
 

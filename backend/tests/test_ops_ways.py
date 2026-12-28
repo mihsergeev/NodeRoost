@@ -225,12 +225,48 @@ def test_join_from_another_server_over_its_own_ssh(tmp_path):
 def test_agent_command_is_refused_on_another_machine(tmp_path, here, ok):
     _tool(tmp_path, "tailscale", f'echo "{here}"')
     _tool(tmp_path, "id", "echo 0")
+    _tool(tmp_path, "systemctl", "exit 0")
     script = agent.build_setup("https://hs/agent/t", 'web"$(x)', ["100.64.0.7", "fd7a::7", "$(x)"])
     head = script[:script.index("set -e")] + "echo PASSED\n}\n"
     done = subprocess.run([SH], input=head, text=True, capture_output=True, timeout=10,
                           env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
     assert ("PASSED" in done.stdout) is ok and done.returncode == (0 if ok else 1), done.stderr
     assert ok or ("webx (100.64.0.7)" in done.stderr and here in done.stderr)
+
+
+@needs_sh
+def test_agent_setup_says_that_tailscale_is_stopped(tmp_path):
+    """Установка кончалась невнятным «состояние не получено»."""
+    _tool(tmp_path, "id", "echo 0")
+    _tool(tmp_path, "tailscale", "exit 1")
+    _tool(tmp_path, "systemctl", '[ "$*" != "is-active --quiet tailscaled" ] || exit 3')
+    script = agent.build_setup("https://hs/agent/t", "web", ["100.64.0.7"])
+    head = script[:script.index("set -e")] + "echo PASSED\n}\n"
+    done = subprocess.run([SH], input=head, text=True, capture_output=True, timeout=10,
+                          env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    assert done.returncode == 1 and "systemctl enable --now tailscaled" in done.stderr
+    assert "PASSED" not in done.stdout
+
+
+@needs_sh
+@pytest.mark.parametrize("path", ["/join/gone", "/agent/gone/setup"])
+async def test_dead_command_explains_itself(client, path):
+    """curl -f прятал ответ, sudo sh получал пустоту и выходил с кодом 0."""
+    r = await client.get(path, headers={"User-Agent": "curl/8.5.0"})
+    done = subprocess.run([SH], input=r.text, text=True, capture_output=True, timeout=10)
+    assert r.status_code == 200 and done.returncode == 1 and "больше не действует" in done.stderr
+    assert (await client.get(path)).status_code == 404
+
+
+async def test_agent_of_a_deleted_node_can_be_removed(client):
+    curl = {"User-Agent": "curl/8.5.0"}
+    r = await client.get("/agent/gone/remove", headers=curl)
+    assert r.status_code == 200 and "rm -rf /lib65/noderoost-agent" in r.text
+    assert "@@" not in r.text and "/removed" not in r.text and "gone" not in r.text
+    # самому агенту и всем прочим неизвестный токен отвечает по-прежнему
+    assert (await client.get("/agent/gone/remove")).status_code == 404
+    for path in ("/agent/gone", "/agent/gone/ca", "/agent/gone/setup.tmpl", "/agent/gone/manifest"):
+        assert (await client.get(path, headers=curl)).status_code == 404
 
 
 @needs_sh

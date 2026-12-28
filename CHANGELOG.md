@@ -5,6 +5,14 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the
 project follows [semantic versioning](https://semver.org/).
 
+## [0.44.4] - 2026-12-28
+
+### Fixed
+
+- A join command that had expired, been used or been revoked ended with a bare `curl` error 404. It now says what happened and that nothing was changed on the machine. The agent install command does the same.
+- The agent could not be removed with its command after the node had been deleted from the panel. The command now works.
+- Installing the agent on a machine where the Tailscale service is stopped ended with an unclear "state not received". It now says so at once and shows the command that starts the service.
+
 ## [0.44.3] - 2026-12-27
 
 ### Fixed
